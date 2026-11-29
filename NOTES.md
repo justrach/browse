@@ -1,3 +1,5 @@
+Make 120 Hz scrolling noticeably smoother on macOS 26+ by carving out behind-window glass behind live webpages and marking the WebKit stage opaque, isolating page rendering with Swift's Observable tracking so unrelated tab updates stop triggering redraws, removing per-frame JavaScript scroll listeners and idle DOM mutation observers, enabling WebKit aggressive tile retention and process caching/prewarming, and loading element-picker scripts on demand.
+
 Fix out-of-the-box chat open lag, stuck WebKit live-resize states, and page-read freezes on large sites like X/Twitter by routing default top-tab chat through the single-reflow slide path with a live-resize watchdog, replacing unbounded page text extraction with bounded layout-free reads and timeouts, raising the ACP pipe limit to 16 MiB, and short-circuiting form scans.
 
 Keep regular browsing pages free of page-world fetch, XHR, and console hooks by arming DevTools capture strictly on demand for agent-inspected tabs, and harden Web Notifications to inherit from EventTarget with zero page-world globals or startup events.
