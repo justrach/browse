@@ -699,28 +699,14 @@ struct ContentView: View {
         .overlay(alignment: .bottomTrailing) {
             if front { FormPill(browser: browser, tab: tab) }
         }
-        .overlay(alignment: .topLeading) {
-            if let asked = browser.suggesting, asked.tab == tab.id {
-                AccountList(browser: browser, asked: asked)
-                    .transition(.opacity)
-            }
+        .overlay {
+            PaneTransientOverlays(
+                browser: browser,
+                tab: tab,
+                front: front,
+                onTranslate: nativeTranslateAction
+            )
         }
-        .overlay(alignment: .topLeading) {
-            if front, let selection = browser.pageSelection, selection.tabID == tab.id {
-                SelectionBar(
-                    selection: selection,
-                    viewport: tab.built?.bounds.size ?? .zero,
-                    usesAgent: browser.prefs.usesAgent,
-                    onAsk: { browser.runSelectionAction(.ask) },
-                    onExplain: { browser.runSelectionAction(.explain) },
-                    onRewrite: { browser.runSelectionAction(.rewrite) },
-                    onTranslate: nativeTranslateAction,
-                    onCopy: { browser.runSelectionAction(.copy) }
-                )
-            }
-        }
-        .animation(Motion.quick, value: browser.suggesting)
-        .animation(Motion.quick, value: browser.pageSelection)
     }
 
     /// What the column and the strip take from the page right now: animated
@@ -1919,6 +1905,42 @@ private final class FullScreenEscape {
             current = candidate.superview
         }
         return nil
+    }
+}
+
+private struct PaneTransientOverlays: View {
+    let browser: Browser
+    let tab: Tab
+    let front: Bool
+    let onTranslate: (() -> Void)?
+
+    var body: some View {
+        let asked = browser.overlayState.suggesting
+        let selection = front ? browser.overlayState.pageSelection : nil
+        Color.clear
+            .allowsHitTesting(false)
+            .overlay(alignment: .topLeading) {
+                if let asked, asked.tab == tab.id {
+                    AccountList(browser: browser, asked: asked)
+                        .transition(.opacity)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if let selection, selection.tabID == tab.id {
+                    SelectionBar(
+                        selection: selection,
+                        viewport: tab.built?.bounds.size ?? .zero,
+                        usesAgent: browser.prefs.usesAgent,
+                        onAsk: { browser.runSelectionAction(.ask) },
+                        onExplain: { browser.runSelectionAction(.explain) },
+                        onRewrite: { browser.runSelectionAction(.rewrite) },
+                        onTranslate: onTranslate,
+                        onCopy: { browser.runSelectionAction(.copy) }
+                    )
+                }
+            }
+            .animation(Motion.quick, value: asked)
+            .animation(Motion.quick, value: selection)
     }
 }
 
