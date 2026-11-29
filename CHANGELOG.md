@@ -6,6 +6,10 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Fixed
+
+- **120 Hz scrolling, compositor culling & WebKit tuning (`Design.swift`, `App.swift`, `Stage.swift`, `Tab.swift`, `Forms.swift`, `FrameRate.swift`, `Prefs.swift`, `Frames.swift`)**: Replaced full-window behind-window `NSVisualEffectView` under live `WKWebView` cards with cutout `WindowChromeGlass` and an opaque `OpaqueBackingView` + opaque `PageView` backing layer; isolated `Page` and `FramedPageBackdrop` via `@Observable` `TabStageModel` and avoided mounting inactive overlay/shimmer layers; gated `ScrollRelay` to native `scrollend` with zero scroll listeners; disconnected `FormRelay`'s `MutationObserver` when no login form is present; enabled WebKit `AggressiveTileRetentionEnabled` (except Low RAM mode) and shared `_WKProcessPoolConfiguration` process caching/prewarming; made `Veiling.picker` lazy and scoped `Frames.userScript` to the main frame in `Web.world`.
+
 ## 1.14.2 — 29 November 2026
 
 ### Fixed

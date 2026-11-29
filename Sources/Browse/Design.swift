@@ -406,6 +406,148 @@ struct SideGlass: NSViewRepresentable {
     }
 }
 
+/// Behind-window frosted glass partitioned around an interior cutout so zero
+/// `NSVisualEffectView` pixels sit behind the opaque `WKWebView` stage.
+struct WindowChromeGlass: NSViewRepresentable {
+    var dark: Bool?
+    var cutout: NSEdgeInsets?
+
+    final class Coordinator {
+        var hasApplied = false
+        var appliedDark: Bool?
+        var appliedCutout: NSEdgeInsets?
+    }
+
+    final class HostView: NSView {
+        private let topView = HostView.makeGlass()
+        private let bottomView = HostView.makeGlass()
+        private let leftView = HostView.makeGlass()
+        private let rightView = HostView.makeGlass()
+
+        private var hasAppearance = false
+        private var currentDark: Bool?
+        private var currentCutout: NSEdgeInsets?
+        private var lastBounds: CGRect = .zero
+
+        override var isFlipped: Bool { true }
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            addSubview(topView)
+            addSubview(bottomView)
+            addSubview(leftView)
+            addSubview(rightView)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        private static func makeGlass() -> NSVisualEffectView {
+            let view = NSVisualEffectView()
+            view.material = .sidebar
+            view.blendingMode = .behindWindow
+            view.state = .followsWindowActiveState
+            return view
+        }
+
+        override func layout() {
+            super.layout()
+            guard bounds != lastBounds else { return }
+            lastBounds = bounds
+            layoutPanels()
+        }
+
+        func apply(dark: Bool?, cutout: NSEdgeInsets?) {
+            if !hasAppearance || currentDark != dark {
+                hasAppearance = true
+                currentDark = dark
+                let appearance = dark.map { NSAppearance(named: $0 ? .darkAqua : .aqua) } ?? nil
+                topView.appearance = appearance
+                bottomView.appearance = appearance
+                leftView.appearance = appearance
+                rightView.appearance = appearance
+            }
+            currentCutout = cutout
+            lastBounds = bounds
+            layoutPanels()
+        }
+
+        private func layoutPanels() {
+            let w = bounds.width
+            let h = bounds.height
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+
+            guard w > 0, h > 0 else {
+                topView.isHidden = true
+                bottomView.isHidden = true
+                leftView.isHidden = true
+                rightView.isHidden = true
+                return
+            }
+
+            guard let cutout = currentCutout,
+                  (w - cutout.left - cutout.right) > 1,
+                  (h - cutout.top - cutout.bottom) > 1
+            else {
+                topView.isHidden = false
+                topView.frame = bounds
+                bottomView.isHidden = true
+                leftView.isHidden = true
+                rightView.isHidden = true
+                return
+            }
+
+            let t = max(0, min(h, cutout.top))
+            let b = max(0, min(h - t, cutout.bottom))
+            let l = max(0, min(w, cutout.left))
+            let r = max(0, min(w - l, cutout.right))
+            let midH = max(0, h - t - b)
+
+            topView.isHidden = t <= 0
+            topView.frame = CGRect(x: 0, y: 0, width: w, height: t)
+
+            bottomView.isHidden = b <= 0
+            bottomView.frame = CGRect(x: 0, y: h - b, width: w, height: b)
+
+            leftView.isHidden = l <= 0 || midH <= 0
+            leftView.frame = CGRect(x: 0, y: t, width: l, height: midH)
+
+            rightView.isHidden = r <= 0 || midH <= 0
+            rightView.frame = CGRect(x: w - r, y: t, width: r, height: midH)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> HostView {
+        let view = HostView()
+        updateNSView(view, context: context)
+        return view
+    }
+
+    func updateNSView(_ view: HostView, context: Context) {
+        let coord = context.coordinator
+        guard !coord.hasApplied || coord.appliedDark != dark || !Self.sameInsets(coord.appliedCutout, cutout) else {
+            return
+        }
+        coord.hasApplied = true
+        coord.appliedDark = dark
+        coord.appliedCutout = cutout
+        view.apply(dark: dark, cutout: cutout)
+    }
+
+    private static func sameInsets(_ a: NSEdgeInsets?, _ b: NSEdgeInsets?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case let (x?, y?):
+            return x.top == y.top && x.left == y.left && x.bottom == y.bottom && x.right == y.right
+        default: return false
+        }
+    }
+}
+
 /// A crisp, high-contrast keyboard keycap badge — legible in light mode, dark
 /// mode, and over page-tinted sidebars alike.
 struct ShortcutBadge: View {

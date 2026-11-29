@@ -1,4 +1,5 @@
 import ImageIO
+import Observation
 import SwiftUI
 import WebKit
 
@@ -63,12 +64,44 @@ enum Web {
         return os >= 26 ? "\(os).0" : "\(os + 3).0"
     }()
 
+    /// Shared process pool configured with WebProcess caching and automatic
+    /// prewarming (`_WKProcessPoolConfiguration`) via runtime lookup so we keep
+    /// Safari-like process reuse with zero deprecated-symbol compiler warnings.
+    private static let sharedProcessPool: AnyObject? = {
+        guard let cfgCls = NSClassFromString("_WKProcessPoolConfiguration") as? NSObject.Type,
+              let poolCls = NSClassFromString("WKProcessPool") as? NSObject.Type
+        else { return nil }
+        let pcfg = cfgCls.init()
+        if pcfg.responds(to: NSSelectorFromString("setUsesWebProcessCache:")) {
+            pcfg.setValue(true, forKey: "usesWebProcessCache")
+        }
+        if pcfg.responds(to: NSSelectorFromString("setPrewarmsProcessesAutomatically:")) {
+            pcfg.setValue(true, forKey: "prewarmsProcessesAutomatically")
+        }
+        let allocSel = NSSelectorFromString("alloc")
+        let initSel = NSSelectorFromString("_initWithConfiguration:")
+        guard poolCls.responds(to: allocSel),
+              let raw = poolCls.perform(allocSel)
+        else { return nil }
+        let rawObj = raw.takeUnretainedValue()
+        guard rawObj.responds(to: initSel) else {
+            raw.release()
+            return nil
+        }
+        typealias InitFn = @convention(c) (Unmanaged<AnyObject>, Selector, AnyObject) -> Unmanaged<AnyObject>?
+        let imp = unsafeBitCast(rawObj.method(for: initSel), to: InitFn.self)
+        return imp(raw, initSel, pcfg)?.takeRetainedValue()
+    }()
+
     /// `space`: the space the tab belongs to, when it is not the one on
     /// screen — a parked row made ahead of time (see Spaces.swift).
     /// `store`: a shy tab's own, for one opened from it — a link followed
     /// out of a private page is still signed in to whatever that page was.
     static func configuration(shy: Bool = false, space: UUID? = nil, store: WKWebsiteDataStore? = nil, extensionsInPrivate: Bool? = nil) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
+        if !shy, let pool = sharedProcessPool {
+            config.setValue(pool, forKey: "processPool")
+        }
         // The real store, not the ephemeral one: staying signed in between
         // launches is the difference between a browser and a preview pane. A
         // shy tab gets its own store, which exists only while it does — its own
@@ -171,8 +204,23 @@ struct ReadingFill: View {
 }
 
 @MainActor
+@Observable
+final class TabStageModel {
+    var showsLiveWeb = false
+    var hasOverlay = false
+}
+
+@MainActor
 final class Tab: ObservableObject, Identifiable {
     let id = UUID()
+    let stageModel = TabStageModel()
+
+    private func syncStageModel() {
+        let live = !isBlank && !asleep && !floating
+        if stageModel.showsLiveWeb != live { stageModel.showsLiveWeb = live }
+        let overlay = cover != nil || floating || failure != nil || (loading && !isBlank) || pull != nil
+        if stageModel.hasOverlay != overlay { stageModel.hasOverlay = overlay }
+    }
 
     /// The page. Built the first time anyone asks for it, not when the tab
     /// is — a session of twenty tabs coming back is twenty objects, not
@@ -227,7 +275,9 @@ final class Tab: ObservableObject, Identifiable {
     }
 
     @Published private(set) var title = ""
-    @Published private(set) var address: URL?
+    @Published private(set) var address: URL? {
+        didSet { syncStageModel() }
+    }
     /// The address of the page that is actually on screen. `address` moves
     /// to where the tab is going as soon as a load starts, while the page
     /// and its certificate are still the old one's: what is said about the
@@ -265,12 +315,16 @@ final class Tab: ObservableObject, Identifiable {
         failure = nil
     }
     @Published private(set) var progress: Double = 0
-    @Published private(set) var loading = false
+    @Published private(set) var loading = false {
+        didSet { syncStageModel() }
+    }
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
     /// Set when the page never arrived — no host, no network, a refused
     /// connection. Shown in place of the page rather than in a dialog.
-    @Published var failure: String?
+    @Published var failure: String? {
+        didSet { syncStageModel() }
+    }
     /// How far down the page you are, nought to one. The tab's own pill fills
     /// with it. Kept apart from the rest of the tab (see Reading): it changes
     /// all the way down a page, and only the fill has any use for it.
@@ -351,10 +405,14 @@ final class Tab: ObservableObject, Identifiable {
     @Published var immersed = false
 
     /// True while this tab's page is out in the little window.
-    @Published var floating = false
+    @Published var floating = false {
+        didSet { syncStageModel() }
+    }
 
     /// A sideways swipe in progress, for the disc that shows it.
-    @Published var pull: Pull?
+    @Published var pull: Pull? {
+        didSet { syncStageModel() }
+    }
 
     /// What a site opens at until you zoom it yourself: Settings › General ›
     /// Page zoom. Read from the file, not from the one object the window holds.
@@ -549,7 +607,9 @@ final class Tab: ObservableObject, Identifiable {
     /// has a name and an address in the row, and costs nothing until you go to
     /// it — which is the difference between a browser that starts in half a
     /// second with twenty tabs and one that doesn't.
-    private(set) var pending: URL?
+    private(set) var pending: URL? {
+        didSet { syncStageModel() }
+    }
 
     /// For a tab put to sleep for not being looked at: the page's own history
     /// — the back list, the page, where it was scrolled to — handed to the
@@ -559,7 +619,9 @@ final class Tab: ObservableObject, Identifiable {
     private var picture: Data?
     /// That picture, over the stage while the page is rebuilt underneath it:
     /// coming back to a tab that slept starts from what you left, not white.
-    @Published private(set) var cover: NSImage?
+    @Published private(set) var cover: NSImage? {
+        didSet { syncStageModel() }
+    }
 
     private var watch: [NSKeyValueObservation] = []
 
@@ -594,6 +656,8 @@ final class Tab: ObservableObject, Identifiable {
         // extension can hand over one of its own.
         FrameRate.apply(to: configuration.preferences)
         let web = PageView(frame: .zero, configuration: configuration)
+        web.wantsLayer = true
+        web.layer?.isOpaque = true
         // The trackpad pinch is WebKit's own: it magnifies what is on screen
         // and lets you move around inside it, the way pinching does everywhere
         // else on a Mac. ⌘+ and ⌘- are the other thing — they lay the page out
@@ -785,7 +849,6 @@ final class Tab: ObservableObject, Identifiable {
     @MainActor
     private enum Scripts {
         static let scrollRelay = WKUserScript(source: ScrollRelay.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
-        static let veilingPicker = WKUserScript(source: Veiling.picker, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Web.world)
         static let formRelay = WKUserScript(source: FormRelay.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
         static let autoScroll = WKUserScript(source: AutoScroll.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
         static let videoKeys = WKUserScript(source: VideoKeys.script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Web.world)
@@ -825,7 +888,6 @@ final class Tab: ObservableObject, Identifiable {
         let controller = built.configuration.userContentController
         controller.removeAllUserScripts()
         if signature.scrollRelay { controller.addUserScript(Scripts.scrollRelay) }
-        controller.addUserScript(Scripts.veilingPicker)
         controller.addUserScript(Scripts.formRelay)
         if signature.autoScroll { controller.addUserScript(Scripts.autoScroll) }
         if signature.videoKeys { controller.addUserScript(Scripts.videoKeys) }
@@ -877,8 +939,12 @@ final class Tab: ObservableObject, Identifiable {
         built?.evaluateInSearch(Veiling.style(css))
     }
 
-    func startPicking() { web.evaluateInSearch("window.__officeVeil && window.__officeVeil.on()") }
-    func stopPicking() { web.evaluateInSearch("window.__officeVeil && window.__officeVeil.off()") }
+    private func runVeil(_ call: String) {
+        web.evaluateInSearch(Veiling.picker + "\n" + call)
+    }
+
+    func startPicking() { runVeil("window.__officeVeil && window.__officeVeil.on()") }
+    func stopPicking() { built?.evaluateInSearch("window.__officeVeil && window.__officeVeil.off()") }
 
     /// Seeks the active `<video>` element on this page (e.g. YouTube timestamp
     /// click from an agent reply) cleanly in place without reloading.
@@ -975,13 +1041,11 @@ final class Tab: ObservableObject, Identifiable {
 
     /// Show one hidden thing while the pointer rests on its row in the list.
     func peek(_ selector: String, keeping css: String) {
-        web.evaluateInSearch(
-            "window.__officeVeil && window.__officeVeil.peek(`\(escape(css))`, `\(escape(selector))`)"
-        )
+        runVeil("window.__officeVeil && window.__officeVeil.peek(`\(escape(css))`, `\(escape(selector))`)")
     }
 
     func unpeek(_ css: String) {
-        web.evaluateInSearch("window.__officeVeil && window.__officeVeil.unpeek(`\(escape(css))`)")
+        runVeil("window.__officeVeil && window.__officeVeil.unpeek(`\(escape(css))`)")
     }
 
     private func escape(_ text: String) -> String {
@@ -2211,11 +2275,14 @@ final class ScrollRelay: NSObject, WKScriptMessageHandler {
         lastPct = pct;
         window.webkit.messageHandlers.\(name).postMessage({ y: y, max: ceiling });
       }
-      window.addEventListener('scroll', function () {
-        if (timer !== null) clearTimeout(timer);
-        timer = setTimeout(tell, 180);
-      }, { passive: true });
-      window.addEventListener('scrollend', tell, { passive: true });
+      if ('onscrollend' in window) {
+        window.addEventListener('scrollend', tell, { passive: true });
+      } else {
+        window.addEventListener('scroll', function () {
+          if (timer !== null) clearTimeout(timer);
+          timer = setTimeout(tell, 180);
+        }, { passive: true });
+      }
       tell();
     })();
     """
