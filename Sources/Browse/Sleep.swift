@@ -109,6 +109,7 @@ extension Browser {
         }
         TabPreviewCache.shared.trim()
         Favicons.shared.trim()
+        Web.dropWarmPage()
 
         if critical {
             URLCache.shared.removeAllCachedResponses()
@@ -136,6 +137,7 @@ extension Browser {
         for tab in tabs + parkedTabs where tab.asleep { tab.dropCover() }
         TabPreviewCache.shared.trim()
         Favicons.shared.trim()
+        Web.dropWarmPage()
         AgentTools.shared.reapIdlePages(olderThan: 60)
         if !eligible.isEmpty {
             announce("Put \(eligible.count) inactive tab\(eligible.count == 1 ? "" : "s") to sleep")

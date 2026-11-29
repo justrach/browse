@@ -575,10 +575,6 @@ private final class SplitPaneSlot<Overlay: View>: NSView {
         var front: Bool
         var showsLinks: Bool
         var finding: Bool
-        var suggesting: Browser.Suggesting?
-        var pageSelection: PageSelection?
-        var viewport: CGSize
-        var usesAgent: Bool
     }
 
     private let headerView: SplitHeaderView
@@ -665,18 +661,12 @@ private final class SplitPaneSlot<Overlay: View>: NSView {
         }
         stageView.show(tab.isBlank || tab.asleep || tab.floating ? nil : tab.web)
 
-        let shownSuggesting = (browser.suggesting?.tab == tab.id) ? browser.suggesting : nil
-        let shownSelection = (front && browser.pageSelection?.tabID == tab.id) ? browser.pageSelection : nil
         let overlayKey = OverlayKey(
             browserID: ObjectIdentifier(browser),
             tabID: tab.id,
             front: front,
             showsLinks: front && browser.prefs.showsLinks,
-            finding: front && browser.finding,
-            suggesting: shownSuggesting,
-            pageSelection: shownSelection,
-            viewport: shownSelection != nil ? (tab.built?.bounds.size ?? .zero) : .zero,
-            usesAgent: shownSelection != nil && browser.prefs.usesAgent
+            finding: front && browser.finding
         )
         if lastOverlayKey != overlayKey {
             lastOverlayKey = overlayKey
@@ -1405,40 +1395,94 @@ struct MergeHint: View {
     }
 }
 
+/// Lightweight AppKit tracker publishing the stage's top-left window frame to
+/// `Browser.stageFrame` without mounting a SwiftUI `GeometryReader`.
+struct StageFrameTracker: NSViewRepresentable {
+    let browser: Browser
+
+    final class TrackerView: NSView {
+        weak var browser: Browser?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            publishFrame()
+            if window != nil {
+                DispatchQueue.main.async { [weak self] in self?.publishFrame() }
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            publishFrame()
+        }
+
+        override func setFrameOrigin(_ newOrigin: NSPoint) {
+            super.setFrameOrigin(newOrigin)
+            publishFrame()
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            publishFrame()
+        }
+
+        private func publishFrame() {
+            guard let browser, let window, let content = window.contentView else { return }
+            let rect = convert(bounds, to: nil)
+            let global = CGRect(
+                x: rect.minX,
+                y: content.bounds.height - rect.maxY,
+                width: rect.width,
+                height: rect.height
+            )
+            if browser.stageFrame != global {
+                browser.stageFrame = global
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> TrackerView {
+        let view = TrackerView()
+        view.browser = browser
+        return view
+    }
+
+    func updateNSView(_ view: TrackerView, context: Context) {
+        view.browser = browser
+    }
+}
+
 /// Over the stage while a tab is carried out of the sidebar: the half it
 /// would open on, lit, and what letting go does.
 struct SplitDropZone: View {
-    @ObservedObject var browser: Browser
-    @Environment(\.colorScheme) private var scheme
+    let browser: Browser
 
     var body: some View {
-        GeometryReader { geo in
-            let frame = geo.frame(in: .global)
-            let side = browser.splitDrag.map { browser.splitSide(at: $0) }
-            ZStack(alignment: side == .left ? .leading : .trailing) {
-                Color.clear
-                if let side {
-                    let shape = RoundedRectangle(cornerRadius: Split.corner, style: .continuous)
-                    shape
-                        .fill(Palette.accent.opacity(0.10))
-                        .overlay(shape.strokeBorder(Palette.accent.opacity(0.55), style: StrokeStyle(lineWidth: 2, dash: [7, 5])))
-                        .overlay {
-                            Label(side == .left ? "Open on the left" : "Open on the right", systemImage: "rectangle.split.2x1")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(Palette.ink)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .background(.regularMaterial, in: Capsule())
-                        }
-                        .frame(width: frame.width / 2 - Split.gap * 1.5)
-                        .padding(Split.gap)
-                        .transition(.opacity)
-                }
+        let side = browser.overlayState.splitDrag.map { browser.splitSide(at: $0) }
+        ZStack(alignment: side == .left ? .leading : .trailing) {
+            StageFrameTracker(browser: browser)
+            if let side {
+                let shape = RoundedRectangle(cornerRadius: Split.corner, style: .continuous)
+                shape
+                    .fill(Palette.accent.opacity(0.10))
+                    .overlay(shape.strokeBorder(Palette.accent.opacity(0.55), style: StrokeStyle(lineWidth: 2, dash: [7, 5])))
+                    .overlay {
+                        Label(side == .left ? "Open on the left" : "Open on the right", systemImage: "rectangle.split.2x1")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Palette.ink)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                    .frame(width: max(120, browser.stageFrame.width / 2 - Split.gap * 1.5))
+                    .padding(Split.gap)
+                    .transition(.opacity)
             }
-            .animation(Motion.quick, value: side)
-            .onAppear { browser.stageFrame = frame }
-            .onChange(of: frame) { _, new in browser.stageFrame = new }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(Motion.quick, value: side)
         .allowsHitTesting(false)
     }
 }

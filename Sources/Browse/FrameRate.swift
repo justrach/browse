@@ -23,6 +23,7 @@ enum FrameRate {
     @MainActor static var fast = false {
         didSet {
             guard fast != oldValue else { return }
+            Web.dropWarmPage()
             if fast {
                 for page in Web.pages.allObjects { apply(to: page.configuration.preferences) }
             } else {
@@ -41,7 +42,9 @@ enum FrameRate {
 
     @MainActor static var retainTiles = true {
         didSet {
-            guard retainTiles != oldValue, let tiles = aggressiveTiles else { return }
+            guard retainTiles != oldValue else { return }
+            Web.dropWarmPage()
+            guard let tiles = aggressiveTiles else { return }
             let want = fast && retainTiles
             for page in Web.pages.allObjects {
                 set(want, for: tiles, in: page.configuration.preferences)

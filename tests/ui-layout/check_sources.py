@@ -460,6 +460,27 @@ check(
     "macOS 26+ scrolling & WebKit fast path: cutout WindowChromeGlass + OpaqueBackingView, TabStageModel isolation, scrollend-only ScrollRelay, lazy FormRelay MutationObserver, AggressiveTileRetentionEnabled, shared WebProcessCache pool, lazy Veiling.picker, main-frame Frames script",
 )
 
+# 25. Real scroll-fps benchmark, BrowserOverlayState isolation, spare PageView pool, lazy StoreRelay, and consolidated main-frame scripts.
+bench_swift = read("Sources/Browse/Bench.swift")
+bench_cli = read("bench")
+split_src = read("Sources/Browse/Split.swift")
+split_drop_match = re.search(r"struct SplitDropZone: View \{.*?\n\}", split_src, re.S)
+check(
+    'case "scroll-fps":' in bench_swift
+    and 'elif verb == "scroll-fps":' in bench_cli
+    and "final class BrowserOverlayState" in browser_src
+    and "struct StageFrameTracker" in split_src
+    and split_drop_match is not None
+    and "GeometryReader" not in split_drop_match.group(0)
+    and "struct PaneTransientOverlays" in app_src
+    and "static func takeWarmPage(" in tab_scroll_src
+    and "Web.dropWarmPage()" in sleep_src
+    and "controller.addUserScript(Scripts.storeRelay)" not in tab_scroll_src
+    and "static let mainStartCore" in tab_scroll_src
+    and "static let mainEndCore" in tab_scroll_src,
+    "scroll-fps benchmark, @Observable BrowserOverlayState + GeometryReader-free SplitDropZone, 1-slot warm PageView pool, lazy StoreRelay, and consolidated main-frame scripts",
+)
+
 if failures:
     print(f"\n{len(failures)} source guardrail check(s) failed.", file=sys.stderr)
     sys.exit(1)

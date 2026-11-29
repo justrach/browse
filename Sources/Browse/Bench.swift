@@ -1,5 +1,6 @@
 import AppKit
 import AuthenticationServices
+import QuartzCore
 import SwiftUI
 import WebKit
 
@@ -1239,6 +1240,77 @@ final class Bench {
             }
             step(0)
 
+        case "scroll-fps":
+            // Drive STEPS continuous vertical trackpad scroll events at 120 Hz
+            // into the active WKWebView and measure frame cadence + main-thread
+            // scrollWheel cost alongside WebKit scroll performance samples.
+            guard Store.testing else { answer(["error": "scroll-fps only works on a --test run"]); return }
+            guard let tab = browser.active, let web = tab.built else {
+                answer(["error": "scroll-fps needs a loaded active tab"])
+                return
+            }
+            let steps = min(max(request["steps"] as? Int ?? 120, 20), 600)
+            let dy = request["dy"] as? Double ?? -36
+            let setPerfSel = NSSelectorFromString("_setScrollPerformanceDataCollectionEnabled:")
+            let perfDataSel = NSSelectorFromString("_scrollPerformanceData")
+            func setPerfCollection(_ on: Bool) {
+                guard web.responds(to: setPerfSel) else { return }
+                typealias SetFn = @convention(c) (AnyObject, Selector, Bool) -> Void
+                unsafeBitCast(web.method(for: setPerfSel), to: SetFn.self)(web, setPerfSel, on)
+            }
+            setPerfCollection(true)
+            web.evaluateJavaScript("window.scrollY") { startVal, _ in
+                MainActor.assumeIsolated {
+                    let scrollYStart = (startVal as? NSNumber)?.doubleValue ?? 0
+                    var holder: ScrollBenchDriver?
+                    let driver = ScrollBenchDriver(web: web, steps: steps, dy: dy) { frameTimes, workTimes, midY, mode in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                            web.evaluateJavaScript("window.scrollY") { endVal, _ in
+                                MainActor.assumeIsolated {
+                                    let scrollYEnd = (endVal as? NSNumber)?.doubleValue ?? 0
+                                    var samples = 0
+                                    if web.responds(to: perfDataSel),
+                                       let raw = web.perform(perfDataSel)?.takeUnretainedValue() {
+                                        if let arr = raw as? [Any] { samples = arr.count }
+                                        else if let dict = raw as? [AnyHashable: Any] { samples = dict.count }
+                                    }
+                                    setPerfCollection(false)
+                                    let fSorted = frameTimes.sorted()
+                                    let wSorted = workTimes.sorted()
+                                    let fP50 = fSorted.isEmpty ? 0 : fSorted[fSorted.count / 2]
+                                    let fP95 = fSorted.isEmpty ? 0 : fSorted[min(fSorted.count - 1, fSorted.count * 95 / 100)]
+                                    let fMax = fSorted.last ?? 0
+                                    let wP50 = wSorted.isEmpty ? 0 : wSorted[wSorted.count / 2]
+                                    let wP95 = wSorted.isEmpty ? 0 : wSorted[min(wSorted.count - 1, wSorted.count * 95 / 100)]
+                                    let wMax = wSorted.last ?? 0
+                                    answer([
+                                        "steps": steps,
+                                        "mode": mode,
+                                        "frameP50Ms": fP50,
+                                        "frameP95Ms": fP95,
+                                        "frameMaxMs": fMax,
+                                        "over8ms": frameTimes.filter { $0 > 8.33 }.count,
+                                        "over16ms": frameTimes.filter { $0 > 16.67 }.count,
+                                        "workP50Ms": wP50,
+                                        "workP95Ms": wP95,
+                                        "workMaxMs": wMax,
+                                        "scrollYStart": scrollYStart,
+                                        "scrollYMid": midY,
+                                        "scrollYEnd": scrollYEnd,
+                                        "prefersNear60FPS": FrameRate.prefersNear60(web.configuration.preferences) as Any,
+                                        "scrollPerfSamples": samples,
+                                    ])
+                                    holder = nil
+                                }
+                            }
+                        }
+                    }
+                    holder = driver
+                    driver.start()
+                    _ = holder
+                }
+            }
+
         case "peek":
             // A link's page in the peek panel over the tab in front, as a
             // shift-click on it would open it (see Peek.swift); "close" puts
@@ -2160,5 +2232,109 @@ final class Bench {
           return 'ok';
         })();
         """
+    }
+}
+
+/// Drives continuous vertical `scrollWheel` events at 120 Hz for `./bench scroll-fps`.
+@MainActor
+private final class ScrollBenchDriver: NSObject {
+    private weak var web: PageView?
+    private let steps: Int
+    private let dy: Double
+    private let done: ([Double], [Double], Double, String) -> Void
+
+    private var link: CADisplayLink?
+    private var timer: Timer?
+    private var mode = "timer"
+    private var index = 0
+    private var lastTick: CFTimeInterval = 0
+    private var frameTimes: [Double] = []
+    private var workTimes: [Double] = []
+    private var midY: Double = 0
+
+    init(
+        web: PageView,
+        steps: Int,
+        dy: Double,
+        done: @escaping ([Double], [Double], Double, String) -> Void
+    ) {
+        self.web = web
+        self.steps = steps
+        self.dy = dy
+        self.done = done
+    }
+
+    func start() {
+        lastTick = CACurrentMediaTime()
+        if let web, web.window?.occlusionState.contains(.visible) == true {
+            mode = "displayLink"
+            let dl = web.displayLink(target: self, selector: #selector(tick))
+            dl.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            dl.add(to: .main, forMode: .common)
+            link = dl
+        } else {
+            mode = "timer"
+            let t = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.tick() }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        }
+        tick()
+    }
+
+    private func stop() {
+        link?.invalidate()
+        link = nil
+        timer?.invalidate()
+        timer = nil
+    }
+
+    @objc private func tick() {
+        guard let web else {
+            stop()
+            done(frameTimes, workTimes, midY, mode)
+            return
+        }
+        let now = CACurrentMediaTime()
+        if index > 0 {
+            frameTimes.append((now - lastTick) * 1000)
+        }
+        lastTick = now
+
+        guard index < steps else {
+            stop()
+            done(frameTimes, workTimes, midY, mode)
+            return
+        }
+
+        let delta = index < steps / 2 ? dy : -dy
+        let phase: Int64 = index == 0 ? 1 : (index == steps - 1 ? 4 : 2)
+        if let cg = CGEvent(
+            scrollWheelEvent2Source: nil,
+            units: .pixel,
+            wheelCount: 2,
+            wheel1: Int32(delta),
+            wheel2: 0,
+            wheel3: 0
+        ) {
+            cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            cg.setIntegerValueField(CGEventField(rawValue: 99)!, value: phase)
+            cg.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(delta))
+            cg.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: delta / 10.0)
+            if let event = NSEvent(cgEvent: cg) {
+                let workStart = CACurrentMediaTime()
+                web.scrollWheel(with: event)
+                workTimes.append((CACurrentMediaTime() - workStart) * 1000)
+            }
+        }
+        if index == steps / 2 {
+            web.evaluateJavaScript("window.scrollY") { [weak self] val, _ in
+                MainActor.assumeIsolated {
+                    if let y = (val as? NSNumber)?.doubleValue { self?.midY = y }
+                }
+            }
+        }
+        index += 1
     }
 }
