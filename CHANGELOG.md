@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.14.4 — 29 November 2026
+
 ### Fixed
 
 - **Overlay state isolation, warm spare tab pool & scroll benchmark (`Browser.swift`, `Split.swift`, `App.swift`, `Tab.swift`, `Sleep.swift`, `FrameRate.swift`, `Bench.swift`, `bench`)**: Isolated transient `splitDrag`, `pageSelection`, and `suggesting` overlays into `@Observable` `BrowserOverlayState` + `PaneTransientOverlays` and replaced `SplitDropZone`'s persistent `GeometryReader` with `StageFrameTracker` so dragging, hovering, and text selection stop triggering whole-window SwiftUI diffs; added a 1-slot pre-warmed spare `PageView` pool without polluting `backForwardList`; made `StoreRelay` lazy and consolidated always-on main-frame `Web.world` scripts (`mainStartCore`, `mainEndCore`); added `./bench scroll-fps` for measuring real 120 Hz vertical scroll cadence and main-thread latency.
