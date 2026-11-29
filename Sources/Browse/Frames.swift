@@ -29,8 +29,8 @@ enum Frames {
     })();
     """
 
-    /// At the start of every document, in the browser's own world.
-    static var userScript: WKUserScript {
-        WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient)
+    /// At the start of the main document, in Browse's own isolated world.
+    @MainActor static var userScript: WKUserScript {
+        WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Web.world)
     }
 }

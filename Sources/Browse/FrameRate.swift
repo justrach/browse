@@ -30,6 +30,21 @@ enum FrameRate {
                 // back; the rest were never touched.
                 for preferences in changed.allObjects { set(true, in: preferences) }
                 changed.removeAllObjects()
+                if let tiles = aggressiveTiles {
+                    for page in Web.pages.allObjects {
+                        set(false, for: tiles, in: page.configuration.preferences)
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor static var retainTiles = true {
+        didSet {
+            guard retainTiles != oldValue, let tiles = aggressiveTiles else { return }
+            let want = fast && retainTiles
+            for page in Web.pages.allObjects {
+                set(want, for: tiles, in: page.configuration.preferences)
             }
         }
     }
@@ -46,6 +61,9 @@ enum FrameRate {
         // ScrollingThread scrolls them at 120 FPS without CPU main-thread repaints.
         if let fixed = acceleratedFixedPosition {
             set(true, for: fixed, in: preferences)
+        }
+        if let tiles = aggressiveTiles {
+            set(fast && retainTiles, for: tiles, in: preferences)
         }
         guard fast, let flag = near60 else { return }
         set(false, for: flag, in: preferences)
@@ -81,6 +99,10 @@ enum FrameRate {
 
     private static let acceleratedFixedPosition: NSObject? = allFeatures.first {
         $0.value(forKey: "key") as? String == "AcceleratedCompositingForFixedPositionEnabled"
+    }
+
+    private static let aggressiveTiles: NSObject? = allFeatures.first {
+        $0.value(forKey: "key") as? String == "AggressiveTileRetentionEnabled"
     }
 
     private static func set(_ on: Bool, in preferences: WKPreferences) {

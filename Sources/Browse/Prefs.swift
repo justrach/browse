@@ -155,7 +155,10 @@ final class Preferences: ObservableObject {
     }
     /// How aggressively inactive tabs and background WebKit processes are put to sleep.
     @Published var memoryMode: MemoryMode {
-        didSet { store.set(memoryMode.rawValue, forKey: "tabs.memoryMode") }
+        didSet {
+            store.set(memoryMode.rawValue, forKey: "tabs.memoryMode")
+            FrameRate.retainTiles = (memoryMode != .low)
+        }
     }
     @Published var showsReading: Bool {
         didSet {
@@ -530,7 +533,9 @@ final class Preferences: ObservableObject {
         recentSearches = store.bool(forKey: "search.recent")
         googleSuggestions = store.bool(forKey: "search.google.suggestions")
         sleepsTabs = store.object(forKey: "tabs.sleep") as? Bool ?? true
-        memoryMode = store.string(forKey: "tabs.memoryMode").flatMap(MemoryMode.init) ?? .balanced
+        let memory = store.string(forKey: "tabs.memoryMode").flatMap(MemoryMode.init) ?? .balanced
+        memoryMode = memory
+        FrameRate.retainTiles = (memory != .low)
         let reading = store.object(forKey: "tabs.reading") as? Bool ?? true
         showsReading = reading
         ScrollRelay.on = reading

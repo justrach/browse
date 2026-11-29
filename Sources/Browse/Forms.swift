@@ -260,19 +260,46 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
         if (both && (document.activeElement === both.pass || document.activeElement === both.user)) offer();
       }, true);
       // Plenty of sign-in buttons aren't in a form and never fire submit.
+      var clickTimer = null;
       document.addEventListener('click', function (e) {
-        if (!hasPasswordInput()) return;
         var el = e.target;
         if (!el || !el.closest) return;
-        if (el.closest('button, input[type="submit"], [role="button"]')) {
-          setTimeout(offer, 0);
+        if (hasPasswordInput()) {
+          if (el.closest('button, input[type="submit"], [role="button"]')) {
+            setTimeout(offer, 0);
+          }
+          return;
+        }
+        if (!told && !clickTimer && el.closest('button, a, [role="button"], [role="link"]')) {
+          clickTimer = setTimeout(function () { clickTimer = null; tell(); }, 600);
         }
       }, true);
 
       var told = false;
+      var observing = false;
+      // Only observe DOM mutations while a login form is actively on screen
+      // (`told === true`), disconnecting immediately when it settles — zero
+      // MutationObserver work during infinite scrolling on heavy SPAs.
+      var settling = null;
+      var scanTimer = null;
+      var observer = new MutationObserver(function () {
+        if (!told || scanTimer) return;
+        scanTimer = setTimeout(scanMutation, 400);
+      });
+      function watchSettled() {
+        if (observing || !document.documentElement) return;
+        observing = true;
+        observer.observe(document.documentElement, { childList: true, subtree: true });
+      }
+      function stopSettled() {
+        if (!observing) return;
+        observing = false;
+        observer.disconnect();
+      }
       function tell() {
         if (told || !pair()) return;
         told = true;
+        watchSettled();
         window.webkit.messageHandlers.officeForms.postMessage({ kind: 'form' });
       }
       if (document.readyState === 'complete') { tell(); }
@@ -281,44 +308,22 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
       // password step of a sign-in that asks for the name first.
       setTimeout(tell, 700);
       setTimeout(tell, 2200);
-      // Debounced so high-frequency DOM mutations (X/Twitter, SPAs, Speedometer)
-      // never call `liveInputs.length` synchronously inside MutationObserver
-      // microtasks — reading a live HTMLCollection right after DOM mutations
-      // forces WebKit to re-walk the entire 15,000-node DOM tree before paint!
-      var settling = null;
-      var scanTimer = null;
       function scanMutation() {
         scanTimer = null;
-        if (!told) {
-          if (hasPasswordInput()) tell();
-          return;
-        }
+        if (!told) return;
         if (pair()) return;
         told = false;
+        stopSettled();
         clearTimeout(settling);
         settling = setTimeout(function () {
-          if (pair()) return;
+          if (pair()) {
+            told = true;
+            watchSettled();
+            return;
+          }
           window.webkit.messageHandlers.officeForms.postMessage({ kind: 'settled' });
         }, 400);
       }
-      new MutationObserver(function (records) {
-        if (scanTimer) return;
-        if (told) {
-          scanTimer = setTimeout(scanMutation, 400);
-          return;
-        }
-        // Only schedule a debounced scan when an element node was added —
-        // never traverse the live HTMLCollection on every scroll mutation.
-        for (var i = 0; i < records.length; i++) {
-          var added = records[i].addedNodes;
-          for (var j = 0; j < added.length; j++) {
-            if (added[j].nodeType === 1) {
-              scanTimer = setTimeout(scanMutation, 900);
-              return;
-            }
-          }
-        }
-      }).observe(document.documentElement, { childList: true, subtree: true });
 
       // Whether the caret is somewhere on the page that takes typing.
       //
@@ -355,6 +360,7 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
       function caret(scrolled) {
         var el = document.activeElement;
         var isInput = !!(el && (el.tagName || '').toLowerCase() === 'input');
+        if (!told && isInput && hasPasswordInput()) tell();
         var both = isInput ? pair() : null;
         var rect = null;
         var passwords = !!(both && (el === both.user || el === both.pass));
