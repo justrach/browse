@@ -1,3 +1,5 @@
+Fix out-of-the-box chat open lag, stuck WebKit live-resize states, and page-read freezes on large sites like X/Twitter by routing default top-tab chat through the single-reflow slide path with a live-resize watchdog, replacing unbounded page text extraction with bounded layout-free reads and timeouts, raising the ACP pipe limit to 16 MiB, and short-circuiting form scans.
+
 Keep regular browsing pages free of page-world fetch, XHR, and console hooks by arming DevTools capture strictly on demand for agent-inspected tabs, and harden Web Notifications to inherit from EventTarget with zero page-world globals or startup events.
 
 Site search !bangs and custom keywords, Nanolight browse:// deep links and launcher.json indexing, Page Capture & Export (PNG, PDF, Markdown), opt-in native Cookie Banner Shield, per-site CSS Boosts and Force Dark Mode, global media & muted tabs popover, passive DevTools console/network MCP tools for Codegraff, Tab Group @group context mentions, native on-device Translation, and a Split View transition fix.
