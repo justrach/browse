@@ -146,6 +146,54 @@ enum Web {
     /// Every page view there is, for the bench.
     @MainActor static let pages = NSHashTable<PageView>.weakObjects()
 
+    @MainActor private static var spare: (space: UUID?, page: PageView)?
+    @MainActor private static var prewarmWork: DispatchWorkItem?
+
+    /// Pre-builds a single spare `PageView` offscreen for instant new-tab and
+    /// wake-from-sleep creation without touching `backForwardList` or `Web.pages`.
+    @MainActor static func schedulePrewarm(for space: UUID? = nil, delay: TimeInterval = 1.0) {
+        prewarmWork?.cancel()
+        prewarmWork = nil
+        guard FrameRate.retainTiles else { return }
+        let wanted = space ?? Spaces.current
+        if spare?.space == wanted { return }
+        let work = DispatchWorkItem {
+            prewarmWork = nil
+            guard FrameRate.retainTiles else { return }
+            if spare?.space == wanted { return }
+            let config = Web.configuration(shy: false, space: wanted)
+            FrameRate.apply(to: config.preferences)
+            let web = PageView(frame: .zero, configuration: config)
+            web.wantsLayer = true
+            web.layer?.isOpaque = true
+            web.allowsMagnification = true
+            web.allowsBackForwardNavigationGestures = false
+            Swipe.calm(web)
+            Web.inspector(web.configuration.preferences)
+            Shield.shared.protect(web.configuration.userContentController)
+            spare = (wanted, web)
+        }
+        prewarmWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    @MainActor static func takeWarmPage(for space: UUID?) -> PageView? {
+        let wanted = space ?? Spaces.current
+        guard let cached = spare,
+              cached.space == wanted,
+              cached.page.configuration.websiteDataStore === Spaces.store(for: wanted)
+        else { return nil }
+        spare = nil
+        schedulePrewarm(for: wanted, delay: 1.5)
+        return cached.page
+    }
+
+    @MainActor static func dropWarmPage() {
+        prewarmWork?.cancel()
+        prewarmWork = nil
+        spare = nil
+    }
+
     /// WebKit's "developer extras": Inspect Element in a page's right-click
     /// menu, and the Web Inspector the View menu opens (see Inspector.swift).
     /// isInspectable alone only lets Safari's Develop menu reach the page.
@@ -237,8 +285,14 @@ final class Tab: ObservableObject, Identifiable {
     private let storedConfiguration: WKWebViewConfiguration?
     private let spaceHint: UUID?
     private let allowPrivateExtensions: Bool
-    private lazy var configuration: WKWebViewConfiguration = storedConfiguration
-        ?? Web.configuration(shy: shy, space: spaceHint, extensionsInPrivate: shy ? allowPrivateExtensions : nil)
+    private var resolvedConfiguration: WKWebViewConfiguration?
+    private var configuration: WKWebViewConfiguration {
+        if let resolvedConfiguration { return resolvedConfiguration }
+        let cfg = storedConfiguration
+            ?? Web.configuration(shy: shy, space: spaceHint, extensionsInPrivate: shy ? allowPrivateExtensions : nil)
+        resolvedConfiguration = cfg
+        return cfg
+    }
     let extensionReturn = ExtensionReturnNavigation()
 
     /// Whether its page was made with the extension controller in it — every
@@ -654,20 +708,32 @@ final class Tab: ObservableObject, Identifiable {
         // Here rather than in Web.configuration: a tab's configuration is
         // made with the tab, often long before its page, and a site or an
         // extension can hand over one of its own.
-        FrameRate.apply(to: configuration.preferences)
-        let web = PageView(frame: .zero, configuration: configuration)
-        web.wantsLayer = true
-        web.layer?.isOpaque = true
-        // The trackpad pinch is WebKit's own: it magnifies what is on screen
-        // and lets you move around inside it, the way pinching does everywhere
-        // else on a Mac. ⌘+ and ⌘- are the other thing — they lay the page out
-        // again at a bigger size — and both are worth having.
-        web.allowsMagnification = true
-        // WebKit's own two-finger swipe stays off. It drags the page across
-        // the window with a picture of the last one behind it; ours is in
-        // PageView, and it moves nothing but a disc.
-        web.allowsBackForwardNavigationGestures = false
-        Swipe.calm(web)
+        let web: PageView
+        let fromWarm: Bool
+        if !shy, !bench, storedConfiguration == nil, resolvedConfiguration == nil,
+           let warm = Web.takeWarmPage(for: spaceHint ?? Spaces.current) {
+            resolvedConfiguration = warm.configuration
+            FrameRate.apply(to: warm.configuration.preferences)
+            web = warm
+            fromWarm = true
+        } else {
+            FrameRate.apply(to: configuration.preferences)
+            let fresh = PageView(frame: .zero, configuration: configuration)
+            fresh.wantsLayer = true
+            fresh.layer?.isOpaque = true
+            // The trackpad pinch is WebKit's own: it magnifies what is on screen
+            // and lets you move around inside it, the way pinching does everywhere
+            // else on a Mac. ⌘+ and ⌘- are the other thing — they lay the page out
+            // again at a bigger size — and both are worth having.
+            fresh.allowsMagnification = true
+            // WebKit's own two-finger swipe stays off. It drags the page across
+            // the window with a picture of the last one behind it; ours is in
+            // PageView, and it moves nothing but a disc.
+            fresh.allowsBackForwardNavigationGestures = false
+            Swipe.calm(fresh)
+            web = fresh
+            fromWarm = false
+        }
         web.onPull = { [weak self] pull in self?.pull = pull }
         web.onTouch = { [weak self] in self?.uncover() }
         web.onFocus = { [weak self] in
@@ -718,7 +784,7 @@ final class Tab: ObservableObject, Identifiable {
         controller.add(middles, contentWorld: Web.world, name: MiddleRelay.name)
         controller.add(selectionRelay, contentWorld: Web.world, name: SelectionRelay.name)
         controller.add(notifications, contentWorld: Web.world, name: WebNotifications.name)
-        Shield.shared.protect(controller)
+        if !fromWarm { Shield.shared.protect(controller) }
         built = web
         // A tab muted before it went to sleep wakes muted.
         if muted { Muter.set(true, on: web) }
@@ -849,24 +915,20 @@ final class Tab: ObservableObject, Identifiable {
     @MainActor
     private enum Scripts {
         static let scrollRelay = WKUserScript(source: ScrollRelay.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
-        static let formRelay = WKUserScript(source: FormRelay.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
+        static let mainStartCore = WKUserScript(source: MiddleRelay.watch + "\n" + WebNotifications.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Web.world)
+        static let mainEndCore = WKUserScript(source: FormRelay.script + "\n" + SelectionRelay.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
         static let autoScroll = WKUserScript(source: AutoScroll.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
         static let videoKeys = WKUserScript(source: VideoKeys.script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Web.world)
         static let splitScrollSync = WKUserScript(source: SplitScrollSyncRelay.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
         static let benchTiming = WKUserScript(source: "performance.setResourceTimingBufferSize(100000)", injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Web.world)
         static let imageRelay = WKUserScript(source: ImageRelay.watch, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Web.world)
-        @available(macOS 15.4, *)
-        static let storeRelay = WKUserScript(source: StoreRelay.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
         static let hoveredLink = WKUserScript(source: HoveredLink.script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient)
-        static let middleRelay = WKUserScript(source: MiddleRelay.watch, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Web.world)
         static let windowFullScreenPage = WKUserScript(source: WindowFullScreen.page, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
         static let windowFullScreenBridge = WKUserScript(source: WindowFullScreen.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Web.world)
-        static let selectionRelay = WKUserScript(source: SelectionRelay.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
         static let withoutPasskeys = WKUserScript(source: FormRelay.withoutPasskeys, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
         static let passkeyPage = WKUserScript(source: PasskeyRelay.page, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
         static let passkeyBridge = WKUserScript(source: PasskeyRelay.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Web.world)
         static let webNotificationsPage = WKUserScript(source: WebNotifications.page, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)
-        static let webNotificationsBridge = WKUserScript(source: WebNotifications.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Web.world)
     }
 
     func arm(hiding css: String) {
@@ -888,7 +950,8 @@ final class Tab: ObservableObject, Identifiable {
         let controller = built.configuration.userContentController
         controller.removeAllUserScripts()
         if signature.scrollRelay { controller.addUserScript(Scripts.scrollRelay) }
-        controller.addUserScript(Scripts.formRelay)
+        controller.addUserScript(Scripts.mainStartCore)
+        controller.addUserScript(Scripts.mainEndCore)
         if signature.autoScroll { controller.addUserScript(Scripts.autoScroll) }
         if signature.videoKeys { controller.addUserScript(Scripts.videoKeys) }
         if signature.syncsSplitScroll { controller.addUserScript(Scripts.splitScrollSync) }
@@ -898,24 +961,14 @@ final class Tab: ObservableObject, Identifiable {
         // Google's sign-in card without a white box round it (Frames.swift).
         controller.addUserScript(Frames.userScript)
         controller.addUserScript(Scripts.imageRelay)
-        // The store's "Add to Search" only where Search can add extensions.
-        // Before macOS 15.4 it was drawn all the same, and pressing it did
-        // nothing at all; Settings › Extensions says what they need instead.
-        if #available(macOS 15.4, *) {
-            controller.addUserScript(Scripts.storeRelay)
-        }
         // Only while Settings says so: off, pages get nothing at all.
         if signature.hoveredLink {
             controller.addUserScript(Scripts.hoveredLink)
         }
-        // The main frame only: a middle-click on a link inside an ad iframe is
-        // that frame's own business, and its link is not this tab's to open.
-        controller.addUserScript(Scripts.middleRelay)
         if signature.windowFullScreen {
             controller.addUserScript(Scripts.windowFullScreenPage)
             controller.addUserScript(Scripts.windowFullScreenBridge)
         }
-        controller.addUserScript(Scripts.selectionRelay)
         // Passkeys stand in the page's own world — they replace the page's
         // functions — and reach Search through a bridge in Search's, off or on:
         // an extension's page script can carry the patch either way (see
@@ -927,7 +980,6 @@ final class Tab: ObservableObject, Identifiable {
         }
         controller.addUserScript(Scripts.passkeyBridge)
         controller.addUserScript(Scripts.webNotificationsPage)
-        controller.addUserScript(Scripts.webNotificationsBridge)
         guard !css.isEmpty else { return }
         controller.addUserScript(
             WKUserScript(source: Veiling.style(css), injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Web.world)
@@ -1240,7 +1292,7 @@ final class Tab: ObservableObject, Identifiable {
               let data = try? JSONSerialization.data(withJSONObject: ["installed": installed, "busy": busy.map { $0 as Any } ?? NSNull()]),
               let json = String(data: data, encoding: .utf8)
         else { return }
-        built.evaluateInSearch("window.__officeStore && window.__officeStore.state(\(json))")
+        built.evaluateInSearch(StoreRelay.script + "\nwindow.__officeStore && window.__officeStore.state(\(json))")
     }
 
     /// The picture comes off the moment there is something better under it

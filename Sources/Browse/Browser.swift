@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import Combine
+import Observation
 
 // Everything the window knows: which tabs exist, which one is showing, and
 // whether the address field is up. Small enough to read in one sitting, which
@@ -17,6 +18,17 @@ final class OmniboxState: ObservableObject {
     @Published var picked: Int?
     @Published var refusals = 0
     @Published var focusRequest = 0
+}
+
+/// Fine-grained observable state for transient page overlays (`splitDrag`,
+/// `pageSelection`, `suggesting`) so hovering/selecting/dragging never
+/// triggers `Browser.objectWillChange` across the whole window.
+@MainActor
+@Observable
+final class BrowserOverlayState {
+    var splitDrag: CGPoint?
+    var pageSelection: PageSelection?
+    var suggesting: Browser.Suggesting?
 }
 
 /// Visual mode of the open-tab finder overlay (TabOverview.swift).
@@ -110,9 +122,14 @@ final class Browser: NSObject, ObservableObject {
             }
         }
     }
+    /// Transient overlay state observed directly by leaf views.
+    let overlayState = BrowserOverlayState()
     /// A tab carried out of the sidebar over the page, where it is in the
     /// window (SplitDropZone lights the half it's over).
-    @Published var splitDrag: CGPoint?
+    var splitDrag: CGPoint? {
+        get { overlayState.splitDrag }
+        set { overlayState.splitDrag = newValue }
+    }
     /// Where the stage is in the window, for the drop to know its halves.
     var stageFrame: CGRect = .zero
 
@@ -1032,9 +1049,15 @@ final class Browser: NSObject, ObservableObject {
     /// The accounts kept for the site whose sign-in box has the caret, and
     /// where that box is — a list hangs from it, and a click fills the form.
     /// Nothing is put into a page until you have pointed at it.
-    @Published private(set) var suggesting: Suggesting?
+    private(set) var suggesting: Suggesting? {
+        get { overlayState.suggesting }
+        set { overlayState.suggesting = newValue }
+    }
     /// Active Dia-style floating text selection bar on the front tab.
-    @Published var pageSelection: PageSelection?
+    var pageSelection: PageSelection? {
+        get { overlayState.pageSelection }
+        set { overlayState.pageSelection = newValue }
+    }
     /// Visual `⌃Tab` MRU tab switcher order & currently highlighted tab.
     @Published private(set) var tabCycleOrder: [Tab] = [] { didSet { if !tabCycleOrder.isEmpty { dismissOverlays(keeping: .tabCycle) } } }
     @Published private(set) var tabCycleSelectedID: Tab.ID?
@@ -2011,6 +2034,7 @@ final class Browser: NSObject, ObservableObject {
         Shield.shared.setCookieBlocking(prefs.blocksCookieBanners)
         Connect.shared.start(for: self)
         if #available(macOS 15.4, *) { Extensions.shared.start(for: self) }
+        Web.schedulePrewarm(for: Spaces.current, delay: 1.2)
         if prefs.bench {
             Bench.shared.start(for: self)
         } else if prefs.benchRefused {
