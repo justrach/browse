@@ -395,6 +395,9 @@ struct ContentView: View {
     /// `agentTrailing` stays `0` (overlay drawer or full-stage exit) still
     /// consume `pendingWindowWidthDelta` and exit live-resize immediately.
     @State private var lastAgentTrailing: CGFloat = 0
+    /// True while a sidebar or Agent slide animation is in flight so
+    /// `WindowChromeGlass` keeps full-window backing until the cutout settles.
+    @State private var panelSliding = false
 
 
     /// True when the Arc/Dia-style unified frosted frame wraps the floating
@@ -418,13 +421,32 @@ struct ContentView: View {
         browser.fullScreen || (windowTint?.dark ?? (scheme == .dark))
     }
 
+    private var backdropCutout: NSEdgeInsets? {
+        if panelSliding
+            || browser.prefs.isDraggingSideWidth
+            || browser.prefs.isDraggingAgentWidth
+            || browser.shownSplit != nil
+            || (consulting && browser.agentFull)
+            || browser.active?.stageModel.showsLiveWeb != true {
+            return nil
+        }
+        return NSEdgeInsets(
+            top: chrome.height + ((asideBarShown || fullScreenTopHidden) ? 0 : Split.gap) + Split.corner,
+            left: chrome.width + (sidebar ? 0 : Split.gap) + Split.corner,
+            bottom: Split.gap + Split.corner,
+            right: agentTrailing
+                + (browser.sidePanelShown && !browser.sidePanelHeld ? min(browser.prefs.sidePanelWidth, 540) : 0)
+                + Split.gap + Split.corner
+        )
+    }
+
     @ViewBuilder
     private var windowBackdrop: some View {
         if browser.active?.immersed == true || browser.fullScreen {
             Color.black
         } else if arcFrame {
             ZStack {
-                SideGlass(dark: windowTint?.dark)
+                WindowChromeGlass(dark: windowTint?.dark, cutout: backdropCutout)
                 if let tint = windowTint {
                     tint.wash
                 } else {
@@ -632,12 +654,14 @@ struct ContentView: View {
                             lineWidth: 0.75
                         )
                         .allowsHitTesting(false)
-                    PageShimmerRim(
-                        corner: Split.corner,
-                        dark: darkCanvas,
-                        working: consulting && browser.agent.phase == .working && browser.agent.withPage && !tab.isBlank,
-                        settling: false
-                    )
+                    if consulting && browser.agent.phase == .working && browser.agent.withPage && !tab.isBlank {
+                        PageShimmerRim(
+                            corner: Split.corner,
+                            dark: darkCanvas,
+                            working: true,
+                            settling: false
+                        )
+                    }
                 }
                 .padding(.leading, sidebar ? 0 : Split.gap)
                 .padding(.trailing, Split.gap)
@@ -728,6 +752,7 @@ struct ContentView: View {
     /// heavy feeds like X/Twitter.
     private func bracketPanelSlide(deltaWidth: CGFloat) {
         guard !Motion.reduced else { return }
+        panelSliding = true
         panelSlideTicket += 1
         let ticket = panelSlideTicket
         let pageViews = visiblePageViews
@@ -738,8 +763,9 @@ struct ContentView: View {
             pageViews.forEach { $0.beginSlide(deltaWidth: deltaWidth) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Motion.panelSlideDuration + 0.04) {
-            guard ticket == panelSlideTicket,
-                  !browser.prefs.isDraggingAgentWidth,
+            guard ticket == panelSlideTicket else { return }
+            panelSliding = false
+            guard !browser.prefs.isDraggingAgentWidth,
                   !browser.prefs.isDraggingSideWidth else { return }
             pageViews.forEach { $0.endSlide() }
         }

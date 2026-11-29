@@ -10,7 +10,7 @@ import WebKit
 /// arrives in WebKit without ever being put on screen. Watching it here is
 /// what turns that into a redraw.
 struct Page: View {
-    @ObservedObject var tab: Tab
+    let tab: Tab
     /// Rounded, as a card in a split (Split.swift); square on its own.
     var corner: CGFloat = 0
     /// False while transitioning out in favor of `SplitStage` so an exiting
@@ -18,6 +18,7 @@ struct Page: View {
     var active: Bool = true
 
     var body: some View {
+        let stage = tab.stageModel
         ZStack {
             // A tab put down with ⌘W has no view, and asking for one here
             // would build an empty one a frame before the stage moves on.
@@ -27,15 +28,12 @@ struct Page: View {
             // the stage was never told to take it back when it landed, and
             // the tab stayed empty. Nothing, then the page, is a change.
             WebStage(
-                page: tab.isBlank || tab.asleep || tab.floating ? nil : tab.web,
+                page: stage.showsLiveWeb ? tab.web : nil,
                 corner: corner,
                 active: active
             )
-            if corner > 0 {
-                PageOverlays(tab: tab)
-                    .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-            } else {
-                PageOverlays(tab: tab)
+            if stage.hasOverlay {
+                PageOverlays(tab: tab, corner: corner)
             }
         }
     }
@@ -43,17 +41,18 @@ struct Page: View {
 
 /// Shadow-casting card backdrop behind the framed page stage (`App.swift`).
 ///
-/// Observes `tab` directly so transitions between blank and live pages update
-/// without re-evaluating the whole window. When a live `WKWebView` is on screen,
-/// the backdrop is inset by 1pt and matched to `darkCanvas` so SwiftUI's
-/// `RoundedRectangle` and `StageView`'s `CALayer` continuous corner curve can
-/// never misalign and bleed a bright/dark fringe around the 4 corners.
+/// Observes `tab.stageModel` directly so transitions between blank and live pages
+/// update without re-evaluating on unrelated tab title/icon/progress changes.
+/// When a live `WKWebView` is on screen, the backdrop is inset by 1pt and
+/// matched to `darkCanvas` so SwiftUI's `RoundedRectangle` and `StageView`'s
+/// `CALayer` continuous corner curve can never misalign and bleed a bright/dark
+/// fringe around the 4 corners.
 struct FramedPageBackdrop: View {
-    @ObservedObject var tab: Tab
+    let tab: Tab
     let darkCanvas: Bool
 
     var body: some View {
-        let livePage = !tab.isBlank && !tab.asleep && !tab.floating
+        let livePage = tab.stageModel.showsLiveWeb
         let corner = livePage ? max(0, Split.corner - 1) : Split.corner
         let fill = livePage
             ? Themes.color(\.ground, dark: darkCanvas)
@@ -79,6 +78,20 @@ struct BackdropShadowView: NSViewRepresentable {
     let shadowRadius: CGFloat
     var shadowOffset: CGSize = CGSize(width: 0, height: -1.5)
 
+    final class OpaqueBackingView: NSView {
+        var fillCG: CGColor?
+
+        override var isOpaque: Bool { true }
+        override var wantsUpdateLayer: Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func updateLayer() {
+            layer?.isOpaque = true
+            layer?.backgroundColor = fillCG
+        }
+    }
+
     final class LayerView: NSView {
         var corner: CGFloat = 0
         var dynamicFill: NSColor?
@@ -92,6 +105,7 @@ struct BackdropShadowView: NSViewRepresentable {
         /// can cull behind-window `NSVisualEffectView` Gaussian blur for ~98% of
         /// the WKWebView viewport pixels during 120 Hz scrolling.
         let opaqueOcclusion = CALayer()
+        let opaqueBacking = OpaqueBackingView()
 
         override func layout() {
             super.layout()
@@ -133,6 +147,8 @@ struct BackdropShadowView: NSViewRepresentable {
                 lastFillCG = resolved
                 layer?.backgroundColor = resolved
                 opaqueOcclusion.backgroundColor = resolved
+                opaqueBacking.fillCG = resolved
+                opaqueBacking.layer?.backgroundColor = resolved
             }
             if shadowChanged {
                 lastOpacity = shadowOpacity
@@ -156,6 +172,8 @@ struct BackdropShadowView: NSViewRepresentable {
             CATransaction.setDisableActions(true)
             layer?.backgroundColor = resolved
             opaqueOcclusion.backgroundColor = resolved
+            opaqueBacking.fillCG = resolved
+            opaqueBacking.layer?.backgroundColor = resolved
             CATransaction.commit()
         }
 
@@ -175,6 +193,8 @@ struct BackdropShadowView: NSViewRepresentable {
             guard bounds.width > 0, bounds.height > 0 else {
                 layer?.shadowPath = nil
                 opaqueOcclusion.frame = .zero
+                opaqueBacking.isHidden = true
+                opaqueBacking.frame = .zero
                 return
             }
             let r = min(corner, min(bounds.width, bounds.height) / 2)
@@ -183,9 +203,14 @@ struct BackdropShadowView: NSViewRepresentable {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             if bounds.width > inset * 2, bounds.height > inset * 2 {
-                opaqueOcclusion.frame = bounds.insetBy(dx: inset, dy: inset)
+                let rect = bounds.insetBy(dx: inset, dy: inset)
+                opaqueOcclusion.frame = rect
+                opaqueBacking.isHidden = false
+                opaqueBacking.frame = rect
             } else {
                 opaqueOcclusion.frame = .zero
+                opaqueBacking.isHidden = true
+                opaqueBacking.frame = .zero
             }
             CATransaction.commit()
         }
@@ -212,6 +237,10 @@ struct BackdropShadowView: NSViewRepresentable {
         view.opaqueOcclusion.isOpaque = true
         view.opaqueOcclusion.actions = noAnim
         view.layer?.addSublayer(view.opaqueOcclusion)
+        view.opaqueBacking.wantsLayer = true
+        view.opaqueBacking.layer?.isOpaque = true
+        view.opaqueBacking.layer?.actions = noAnim
+        view.addSubview(view.opaqueBacking)
         updateNSView(view, context: context)
         return view
     }
@@ -232,9 +261,10 @@ struct BackdropShadowView: NSViewRepresentable {
 /// AppKit and layers these overlays separately so resizing never runs SwiftUI.
 struct PageOverlays: View {
     @ObservedObject var tab: Tab
+    var corner: CGFloat = 0
 
     var body: some View {
-        ZStack {
+        let content = ZStack {
             if let cover = tab.cover {
                 // The page as it was left, while it is rebuilt underneath —
                 // anchored where the page itself starts, and never in the
@@ -286,6 +316,12 @@ struct PageOverlays: View {
         .animation(.easeOut(duration: 0.2), value: tab.cover == nil)
         .animation(.easeOut(duration: 0.16), value: tab.pull == nil)
         .animation(.easeOut(duration: 0.18), value: tab.loading)
+
+        if corner > 0 {
+            content.clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        } else {
+            content
+        }
     }
 }
 
@@ -403,6 +439,7 @@ final class StageView: NSView {
         layer?.cornerRadius = corner
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = corner > 0
+        layer?.isOpaque = (corner == 0)
     }
 
     /// What this stage has been told to show, and the only thing it keeps.
@@ -597,8 +634,12 @@ final class StageView: NSView {
         wantsLayer = true
         layer?.backgroundColor = web.underPageBackgroundColor.cgColor
         if backedWeb !== web {
-            if let prev = backedWeb { Self.setDrawsBackground(prev, true) }
+            if let prev = backedWeb {
+                Self.setDrawsBackground(prev, true)
+                prev.layer?.isOpaque = true
+            }
             Self.setDrawsBackground(web, false)
+            web.layer?.isOpaque = false
             backedWeb = web
         }
         unback?.cancel()
@@ -612,6 +653,7 @@ final class StageView: NSView {
         unback = nil
         if let web = backedWeb {
             Self.setDrawsBackground(web, true)
+            web.layer?.isOpaque = true
             backedWeb = nil
         }
         layer?.backgroundColor = nil

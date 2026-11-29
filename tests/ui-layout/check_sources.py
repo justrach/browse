@@ -440,6 +440,26 @@ check(
     "Unified AgentColumn + balanced slide watchdog, bounded/timeout pageTextScript reads, 16 MiB AcpPipe.longest, and early-exit fillable scan",
 )
 
+# 24. macOS 26+ scrolling & WebKit performance invariants.
+frames_src = read("Sources/Browse/Frames.swift")
+check(
+    "struct WindowChromeGlass" in design_src
+    and "WindowChromeGlass(" in app_src
+    and "OpaqueBackingView" in stage_src
+    and "web.layer?.isOpaque = true" in tab_scroll_src
+    and "final class TabStageModel" in tab_scroll_src
+    and "tab.stageModel.showsLiveWeb" in stage_src
+    and "'onscrollend' in window" in tab_scroll_src
+    and "observer.disconnect()" in forms_src
+    and "watchSettled()" in forms_src
+    and "AggressiveTileRetentionEnabled" in framerate_src
+    and "_WKProcessPoolConfiguration" in tab_scroll_src
+    and "usesWebProcessCache" in tab_scroll_src
+    and "controller.addUserScript(Scripts.veilingPicker)" not in tab_scroll_src
+    and "forMainFrameOnly: true, in: Web.world" in frames_src,
+    "macOS 26+ scrolling & WebKit fast path: cutout WindowChromeGlass + OpaqueBackingView, TabStageModel isolation, scrollend-only ScrollRelay, lazy FormRelay MutationObserver, AggressiveTileRetentionEnabled, shared WebProcessCache pool, lazy Veiling.picker, main-frame Frames script",
+)
+
 if failures:
     print(f"\n{len(failures)} source guardrail check(s) failed.", file=sys.stderr)
     sys.exit(1)
