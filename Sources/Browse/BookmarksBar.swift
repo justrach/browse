@@ -9,7 +9,7 @@ import SwiftUI
 // tabs when they fold away (⌘S) and when a video takes the screen.
 
 struct BookmarksBar: View {
-    @ObservedObject var browser: Browser
+    let browser: Browser
     @ObservedObject var bookmarks: Bookmarks
     var framed: Bool = false
     var darkCanvas: Bool = false

@@ -6,6 +6,14 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Improved
+
+- **Unified 235 ms ease-in-out motion curve (`Design.swift`, `App.swift`, `Tooltip.swift`, `Stage.swift`, `StatusLine.swift`, `SpaceSwipe.swift`, `Spaces.swift`, `AsideBar.swift`, `Tab.swift`)**: Switched UI transitions off springs and linear/ease-out presets onto a shared non-linear ease-in-out cubic-bezier `(0.42, 0.0, 0.20, 1.0)` at `0.235 s` (`Motion.duration`, synced with AppKit `Motion.timingFunction`).
+- **Adaptive instant-follow keycap tooltips (`Tooltip.swift`, `App.swift`, `Side.swift`, `TabBar.swift`, `AsideBar.swift`, `Updater.swift`)**: Replaced slow system `.help` popups across window chrome with a zero-idle-cost window tooltip overlay featuring context-aware dwell (~0.20s for status indicators, ~0.50s for standard chrome), 0 ms instant handoff across adjacent controls within a warm window, directional edge flipping, and discrete shortcut keycaps.
+- **GPU breathing status indicators, cached motion state & instant first-frame reveal (`Design.swift`, `Tab.swift`, `AgentColumn.swift`, `AgentActivity.swift`)**: Replaced SwiftUI `PulseDot` repeatForever animations with a Core Animation `CAAnimationGroup` that pauses automatically when offscreen (`agentColumnVisible`), cached `Motion.reduced`, rendered `GraffMark` into a cached template `NSImage`, and removed the 120 ms opacity fade in `PageView.showFirstFrame()`.
+- **Faster cold launch & tab switching (`Browser.swift`, `Sleep.swift`, `Agent.swift`, `AgentCards.swift`, `Theme.swift`, `Updater.swift`, `Handoff.swift`, `App.swift`, `BookmarksBar.swift`, `AgentHome.swift`)**: Guarded passive `lazy var agent` initialization paths (using `BrowserOverlayState.agentPinnedTabID` in `FormPill`), fast-pathed built-in `Themes.start`, moved startup `Swap.sweep()` off the main thread, cached `Browser.active` and 16×16 menu favicons, pruned redundant `objectWillChange` broadcasts/observers, and avoided tearing down `Handoff` per tab switch.
+- **Faster `⌘L` omnibox frame commit (`Omnibox.swift`, `Browser.swift`, `Icons.swift`)**: Converted `OmniboxState` to `@Observable` with isolated `OmniboxFieldHost`/`OmniboxList` leaf views and shape-scoped card shadows, disabled continuous spellcheck/auto-substitution on the address field editor, and moved remaining favicon disk decodes and `.ico` squaring onto background `CGContext`/`CGImageSource` work.
+
 ## 1.14.6 — 30 November 2026
 
 ### Fixed

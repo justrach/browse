@@ -86,7 +86,7 @@ enum Themes {
 
     /// At launch, before there's a window: only which theme it is.
     nonisolated static func start(_ id: String) {
-        current = all().first { $0.id == id } ?? plain
+        current = builtIn.first { $0.id == id } ?? all().first { $0.id == id } ?? plain
     }
 
     /// The theme by its id, in place now: every window's colours drawn again.

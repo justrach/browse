@@ -14,6 +14,7 @@ struct Handoff: View {
         Color.clear
             .frame(width: 0, height: 0)
             .onAppear(perform: apply)
+            .onChange(of: tab.id) { _, _ in apply() }
             .onChange(of: tab.pageAddress) { _, _ in apply() }
             .onChange(of: tab.title) { _, _ in apply() }
             .onChange(of: prefs.handoff) { _, _ in apply() }

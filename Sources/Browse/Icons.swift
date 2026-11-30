@@ -23,10 +23,16 @@ final class Favicons {
         cache.countLimit = 512
         return cache
     }()
+    private let menuCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 256
+        return cache
+    }()
     private var busy: Set<String> = []
     private var missing: Set<String> = []
     /// Keys with no file on disk or unreadable images, as far as `known` has looked.
     private var absent: Set<String> = []
+    private var loadingDisk: Set<String> = []
     /// In-memory directory & mtime index populated asynchronously at startup so
     /// `cached(_:)` and `fresh(_:)` avoid blocking `stat`/`NSImage` calls on misses.
     private var fileMtimes: [String: Date] = [:]
@@ -130,16 +136,19 @@ final class Favicons {
         try? FileManager.default.removeItem(at: Favicons.folder)
         indexGeneration &+= 1
         memory.removeAllObjects()
+        menuCache.removeAllObjects()
         fileMtimes.removeAll()
         deferredWarm.removeAll()
         noDarkHosts.removeAll()
         missing.removeAll()
         absent.removeAll()
+        loadingDisk.removeAll()
     }
 
     /// Release decoded favicon bitmaps under memory pressure.
     func trim() {
         memory.removeAllObjects()
+        menuCache.removeAllObjects()
     }
     private static func file(_ key: String) -> URL { folder.appendingPathComponent(key + ".png") }
 
@@ -169,6 +178,21 @@ final class Favicons {
         return nil
     }
 
+    /// Cached 16×16 menu favicon for `MenuLine` so SwiftUI menu builds never
+    /// copy and resize a 64×64 `NSImage` on every menu re-render.
+    func menuIcon(for host: String) -> NSImage? {
+        let normalized = host.lowercased()
+        let cacheKey = Self.key(normalized, dark: Self.dark) as NSString
+        if let hit = menuCache.object(forKey: cacheKey) {
+            return hit
+        }
+        guard let base = cached(normalized) else { return nil }
+        guard let scaled = base.copy() as? NSImage else { return base }
+        scaled.size = NSSize(width: 16, height: 16)
+        menuCache.setObject(scaled, forKey: cacheKey)
+        return scaled
+    }
+
     private func match(_ key: String, warmHost: String? = nil) -> NSImage? {
         if Favicons.dark, let hit = known(Favicons.key(key, dark: true), warmHost: warmHost) { return hit }
         return known(key, warmHost: warmHost)
@@ -181,14 +205,30 @@ final class Favicons {
             if let warmHost { deferredWarm.insert(warmHost) }
             return nil
         }
-        // Only read from disk when the preloaded directory index confirms a file exists.
         guard fileMtimes[key] != nil else { return nil }
-        guard let image = NSImage(contentsOf: Favicons.file(key)) else {
-            absent.insert(key)
-            return nil
+        guard !loadingDisk.contains(key) else { return nil }
+        loadingDisk.insert(key)
+        let gen = indexGeneration
+        let file = Favicons.file(key)
+        let resolvedHost = warmHost ?? (key.hasSuffix("@dark") ? String(key.dropLast(5)) : key)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let cg: CGImage? = {
+                guard let src = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+                return CGImageSourceCreateImageAtIndex(src, 0, nil)
+            }()
+            await MainActor.run { [weak self] in
+                guard let self, self.indexGeneration == gen else { return }
+                self.loadingDisk.remove(key)
+                guard let cg else {
+                    self.absent.insert(key)
+                    return
+                }
+                let image = NSImage(cgImage: cg, size: NSSize(width: 64, height: 64))
+                self.memory.setObject(image, forKey: key as NSString)
+                self.arrived?(resolvedHost, image)
+            }
         }
-        memory.setObject(image, forKey: key as NSString)
-        return image
+        return nil
     }
 
     private func fresh(_ key: String) -> Bool {
@@ -226,7 +266,10 @@ final class Favicons {
     /// and nothing if one is already kept.
     func fetch(host: String) {
         let host = host.lowercased()
-        guard cached(host) == nil, !busy.contains(host), !missing.contains(host),
+        let darkKey = Favicons.key(host, dark: Favicons.dark)
+        guard cached(host) == nil,
+              !loadingDisk.contains(host), !loadingDisk.contains(darkKey),
+              !busy.contains(host), !missing.contains(host),
               let url = URL(string: "https://\(host)/favicon.ico") else { return }
         busy.insert(host)
         Task { await download([url], host: host, key: host, shy: false) }
@@ -240,16 +283,23 @@ final class Favicons {
         else { return }
 
         let dark = Favicons.dark
-        if dark && noDarkHosts.contains(host), fresh(host), let known = known(host) {
-            if tab.address?.host()?.lowercased() == host { tab.icon = known }
-            return
+        if dark && noDarkHosts.contains(host), fresh(host) {
+            if let known = known(host) {
+                if tab.address?.host()?.lowercased() == host { tab.icon = known }
+                return
+            }
+            if loadingDisk.contains(host) { return }
         }
         // Fresh and right for this look: nothing to do. In the dark, a fresh
         // light icon is not enough on its own — the site may offer a dark
         // one that has never been asked for — so the page is asked.
-        if fresh(Favicons.key(host, dark: dark)), let known = known(Favicons.key(host, dark: dark)) {
-            if tab.address?.host()?.lowercased() == host { tab.icon = known }
-            return
+        let darkKey = Favicons.key(host, dark: dark)
+        if fresh(darkKey) {
+            if let known = known(darkKey) {
+                if tab.address?.host()?.lowercased() == host { tab.icon = known }
+                return
+            }
+            if loadingDisk.contains(darkKey) { return }
         }
         guard !busy.contains(host), !missing.contains(host) else { return }
         busy.insert(host)
@@ -274,12 +324,18 @@ final class Favicons {
                 let key = Favicons.key(host, dark: wantDark)
                 // No dark variant here after all, and the ordinary one is
                 // fresh: it is the one to wear.
-                if !wantDark, self.fresh(key), let known = self.known(key) {
-                    if tab.address?.host()?.lowercased() == host {
-                        tab.icon = known
+                if !wantDark, self.fresh(key) {
+                    if let known = self.known(key) {
+                        if tab.address?.host()?.lowercased() == host {
+                            tab.icon = known
+                        }
+                        self.busy.remove(host)
+                        return
                     }
-                    self.busy.remove(host)
-                    return
+                    if self.loadingDisk.contains(key) {
+                        self.busy.remove(host)
+                        return
+                    }
                 }
                 let candidates = Favicons.rank(declared, page: url, dark: wantDark)
                 Task { await self.download(candidates, host: host, key: key, shy: shy) }
@@ -320,26 +376,53 @@ final class Favicons {
     /// Decoded and drawn into a square off the main thread — an .ico can hold
     /// a dozen sizes and take a moment to unpack.
     private static func square(_ data: Data) async -> NSImage? {
-        await Task.detached(priority: .utility) { () -> NSImage? in
-            guard let image = NSImage(data: data), image.isValid,
-                  image.size.width > 0, image.size.height > 0
+        let cg: CGImage? = await Task.detached(priority: .utility) { () -> CGImage? in
+            guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            let count = CGImageSourceGetCount(src)
+            guard count > 0 else { return nil }
+
+            var bestIndex = 0
+            var bestArea = -1
+            if count > 1 {
+                for i in 0..<count {
+                    guard let props = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any] else { continue }
+                    let w = (props[kCGImagePropertyPixelWidth] as? Int) ?? 0
+                    let h = (props[kCGImagePropertyPixelHeight] as? Int) ?? 0
+                    let area = w * h
+                    if area > bestArea {
+                        bestArea = area
+                        bestIndex = i
+                    }
+                }
+            }
+
+            guard let image = CGImageSourceCreateImageAtIndex(src, bestIndex, nil),
+                  image.width > 0, image.height > 0
             else { return nil }
-            let side: CGFloat = 64
-            let out = NSImage(size: NSSize(width: side, height: side))
-            out.lockFocus()
-            NSGraphicsContext.current?.imageInterpolation = .high
-            let scale = min(side / image.size.width, side / image.size.height)
-            let w = image.size.width * scale
-            let h = image.size.height * scale
-            image.draw(
-                in: NSRect(x: (side - w) / 2, y: (side - h) / 2, width: w, height: h),
-                from: .zero,
-                operation: .sourceOver,
-                fraction: 1
-            )
-            out.unlockFocus()
-            return out
+
+            let side = 64
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let ctx = CGContext(
+                      data: nil,
+                      width: side,
+                      height: side,
+                      bitsPerComponent: 8,
+                      bytesPerRow: 0,
+                      space: space,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                  )
+            else { return image }
+
+            ctx.interpolationQuality = .high
+            let fSide = CGFloat(side)
+            let scale = min(fSide / CGFloat(image.width), fSide / CGFloat(image.height))
+            let w = CGFloat(image.width) * scale
+            let h = CGFloat(image.height) * scale
+            ctx.draw(image, in: CGRect(x: (fSide - w) / 2, y: (fSide - h) / 2, width: w, height: h))
+            return ctx.makeImage() ?? image
         }.value
+        guard let cg else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: 64, height: 64))
     }
 
     private func keep(_ image: NSImage, for key: String) {

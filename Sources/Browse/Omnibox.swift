@@ -7,24 +7,13 @@ import AppKit
 /// search engine.
 struct Omnibox: View {
     let browser: Browser
-    /// Isolated omnibox state so typing never invalidates the rest of the window.
-    @ObservedObject private var omnibox: OmniboxState
     /// Raised over a page by ⌘L, rather than standing on an empty tab.
     let over: Bool
 
-    init(browser: Browser, over: Bool) {
-        self.browser = browser
-        self._omnibox = ObservedObject(wrappedValue: browser.omnibox)
-        self.over = over
-    }
-
     /// The field's own height — the 22 of text and 14 of air above and below it
-    /// that `field` lays out — so the list can sit below it without being
-    /// stacked with it.
+    /// that `OmniboxFieldHost` lays out — so the list can sit below it without
+    /// being stacked with it.
     private static let fieldHeight: CGFloat = 22 + 14 * 2
-
-    @State private var shake: CGFloat = 0
-    @State private var refused = false
 
     var body: some View {
         ZStack {
@@ -37,103 +26,125 @@ struct Omnibox: View {
                     .transition(.opacity)
             }
 
-            field
+            OmniboxFieldHost(browser: browser, omnibox: browser.omnibox)
                 // Narrower over one half of a split than the page is wide.
                 .frame(maxWidth: Metrics.fieldWidth)
                 // The list hangs below the field rather than stacking with it,
                 // so a list that grows never lifts the field out from under
                 // what is being typed.
                 .overlay(alignment: .top) {
-                    // Present or gone, not always-on-and-hidden: the list keeps
-                    // the appear and disappear it had, and the overlay is what
-                    // keeps that from moving the field.
-                    if !omnibox.offers.isEmpty {
-                        list
-                            .frame(maxWidth: Metrics.fieldWidth)
-                            .offset(y: Self.fieldHeight + 8)
-                    }
+                    OmniboxList(browser: browser, omnibox: browser.omnibox)
+                        .frame(maxWidth: Metrics.fieldWidth)
+                        .offset(y: Self.fieldHeight + 8)
                 }
                 .padding(.horizontal, 24)
                 // Lifted a little above centre: dead centre reads as low,
                 // because the strip at the top isn't part of what the eye is
                 // measuring.
                 .padding(.bottom, 60)
-                // The list's arrival and its leaving are animated from here,
-                // briefly: nothing that changes the suggestions does it inside
-                // an animation of its own. Its rows follow what was typed or
-                // pasted at once — sliding into place on a spring between
-                // keystrokes, they trailed behind the field.
-                .animation(Motion.quick, value: omnibox.offers.isEmpty)
-                .animation(Motion.settle, value: refused)
         }
     }
+}
 
-    private var field: some View {
-        AddressField(browser: browser, omnibox: omnibox)
-            .frame(height: 22)
-            .padding(.horizontal, 22)
-            .padding(.vertical, 14)
-            .background {
-                ZStack {
-                    // A slow, almost invisible breath under the field. It is
-                    // the only thing on an empty tab, and a thing that never
-                    // moves at all reads as a picture of an app rather than
-                    // an app.
-                    Breath()
+private struct OmniboxFieldHost: View {
+    let browser: Browser
+    let omnibox: OmniboxState
 
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Palette.ground)
-                }
-            }
-            .overlay(
+    @State private var shake: CGFloat = 0
+    @State private var refused = false
+
+    var body: some View {
+        AddressField(
+            browser: browser,
+            completed: browser.completed,
+            typedCount: omnibox.typed.count,
+            focusRequest: omnibox.focusRequest,
+            openingNewTab: browser.openingNewTab
+        )
+        .frame(height: 22)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 14)
+        .background {
+            ZStack {
+                // A slow, almost invisible breath under the field. It is
+                // the only thing on an empty tab, and a thing that never
+                // moves at all reads as a picture of an app rather than
+                // an app. Kept outside any SwiftUI `.shadow` so Core Animation
+                // owns the glow without an offscreen pass.
+                Breath()
+
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(
-                        refused ? Color.red.opacity(0.35) : Palette.hairline,
-                        lineWidth: 1
-                    )
-                    .allowsHitTesting(false)
-            )
-            .shadow(color: .black.opacity(0.06), radius: 24, y: 8)
-            .modifier(Shake(travel: shake))
-            .onChange(of: omnibox.refusals) { _, _ in
-                shake = 0
-                refused = true
-                withAnimation(.easeOut(duration: 0.5)) { shake = 1 }
-            }
-            .onChange(of: omnibox.typed) { _, _ in
-                withAnimation(Motion.quick) { refused = false }
-            }
-    }
-
-    /// What it thinks you mean. Places you have been come with their titles;
-    /// the handful of well-known addresses it starts life knowing come without
-    /// the weight of one.
-    ///
-    /// It lives below the field, in an overlay, so arriving or leaving never
-    /// moves the field — and the transition that carried it in and out before
-    /// is kept, only anchored to its own top edge.
-    private var list: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(omnibox.offers.enumerated()), id: \.element.id) { index, offer in
-                Row(offer: offer, typed: omnibox.typed, picked: omnibox.picked == index)
-                    .contentShape(Rectangle())
-                    .onTapGesture { browser.take(offer) }
-                    // Google's answer arrives a beat after the keys: its rows
-                    // fade in where they belong rather than appearing at once.
-                    .transition(.opacity)
+                    .fill(Palette.ground)
+                    .shadow(color: .black.opacity(0.06), radius: 24, y: 8)
             }
         }
-        .padding(6)
-        .background(Palette.ground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Palette.hairline, lineWidth: 1)
+                .strokeBorder(
+                    refused ? Color.red.opacity(0.35) : Palette.hairline,
+                    lineWidth: 1
+                )
+                .allowsHitTesting(false)
         )
-        .shadow(color: .black.opacity(0.07), radius: 20, y: 6)
-        .transition(.scale(scale: 0.98, anchor: .top).combined(with: .opacity))
+        .modifier(Shake(travel: shake))
+        .animation(Motion.settle, value: refused)
+        .onChange(of: omnibox.refusals) { _, _ in
+            shake = 0
+            refused = true
+            withAnimation(.easeOut(duration: 0.5)) { shake = 1 }
+        }
+        .onChange(of: omnibox.typed) { _, _ in
+            if refused {
+                withAnimation(Motion.quick) { refused = false }
+            }
+        }
     }
+}
 
-    private struct Row: View {
+/// What it thinks you mean. Places you have been come with their titles;
+/// the handful of well-known addresses it starts life knowing come without
+/// the weight of one.
+///
+/// It lives below the field, in an overlay, so arriving or leaving never
+/// moves the field — and the transition that carried it in and out before
+/// is kept, only anchored to its own top edge.
+private struct OmniboxList: View {
+    let browser: Browser
+    let omnibox: OmniboxState
+
+    var body: some View {
+        let _ = omnibox.faviconTick
+        let offers = omnibox.offers
+        Group {
+            if !offers.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(offers.enumerated()), id: \.element.id) { index, offer in
+                        OmniboxRow(offer: offer, typed: omnibox.typed, picked: omnibox.picked == index)
+                            .contentShape(Rectangle())
+                            .onTapGesture { browser.take(offer) }
+                            // Google's answer arrives a beat after the keys: its rows
+                            // fade in where they belong rather than appearing at once.
+                            .transition(.opacity)
+                    }
+                }
+                .padding(6)
+                .background {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Palette.ground)
+                        .shadow(color: .black.opacity(0.07), radius: 20, y: 6)
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Palette.hairline, lineWidth: 1)
+                )
+                .transition(.scale(scale: 0.98, anchor: .top).combined(with: .opacity))
+            }
+        }
+        .animation(Motion.quick, value: offers.isEmpty)
+    }
+}
+
+private struct OmniboxRow: View {
         let offer: Suggestion
         /// What's in the field, for what a suggestion adds to it.
         let typed: String
@@ -265,7 +276,6 @@ struct Omnibox: View {
             .onHover { hovering = $0 }
             .animation(Motion.quick, value: hovering)
         }
-    }
 }
 
 /// The breath under the field: a soft shape of ink, blurred, moved by Core
@@ -360,7 +370,10 @@ private final class FocusableAddressField: NSTextField {
 /// needs a real text field and its delegate.
 struct AddressField: NSViewRepresentable {
     let browser: Browser
-    @ObservedObject var omnibox: OmniboxState
+    let completed: String
+    let typedCount: Int
+    let focusRequest: Int
+    let openingNewTab: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(browser: browser) }
 
@@ -380,10 +393,10 @@ struct AddressField: NSViewRepresentable {
         field.cell?.wraps = false
         // SwiftUI picks its own colour for a placeholder, and on a pale ground
         // that colour was near-white.
-        let placeholderText = browser.openingNewTab
+        let placeholderText = openingNewTab
             ? "Open in a new tab, or ask graff"
             : "Enter a web address, or ask graff"
-        context.coordinator.lastOpeningNewTab = browser.openingNewTab
+        context.coordinator.lastOpeningNewTab = openingNewTab
         field.placeholderAttributedString = Self.placeholder(placeholderText)
         return field
     }
@@ -402,16 +415,16 @@ struct AddressField: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.browser = browser
 
-        if coordinator.lastOpeningNewTab != browser.openingNewTab {
-            coordinator.lastOpeningNewTab = browser.openingNewTab
+        if coordinator.lastOpeningNewTab != openingNewTab {
+            coordinator.lastOpeningNewTab = openingNewTab
             field.placeholderAttributedString = Self.placeholder(
-                browser.openingNewTab ? "Open in a new tab, or ask graff" : "Enter a web address, or ask graff"
+                openingNewTab ? "Open in a new tab, or ask graff" : "Enter a web address, or ask graff"
             )
         }
 
-        let needsFocus = coordinator.answered != browser.focusRequest
+        let needsFocus = coordinator.answered != focusRequest
         if needsFocus {
-            coordinator.pendingFocusRequest = browser.focusRequest
+            coordinator.pendingFocusRequest = focusRequest
         }
 
         // Only when something other than typing changed it — ⌘L arriving with
@@ -422,12 +435,11 @@ struct AddressField: NSViewRepresentable {
         // still considers complete, and the next update would helpfully type
         // it back in. That is a field you cannot shorten, and it reads exactly
         // like one that has stopped responding.
-        let want = browser.completed
-        if want != coordinator.synced {
-            coordinator.synced = want
-            field.stringValue = want
+        if completed != coordinator.synced {
+            coordinator.synced = completed
+            field.stringValue = completed
             if !needsFocus && coordinator.pendingFocusRequest == nil {
-                coordinator.select(from: browser.typed.count, in: field)
+                coordinator.select(from: typedCount, in: field)
             }
         }
 
@@ -482,6 +494,13 @@ struct AddressField: NSViewRepresentable {
                     }
                     return
                 }
+                editor.isContinuousSpellCheckingEnabled = false
+                editor.isGrammarCheckingEnabled = false
+                editor.isAutomaticSpellingCorrectionEnabled = false
+                editor.isAutomaticQuoteSubstitutionEnabled = false
+                editor.isAutomaticDashSubstitutionEnabled = false
+                editor.isAutomaticTextReplacementEnabled = false
+                editor.isAutomaticLinkDetectionEnabled = false
                 editor.selectedTextAttributes = [
                     .backgroundColor: NSColor(Palette.accent.opacity(0.22)),
                     .foregroundColor: Palette.NS.ink,

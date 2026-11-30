@@ -911,7 +911,11 @@ final class Agent: ObservableObject {
     /// browser's tools act on it when graff names no other page
     /// (AgentTools.on). A form to fill in, a page to work through — an
     /// agent on that tab alone.
-    @Published private(set) var pinned: Tab?
+    @Published private(set) var pinned: Tab? {
+        didSet {
+            AgentTools.shared.browser?.overlayState.agentPinnedTabID = pinned?.id
+        }
+    }
 
     func pin(_ tab: Tab?) {
         pinned = tab

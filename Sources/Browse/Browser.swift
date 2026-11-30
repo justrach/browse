@@ -8,16 +8,18 @@ import Observation
 // is the point of a browser with no features.
 
 /// Isolated observable state for the omnibox (`⌘L` / `⌘K`) so every keystroke
-/// and suggestion update re-renders only `Omnibox` — never `ContentView`,
+/// and suggestion update re-renders only leaf omnibox views — never `ContentView`,
 /// `SideBar`, `AsideBar`, `AgentColumn`, or the active web stage.
 @MainActor
-final class OmniboxState: ObservableObject {
-    @Published var typed = ""
-    @Published var offers: [Suggestion] = []
-    @Published var ending: String?
-    @Published var picked: Int?
-    @Published var refusals = 0
-    @Published var focusRequest = 0
+@Observable
+final class OmniboxState {
+    var typed = ""
+    var offers: [Suggestion] = []
+    var ending: String?
+    var picked: Int?
+    var refusals = 0
+    var focusRequest = 0
+    var faviconTick: UInt64 = 0
 }
 
 /// Fine-grained observable state for transient page overlays (`splitDrag`,
@@ -31,6 +33,7 @@ final class BrowserOverlayState {
     var suggesting: Browser.Suggesting?
     var spaceSwipe: CGFloat = 0
     var announcement: String?
+    var agentPinnedTabID: Tab.ID?
 }
 
 /// Visual mode of the open-tab finder overlay (TabOverview.swift).
@@ -98,14 +101,17 @@ final class FindState {
 
 @MainActor
 final class Browser: NSObject, ObservableObject {
-    @Published var tabs: [Tab] = []
+    @Published var tabs: [Tab] = [] {
+        didSet { syncActiveCache() }
+    }
     @Published var activeID: Tab.ID? {
         didSet {
             guard oldValue != activeID else { return }
+            syncActiveCache()
             pageSelection = nil
             let nextHue = (prefs.sideTint || prefs.tintedTitleBar) ? active?.hue : nil
             if activeHue != nextHue { activeHue = nextHue }
-            if prefs.agentDrafts { agent.moveDraft(to: active) }
+            if prefs.agentDrafts, agentLoaded { agent.moveDraft(to: active) }
             if fieldShowing || summoning { guess() }
             // Another tab picked, opened or come to the front while the talk
             // fills the stage is a page wanted: the stage goes back to it.
@@ -143,7 +149,7 @@ final class Browser: NSObject, ObservableObject {
     /// window (SplitDropZone lights the half it's over).
     var splitDrag: CGPoint? {
         get { overlayState.splitDrag }
-        set { overlayState.splitDrag = newValue }
+        set { if overlayState.splitDrag != newValue { overlayState.splitDrag = newValue } }
     }
     /// Where the stage is in the window, for the drop to know its halves.
     var stageFrame: CGRect = .zero
@@ -248,9 +254,14 @@ final class Browser: NSObject, ObservableObject {
 
     // MARK: - the agent
 
+    /// True once `agent` has been lazily constructed in this session so
+    /// passive cold-start observers and sleep checks avoid booting it early.
+    private(set) var agentLoaded = false
+
     /// Codegraff, started the first time its column opens (see Agent.swift),
     /// with this window's tabs to work in (see AgentTools.swift).
     lazy var agent: Agent = {
+        agentLoaded = true
         AgentTools.shared.browser = self
         return Agent(prefs: prefs)
     }()
@@ -710,7 +721,15 @@ final class Browser: NSObject, ObservableObject {
     /// True while the field is a switcher rather than an address bar. ⌘K asks
     /// one question — which of the pages I already have open — and answering it
     /// with somewhere you went last week would be answering a different one.
-    @Published private(set) var summoning = false
+    private var _summoning = false
+    private(set) var summoning: Bool {
+        get { _summoning }
+        set {
+            guard _summoning != newValue else { return }
+            objectWillChange.send()
+            _summoning = newValue
+        }
+    }
     /// True between the first ⌘K and letting go of ⌘.
     var cycling = false
     /// Open-tab finder / visual overview overlay (TabOverview.swift).
@@ -724,7 +743,16 @@ final class Browser: NSObject, ObservableObject {
         settingsSearchFocusTick += 1
     }
 
-    var active: Tab? { tabs.first { $0.id == activeID } }
+    private weak var cachedActive: Tab?
+
+    private func syncActiveCache() {
+        let next = activeID.flatMap { id in tabs.first { $0.id == id } }
+        if cachedActive !== next {
+            cachedActive = next
+        }
+    }
+
+    var active: Tab? { cachedActive }
     var fieldShowing: Bool { editing || active?.isBlank ?? true }
 
     /// Typed plus whatever the field is quietly finishing for you.
@@ -1121,12 +1149,12 @@ final class Browser: NSObject, ObservableObject {
     /// Nothing is put into a page until you have pointed at it.
     private(set) var suggesting: Suggesting? {
         get { overlayState.suggesting }
-        set { overlayState.suggesting = newValue }
+        set { if overlayState.suggesting != newValue { overlayState.suggesting = newValue } }
     }
     /// Active Dia-style floating text selection bar on the front tab.
     var pageSelection: PageSelection? {
         get { overlayState.pageSelection }
-        set { overlayState.pageSelection = newValue }
+        set { if overlayState.pageSelection != newValue { overlayState.pageSelection = newValue } }
     }
     /// Visual `⌃Tab` MRU tab switcher order & currently highlighted tab.
     @Published private(set) var tabCycleOrder: [Tab] = [] { didSet { if !tabCycleOrder.isEmpty { dismissOverlays(keeping: .tabCycle) } } }
@@ -1752,7 +1780,7 @@ final class Browser: NSObject, ObservableObject {
     /// Signed in to Codegraff just now: whatever needs the sign-in picks it
     /// up — a graff already running starts again with it, and sync goes.
     func signedIn() {
-        if agent.started { agent.restart() }
+        if agentLoaded, agent.started { agent.restart() }
         Sync.shared.nudge(after: 1)
         announce("Signed in to Codegraff")
     }
@@ -1978,9 +2006,9 @@ final class Browser: NSObject, ObservableObject {
     }
 
     func cancelTabEdit() {
-        editingTab = nil
-        renamingTab = false
-        tabDraft = ""
+        if editingTab != nil { editingTab = nil }
+        if renamingTab { renamingTab = false }
+        if !tabDraft.isEmpty { tabDraft = "" }
     }
 
     /// A click somewhere else — the page, the column below, the rest of the
@@ -2182,7 +2210,7 @@ final class Browser: NSObject, ObservableObject {
             }
             // The search engine's, for the rows under the field.
             if fieldShowing, offers.contains(where: { $0.url.host()?.lowercased() == lower }) {
-                objectWillChange.send()
+                omnibox.faviconTick &+= 1
             }
         }
         // The little window's own three buttons.
@@ -2278,6 +2306,7 @@ final class Browser: NSObject, ObservableObject {
             Spaces.current = last
         }
         restoreSession()
+        syncActiveCache()
         if prefs.usesSpaces {
             Links.onceShown { [weak self] in self?.preloadSpaces() }
         }
@@ -2350,19 +2379,21 @@ final class Browser: NSObject, ObservableObject {
         // Every way of switching Codegraff off has the same result, even
         // when its view is gone or a startup is still finding graff.
         prefs.$usesAgent
+            .dropFirst()
             .removeDuplicates()
             .sink { [weak self] on in
                 guard let self else { return }
                 guard !on else { return }
                 consulting = false
                 agentFull = false
-                agent.shutDown()
+                if agentLoaded { agent.shutDown() }
             }
             .store(in: &bag)
         prefs.$agentDrafts
+            .dropFirst()
             .sink { [weak self] on in
                 guard let self else { return }
-                agent.separateDrafts(on, page: active)
+                if agentLoaded { agent.separateDrafts(on, page: active) }
             }
             .store(in: &bag)
         // Spaces turned off: back to the first, whose tabs are the ones there
@@ -2820,7 +2851,7 @@ final class Browser: NSObject, ObservableObject {
                 adopt(fresh)
                 tabs = [fresh]
                 activeID = fresh.id
-                if prefs.agentDrafts { agent.forgetDraft(tab.id) }
+                if prefs.agentDrafts, agentLoaded { agent.forgetDraft(tab.id) }
                 typed = ""
             }
             return
@@ -2843,7 +2874,7 @@ final class Browser: NSObject, ObservableObject {
             // instead of sitting there blank until a manual reload.
             select(partner ?? tabs[min(index, tabs.count - 1)])
         }
-        if prefs.agentDrafts { agent.forgetDraft(tab.id) }
+        if prefs.agentDrafts, agentLoaded { agent.forgetDraft(tab.id) }
         rememberSession()
     }
 
@@ -3441,12 +3472,14 @@ final class Browser: NSObject, ObservableObject {
             self.open(url, foreground: true, from: tab)
         }
         tab.canAskSelection = { [weak self] in
-            self?.prefs.usesAgent == true && self?.prefs.agentSelection == true && self?.agent.asking == nil
+            self?.prefs.usesAgent == true && self?.prefs.agentSelection == true
+                && !(self?.agentLoaded == true && self?.agent.asking != nil)
         }
         tab.onAskSelection = { [weak self] tab, text in self?.askAboutSelection(text, from: tab) }
         tab.onSelection = { [weak self] tab, selection in
             guard let self, tab.id == self.activeID else { return }
-            if let selection, self.prefs.usesAgent, self.prefs.selectionToolbar, self.agent.asking == nil {
+            if let selection, self.prefs.usesAgent, self.prefs.selectionToolbar,
+               !(self.agentLoaded && self.agent.asking != nil) {
                 self.pageSelection = selection
             } else if self.pageSelection?.tabID == tab.id {
                 self.pageSelection = nil

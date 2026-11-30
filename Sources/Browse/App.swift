@@ -308,22 +308,15 @@ private struct MenuLine: View {
 
     var body: some View {
         if let host = url.host()?.lowercased(),
-           let icon = Favicons.shared.cached(host) {
+           let icon = Favicons.shared.menuIcon(for: host) {
             Label {
                 Text(title)
             } icon: {
-                Image(nsImage: MenuLine.small(icon))
+                Image(nsImage: icon)
             }
         } else {
             Text(title)
         }
-    }
-
-    /// The cached icon is sixty-four points across; a menu wants sixteen.
-    private static func small(_ icon: NSImage) -> NSImage {
-        let copy = icon.copy() as! NSImage
-        copy.size = NSSize(width: 16, height: 16)
-        return copy
     }
 }
 
@@ -370,6 +363,7 @@ struct ContentView: View {
     @State private var keys: Any?
     @State private var window: NSWindow?
     @State private var resting: RestingLights?
+    @State private var tooltipHub = TooltipHub()
     /// Ticket tracking in-flight sidebar / Agent open-close spring slides so
     /// WebKit's single-reflow GPU slide (`beginSlide` / `endSlide`) always
     /// exits balanced even when slides are toggled rapidly.
@@ -549,6 +543,7 @@ struct ContentView: View {
                         .allowsHitTesting(agentCardVisible)
                         .disabled(!agentCardVisible)
                         .accessibilityHidden(!agentCardVisible)
+                        .environment(\.agentColumnVisible, agentCardVisible)
                         .transition(.move(edge: .trailing))
                 }
             }
@@ -561,7 +556,7 @@ struct ContentView: View {
         .animation(Motion.panelSlide, value: consulting)
         .animation(Motion.panelSlide, value: floatingAgentDrawer)
         .animation(Motion.glide, value: browser.agentFull)
-        .animation(.easeOut(duration: 0.12), value: browser.active?.immersed)
+        .animation(Motion.glide, value: browser.active?.immersed)
         .onChange(of: chrome) { old, new in
             guard old != new, !browser.prefs.isDraggingSideWidth else { return }
             updateNarrowThreshold()
@@ -659,7 +654,7 @@ struct ContentView: View {
                             lineWidth: 0.75
                         )
                         .allowsHitTesting(false)
-                    if consulting && browser.agent.phase == .working && browser.agent.withPage && !tab.isBlank {
+                    if consulting && browser.agentLoaded && browser.agent.phase == .working && browser.agent.withPage && !tab.isBlank {
                         PageShimmerRim(
                             corner: Split.corner,
                             dark: darkCanvas,
@@ -913,6 +908,9 @@ struct ContentView: View {
                 }
             }
             .overlay { panels.id(themes.tick) }
+            .overlay { TooltipOverlay(hub: tooltipHub).id(themes.tick).ignoresSafeArea() }
+            .coordinateSpace(name: TooltipSpace.name)
+            .environment(tooltipHub)
             // The field comes on its spring, and goes quickly: once Return
             // is pressed the page is on its way, and the field is not what
             // there is to watch.
@@ -921,7 +919,7 @@ struct ContentView: View {
                 ZStack {
                     WindowSetup { window = $0; dress($0) }
                     if let tab = browser.active {
-                        Handoff(tab: tab, prefs: browser.prefs, window: window).id(tab.id)
+                        Handoff(tab: tab, prefs: browser.prefs, window: window)
                     }
                 }
                 .onChange(of: browser.activeID) { _, id in
@@ -935,6 +933,7 @@ struct ContentView: View {
             // buttons, and on a light window they come out nearly white. Ours
             // go on in their place until the app comes back.
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                tooltipHub.dismissImmediately()
                 measureLights()
                 resting?.isHidden = false
                 // Only the window you were in, or every window's video would come.
@@ -987,10 +986,14 @@ struct ContentView: View {
             }
             .onChange(of: browser.fieldShowing) { _, showing in
                 if showing {
+                    tooltipHub.dismissImmediately()
                     DispatchQueue.main.async { browser.askFocus() }
                 } else {
                     handBack()
                 }
+            }
+            .onChange(of: browser.hasModalOverlay) { _, modal in
+                if modal { tooltipHub.dismissImmediately() }
             }
             .onChange(of: browser.activeID) { _, _ in handBack() }
             .onChange(of: browser.tabSwitcher) { _, mode in
@@ -1246,7 +1249,7 @@ struct ContentView: View {
         animatingWindowForAgent = true
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = Motion.panelSlideDuration
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.36, 0.0, 0.22, 1.0)
+            ctx.timingFunction = Motion.timingFunction
             window.animator().setFrame(target, display: true)
         }, completionHandler: {
             DispatchQueue.main.async {

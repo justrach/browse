@@ -442,7 +442,7 @@ struct TabBar: View {
             )
         }
         .buttonStyle(.plain)
-        .help(collapsed ? "Expand Agent Tab Group (\(count))" : "Collapse Agent Tab Group (\(count))")
+        .chromeTooltip(collapsed ? "Expand Agent Tab Group (\(count))" : "Collapse Agent Tab Group (\(count))", edge: .bottom)
         .contextMenu {
             Button(collapsed ? "Expand Agent Group" : "Collapse Agent Group") {
                 withAnimation(Motion.quick) { browser.agentGroupCollapsed.toggle() }
@@ -547,8 +547,11 @@ struct AskTab: View {
                                 .background(Palette.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .help((live ? "Move Agent to Sidebar" : "Expand Full View")
-                              + (expandKey.map { "   \($0)" } ?? ""))
+                        .chromeTooltip(
+                            (live ? "Move Agent to Sidebar" : "Expand Full View")
+                                + (expandKey.map { "   \($0)" } ?? ""),
+                            edge: .bottom
+                        )
                     }
                     ShortcutBadge(keys: badgeKey, active: open)
                         .allowsHitTesting(false)
@@ -590,7 +593,7 @@ struct AskTab: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .onHover { hovering = $0 }
-        .help(helpText(open: open, toggleKey: toggleKey, expandKey: expandKey))
+        .chromeTooltip(helpText(open: open, toggleKey: toggleKey, expandKey: expandKey), edge: .bottom)
         .animation(Motion.quick, value: hovering)
         .animation(Motion.quick, value: open)
     }
@@ -702,7 +705,7 @@ private struct HistoryNavDoor: View {
             }
         }
         .onHover { hovering = $0 }
-        .help(help)
+        .chromeTooltip(help, edge: .bottom)
         .allowsHitTesting(enabled)
         .animation(Motion.quick, value: hovering)
     }
