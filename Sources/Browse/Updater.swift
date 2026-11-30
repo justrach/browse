@@ -140,7 +140,9 @@ final class Updater: ObservableObject {
     /// at its own feed, checks every time.
     func checkIfDue(then say: @escaping (String) -> Void) {
         self.say = say
-        Swap.sweep()
+        Task.detached(priority: .utility) {
+            Swap.sweep()
+        }
         // Wake every 30 minutes and check whenever >= 2 hours have elapsed.
         if clock == nil {
             clock = Timer.scheduledTimer(withTimeInterval: 60 * 30, repeats: true) { [weak self] _ in
@@ -495,7 +497,7 @@ private enum Swap {
 /// Sleek frosted update card shown above the sidebar footer only when a newer
 /// build is downloading, ready to relaunch, or awaiting one-click install.
 struct UpdateBanner: View {
-    @ObservedObject var browser: Browser
+    let browser: Browser
     @ObservedObject private var updater = Updater.shared
     @State private var hoverAction = false
 
@@ -610,7 +612,7 @@ struct UpdateBanner: View {
 
 /// Compact update capsule for Top Tabs mode.
 struct UpdateChip: View {
-    @ObservedObject var browser: Browser
+    let browser: Browser
     @ObservedObject private var updater = Updater.shared
 
     var body: some View {
@@ -649,6 +651,6 @@ struct UpdateChip: View {
             .overlay(Capsule().strokeBorder(Palette.accent.opacity(0.32), lineWidth: 0.75))
         }
         .buttonStyle(.plain)
-        .help(help)
+        .chromeTooltip(help, edge: .bottom, pace: .status)
     }
 }

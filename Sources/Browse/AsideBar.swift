@@ -155,7 +155,7 @@ struct AsideBar: View {
                         }
                         .buttonStyle(TactilePress())
                         .onHover { askHover = $0 }
-                        .help((agentOpen ? "Hide graff" : "Open graff") + "   \(keyHint)  ·  Press . while reading")
+                        .chromeTooltip((agentOpen ? "Hide graff" : "Open graff") + "   \(keyHint)  ·  Press . while reading", edge: .bottom)
                         .padding(.leading, 4)
                     }
                 }
@@ -265,7 +265,7 @@ private struct AddressSummaryButton: View {
                 .buttonStyle(.plain)
                 .onHover { siteHover = $0 }
                 .padding(.leading, 4)
-                .help(shieldPaused ? "Site info (ad blocker paused on \(host))" : "Site information & shield")
+                .chromeTooltip(shieldPaused ? "Site info (ad blocker paused on \(host))" : "Site information & shield", edge: .bottom, pace: .status)
                 .popover(isPresented: $siteCardOpen, arrowEdge: .bottom) {
                     SiteCard(browser: browser, tab: tab) { siteCardOpen = false }
                 }
@@ -306,7 +306,7 @@ private struct AddressSummaryButton: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Open or edit address   ⌘L")
+            .chromeTooltip("Open or edit address   ⌘L", edge: .bottom)
 
             if !tab.isBlank && (tab.noisy || tab.muted) {
                 let multiAudio = browser.mediaEntries().count > 1
@@ -330,7 +330,7 @@ private struct AddressSummaryButton: View {
                 .buttonStyle(.plain)
                 .onHover { audioHover = $0 }
                 .padding(.trailing, 1)
-                .help(multiAudio ? "Audio controls across tabs" : (tab.muted ? "Unmute Tab" : "Mute Tab"))
+                .chromeTooltip(multiAudio ? "Audio controls across tabs" : (tab.muted ? "Unmute Tab" : "Mute Tab"), edge: .bottom, pace: .status)
                 .popover(isPresented: $mediaMenuOpen, arrowEdge: .bottom) {
                     MediaPopover(browser: browser) { mediaMenuOpen = false }
                 }
@@ -357,7 +357,7 @@ private struct AddressSummaryButton: View {
                 .buttonStyle(.plain)
                 .onHover { readerHover = $0 }
                 .padding(.trailing, 1)
-                .help("Reading Mode appearance   ⇧⌘R to exit")
+                .chromeTooltip("Reading Mode appearance   ⇧⌘R to exit", edge: .bottom, pace: .status)
                 .popover(isPresented: $readerMenuOpen, arrowEdge: .bottom) {
                     ReaderPopover(browser: browser, prefs: browser.prefs) {
                         readerMenuOpen = false
@@ -381,7 +381,7 @@ private struct AddressSummaryButton: View {
                 .buttonStyle(.plain)
                 .onHover { zoomHover = $0 }
                 .padding(.trailing, 1)
-                .help("Reset zoom to default   ⌘0")
+                .chromeTooltip("Reset zoom to default   ⌘0", edge: .bottom, pace: .status)
                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
             }
 
@@ -404,7 +404,7 @@ private struct AddressSummaryButton: View {
                 .buttonStyle(.plain)
                 .onHover { copyHover = $0 }
                 .padding(.trailing, 3)
-                .help("Copy Address   ⇧⌘C")
+                .chromeTooltip("Copy Address   ⇧⌘C", edge: .bottom)
                 .opacity(showCopy ? 1 : 0)
                 .allowsHitTesting(showCopy)
             }
@@ -623,7 +623,7 @@ private struct AsideDownloadsButton: View {
                         .stroke(Palette.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .frame(width: 20, height: 20)
-                        .animation(.easeOut(duration: 0.2), value: fraction)
+                        .animation(Motion.quick, value: fraction)
                 }
                 Image(systemName: "arrow.down")
                     .font(.system(size: fraction == nil ? 11.5 : 9.5, weight: .semibold))
@@ -645,7 +645,7 @@ private struct AsideDownloadsButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("Downloading (\(max(browser.activeDownloadCount, loot.active.count)))   ⇧⌘J")
+        .chromeTooltip("Downloading (\(max(browser.activeDownloadCount, loot.active.count)))   ⇧⌘J", edge: .bottom, pace: .status)
         .animation(Motion.quick, value: hovering)
     }
 }
@@ -725,7 +725,7 @@ private struct AsideBackgroundAudioButton: View {
             }
             .buttonStyle(.plain)
             .onHover { hovering = $0 }
-            .help("Playing audio across tabs: \(noisy[0].tab.label)")
+            .chromeTooltip("Playing audio across tabs: \(noisy[0].tab.label)", edge: .bottom, pace: .status)
             .popover(isPresented: $popoverOpen, arrowEdge: .bottom) {
                 MediaPopover(browser: browser) { popoverOpen = false }
             }

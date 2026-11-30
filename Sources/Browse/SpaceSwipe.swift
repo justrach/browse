@@ -176,7 +176,7 @@ final class SpaceSwipe {
         let away: CGFloat = target > here ? -1 : 1
         browser.spaceStep = target > here ? 1 : -1
         resting = Date().addingTimeInterval(SpaceSwipe.rest)
-        withAnimation(.easeOut(duration: 0.22), completionCriteria: .removed) {
+        withAnimation(Motion.glide, completionCriteria: .removed) {
             browser.spaceSwipe = away * width
         } completion: {
             var still = Transaction()

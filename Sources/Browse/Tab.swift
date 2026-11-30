@@ -247,7 +247,7 @@ struct ReadingFill: View {
         Rectangle()
             .fill(Palette.ink.opacity(0.055))
             .frame(width: width * meter.value)
-            .animation(.easeOut(duration: 0.15), value: meter.value)
+            .animation(Motion.quick, value: meter.value)
     }
 }
 
@@ -2045,15 +2045,12 @@ final class PageView: WKWebView {
         alphaValue = 0
     }
 
-    /// In, quickly: the page is there, and the fade only covers the frame
-    /// between WebKit laying it out and putting it on screen.
+    /// In at once: WebKit says the first visually non-empty layout is ready,
+    /// so show the page immediately without an artificial opacity fade.
     func showFirstFrame() {
         guard unpainted else { return }
         unpainted = false
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.12
-            animator().alphaValue = 1
-        }
+        alphaValue = 1
     }
 
     /// _WKRenderingProgressEventFirstVisuallyNonEmptyLayout — the moment

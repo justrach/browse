@@ -450,9 +450,8 @@ struct QueuePanel: View {
 /// and keeps out of the way — gone while Codegraff is already on this tab,
 /// for good on this site once dismissed, and never where Codegraff is off.
 struct FormPill: View {
-    @ObservedObject var browser: Browser
+    let browser: Browser
     @ObservedObject var tab: Tab
-    @ObservedObject private var agent: Agent
     @ObservedObject private var prefs: Preferences
 
     /// Sites told no, for as long as the app runs.
@@ -468,7 +467,6 @@ struct FormPill: View {
     init(browser: Browser, tab: Tab) {
         self.browser = browser
         self.tab = tab
-        self.agent = browser.agent
         self.prefs = browser.prefs
     }
 
@@ -476,7 +474,8 @@ struct FormPill: View {
 
     private var shown: Bool {
         fields >= 3 && !gone && prefs.usesAgent && !tab.loading
-            && agent.pinned !== tab && !FormPill.dismissed.contains(host)
+            && browser.overlayState.agentPinnedTabID != tab.id
+            && !FormPill.dismissed.contains(host)
     }
 
     var body: some View {

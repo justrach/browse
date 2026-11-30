@@ -116,14 +116,14 @@ extension Browser {
             sleepIdle(within: 60, protectRecent: 1, protectFloor: 5 * 60)
             if AgentTools.shared.browser != nil {
                 AgentTools.shared.reapIdlePages(olderThan: 30)
-                if !consulting && agent.phase == .ready { agent.rest() }
+                if agentLoaded && !consulting && agent.phase == .ready { agent.rest() }
             }
         } else {
             let warningWait = max(5 * 60, sleepAfter / 2)
             sleepIdle(within: warningWait, protectRecent: max(2, awakeMost / 2), protectFloor: sleepAfter)
             if AgentTools.shared.browser != nil {
                 AgentTools.shared.reapIdlePages(olderThan: 120)
-                if !consulting && agent.phase != .working { AgentTools.shared.dropPages() }
+                if agentLoaded && !consulting && agent.phase != .working { AgentTools.shared.dropPages() }
             }
         }
     }
@@ -209,7 +209,7 @@ extension Browser {
         if web.cameraCaptureState != .none || web.microphoneCaptureState != .none { return "on a call" }
         if downloading.contains(where: { $0.webView === web }) { return "downloading" }
         if heldDialogs[tab.id]?.isEmpty == false { return "a question waiting" }
-        if AgentTools.shared.browser != nil {
+        if agentLoaded {
             if agent.pinned === tab { return "pinned to graff" }
             if agent.mentionedTabs.contains(where: { $0 === tab }) { return "attached to graff" }
             if agent.phase == .working && tab.isAgentTab { return "graff is working" }

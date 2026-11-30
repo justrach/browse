@@ -17,6 +17,7 @@ struct AgentActivity: View {
     var onReconnect: (() -> Void)? = nil
     var onReportProblem: (() -> Void)? = nil
 
+    @Environment(\.agentColumnVisible) private var columnVisible
     @State private var expanded = false
 
     private var activity: [Agent.Entry] { entries.filter { $0.kind != .thought } }
@@ -68,8 +69,10 @@ struct AgentActivity: View {
     }
 
     /// Live status trailer anchored to real tool/plan activity and quiet recovery.
+    @ViewBuilder
     private var workingTrailer: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
+        if columnVisible {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
             let elapsed = max(0, Int(context.date.timeIntervalSince(started ?? context.date)))
             let silent = lastUpdate.map { max(0, Int(context.date.timeIntervalSince($0))) } ?? 0
             let quiet = waiting == nil && silent >= 20
@@ -149,6 +152,7 @@ struct AgentActivity: View {
                 }
             }
             .padding(.top, 2)
+        }
         }
     }
 

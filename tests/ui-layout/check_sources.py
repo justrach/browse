@@ -528,6 +528,46 @@ check(
     "⌘S right-edge stability: trailing-anchored StageView slide, stable arcFrame, and panelSlide-synced AsideBar",
 )
 
+# 28. Linear Craft + Batch A Instant Feel: zero-idle-cost keycap tooltips, CoreAnimation PulseDot, template GraffMark, cached Motion.reduced, 0ms first-frame reveal, lazy agent startup guards, @Observable OmniboxState, shape-scoped Omnibox shadows, and async Favicons.
+tooltip_src = read("Sources/Browse/Tooltip.swift")
+agent_cards_src = read("Sources/Browse/AgentCards.swift")
+theme_src = read("Sources/Browse/Theme.swift")
+show_first_frame_match = re.search(r"func showFirstFrame\(\) \{.*?\n    \}", tab_src, re.S)
+check(
+    "final class TooltipHub" in tooltip_src
+    and "struct TooltipOverlay" in tooltip_src
+    and "TooltipAnchorProbe" in tooltip_src
+    and ".regularExpression" not in tooltip_src
+    and "func chromeTooltip(" in tooltip_src
+    and "warmUntil" in tooltip_src
+    and "TooltipOverlay(" in app_src
+    and "agentColumnVisible" in app_src
+    and "Handoff(" in app_src
+    and "Motion.timingFunction" in app_src
+    and ".id(tab.id)" not in re.search(r"Handoff\([^\n]+", app_src).group(0)
+    and "ReduceMotionCache" in design_src
+    and "static let duration: TimeInterval = 0.235" in design_src
+    and "CAAnimationGroup" in design_src
+    and "isTemplate = true" in design_src
+    and show_first_frame_match is not None
+    and "0.12" not in show_first_frame_match.group(0)
+    and "agentLoaded" in browser_src
+    and "cachedActive" in browser_src
+    and "faviconTick" in browser_src
+    and "final class OmniboxState: ObservableObject" not in browser_src
+    and "if agentLoaded" in sleep_src
+    and "agentPinnedTabID" in agent_cards_src
+    and "@ObservedObject private var agent: Agent" not in agent_cards_src
+    and "builtIn.first" in theme_src
+    and "func menuIcon(for" in icons_src
+    and "loadingDisk" in icons_src
+    and "lockFocus()" not in icons_src
+    and "struct OmniboxFieldHost" in omnibox_src
+    and "struct OmniboxList" in omnibox_src
+    and "isContinuousSpellCheckingEnabled = false" in omnibox_src,
+    "Linear Craft + Batch A: zero-idle-cost keycap tooltips, CoreAnimation PulseDot, template GraffMark, instant first-frame reveal, lazy agent startup guards, @Observable OmniboxState, shape-scoped Omnibox shadows, and async Favicons",
+)
+
 if failures:
     print(f"\n{len(failures)} source guardrail check(s) failed.", file=sys.stderr)
     sys.exit(1)

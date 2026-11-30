@@ -432,7 +432,7 @@ private struct CompactStarterRow: View {
 
 /// Chats stay reachable without leaving the page or widening the column.
 struct AgentHistoryButton: View {
-    @ObservedObject var agent: Agent
+    let agent: Agent
     @ObservedObject private var chats: Chats
     let focus: () -> Void
     @State private var open = false
@@ -489,7 +489,7 @@ struct AgentHistoryButton: View {
 /// What is in the way of talking to Codegraff, if anything: it isn't on
 /// this Mac, nobody is signed in, or it stopped. Nothing when all is well.
 struct AgentNotice: View {
-    @ObservedObject var browser: Browser
+    let browser: Browser
     @ObservedObject var agent: Agent
 
     var body: some View {

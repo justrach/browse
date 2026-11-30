@@ -663,7 +663,7 @@ struct SideBar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(collapsed ? "Expand Agent Tab Group" : "Collapse Agent Tab Group")
+                .chromeTooltip(collapsed ? "Expand Agent Tab Group" : "Collapse Agent Tab Group", edge: .trailing)
 
                 Rectangle()
                     .fill(Palette.accent.opacity(0.22))
@@ -685,7 +685,7 @@ struct SideBar: View {
                     }
                     .buttonStyle(.plain)
                     .onHover { agentClearHover = $0 }
-                    .help("Close All Tabs in Agent Group")
+                    .chromeTooltip("Close All Tabs in Agent Group", edge: .trailing)
                     .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
             }
@@ -947,7 +947,7 @@ struct SideBar: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { clearHover = $0 }
-                .help("Close Tabs That Aren't Pinned")
+                .chromeTooltip("Close Tabs That Aren't Pinned", edge: .trailing)
                 .transition(.opacity.combined(with: .scale(scale: 0.92)))
             }
         }
@@ -966,11 +966,11 @@ struct SideBar: View {
         HStack(spacing: 2) {
             if browser.prefs.usesSpaces { SpaceDot(browser: browser) }
             ExtensionSlot(edge: .trailing)
-            Door(icon: "bookmark", on: browser.bookmarksOpen || browser.bookmarking, help: "Bookmarks   ⌥⌘B") { browser.bookmarksOpen.toggle() }
+            Door(icon: "bookmark", on: browser.bookmarksOpen || browser.bookmarking, help: "Bookmarks   ⌥⌘B", tooltipEdge: .top) { browser.bookmarksOpen.toggle() }
                 .popover(isPresented: $browser.bookmarksOpen, arrowEdge: .trailing) {
                     BookmarksDropdown(browser: browser, bookmarks: browser.bookmarks)
                 }
-            Door(icon: "clock", on: browser.recalling, help: "History   ⌘Y") { browser.recalling = true }
+            Door(icon: "clock", on: browser.recalling, help: "History   ⌘Y", tooltipEdge: .top) { browser.recalling = true }
             if browser.activeDownloadCount > 0 || !browser.loot.kept.isEmpty {
                 ZStack(alignment: .topTrailing) {
                     Door(
@@ -978,7 +978,9 @@ struct SideBar: View {
                         on: browser.hoarding,
                         help: browser.activeDownloadCount > 0
                             ? "Downloading (\(browser.activeDownloadCount))   ⇧⌘J"
-                            : "Downloads   ⇧⌘J"
+                            : "Downloads   ⇧⌘J",
+                        tooltipEdge: .top,
+                        tooltipPace: browser.activeDownloadCount > 0 ? .status : .standard
                     ) { browser.hoarding = true }
                     if browser.activeDownloadCount > 0 {
                         PulseDot(color: Palette.accent, size: 4.5, active: true)
@@ -989,7 +991,7 @@ struct SideBar: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
             }
             Spacer(minLength: 0)
-            Door(icon: "gearshape", on: browser.tuning, help: "Settings   ⌘,") { browser.tuning = true }
+            Door(icon: "gearshape", on: browser.tuning, help: "Settings   ⌘,", tooltipEdge: .top) { browser.tuning = true }
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 10)
@@ -1129,7 +1131,7 @@ private struct NewTabRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("New Tab   ⌘T")
+        .chromeTooltip("New Tab   ⌘T", edge: .trailing)
         .animation(Motion.quick, value: hovering)
     }
 }
@@ -1407,7 +1409,11 @@ private struct AgentTabBadge: View {
                 size: 11.5,
                 color: agent.phase == .working ? Palette.accent : Palette.muted.opacity(0.68)
             )
-            .help(agent.phase == .working ? "graff is working with this tab" : "Connected to graff")
+            .chromeTooltip(
+                agent.phase == .working ? "graff is working with this tab" : "Connected to graff",
+                edge: .trailing,
+                pace: .status
+            )
             .animation(Motion.quick, value: agent.phase == .working)
         }
     }
@@ -1418,6 +1424,8 @@ struct Door: View {
     let icon: String
     var on = false
     var help = ""
+    var tooltipEdge: TooltipEdge = .bottom
+    var tooltipPace: TooltipPace = .standard
     let act: () -> Void
 
     @State private var hovering = false
@@ -1436,7 +1444,7 @@ struct Door: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(help)
+        .chromeTooltip(help, edge: tooltipEdge, pace: tooltipPace)
         .animation(Motion.quick, value: hovering)
         .animation(Motion.quick, value: on)
     }

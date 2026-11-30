@@ -42,6 +42,7 @@ struct AgentColumn: View {
     @State private var cursorPushed = false
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.agentColumnVisible) private var columnVisible
 
     var body: some View {
         let card = RoundedRectangle(cornerRadius: Split.corner, style: .continuous)
@@ -86,7 +87,7 @@ struct AgentColumn: View {
                     PageShimmerRim(
                         corner: Split.corner,
                         dark: darkRim,
-                        working: agent.phase == .working && agent.withPage && browser.active?.isBlank == false,
+                        working: columnVisible && agent.phase == .working && agent.withPage && browser.active?.isBlank == false,
                         settling: false
                     )
                 }
