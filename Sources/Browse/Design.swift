@@ -221,6 +221,39 @@ enum Motion {
         CAMediaTimingFunction(controlPoints: 0.42, 0.0, 0.20, 1.0)
     }
 
+    /// Evaluates the non-linear ease-in-out cubic-bezier `(0.42, 0.0, 0.20, 1.0)`
+    /// at normalized time `progress` (`0...1`) for 120 Hz `CADisplayLink` paths.
+    static func ease(_ progress: Double) -> Double {
+        if progress <= 0 { return 0 }
+        if progress >= 1 { return 1 }
+
+        // Cubic-bezier coefficients for x(u) with P1.x = 0.42, P2.x = 0.20:
+        // cx = 3 * 0.42 = 1.26, bx = 3 * (0.20 - 0.42) - 1.26 = -1.92, ax = 1 - cx - bx = 1.66.
+        let ax = 1.66
+        let bx = -1.92
+        let cx = 1.26
+
+        var lo = 0.0
+        var hi = 1.0
+        var u = progress
+
+        for _ in 0..<8 {
+            let x = ((ax * u + bx) * u + cx) * u - progress
+            if abs(x) < 1e-6 { break }
+            if x < 0 { lo = u } else { hi = u }
+            let dx = (3 * ax * u + 2 * bx) * u + cx
+            if abs(dx) < 1e-6 {
+                u = 0.5 * (lo + hi)
+            } else {
+                let next = u - x / dx
+                u = (next > lo && next < hi) ? next : 0.5 * (lo + hi)
+            }
+        }
+
+        // y(u) with P1.y = 0.0, P2.y = 1.0 simplifies to u^2 * (3 - 2u).
+        return max(0, min(1, u * u * (3 - 2 * u)))
+    }
+
     /// Whether interface transitions should avoid spatial movement, following
     /// the Mac's own Reduce Motion accessibility setting (cached on change).
     static var reduced: Bool {
@@ -430,7 +463,7 @@ struct PulseDot: View {
                 group.animations = [scale, fade]
                 group.duration = 1.35
                 group.repeatCount = .infinity
-                group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                group.timingFunction = Motion.timingFunction
                 halo.add(group, forKey: "pulse")
             }
         }

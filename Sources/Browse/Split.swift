@@ -373,7 +373,7 @@ private final class SplitContainerView<Overlay: View>: NSView {
     private var snapFrom: CGFloat = 0.5
     private var snapTarget: CGFloat = 0.5
     private var snapStarted: CFTimeInterval = 0
-    private let snapDuration: CFTimeInterval = 0.24
+    private let snapDuration: CFTimeInterval = Motion.duration
 
     var onCommit: ((CGFloat) -> Void)?
 
@@ -508,7 +508,7 @@ private final class SplitContainerView<Overlay: View>: NSView {
     @objc private func stepSnap(_ link: CADisplayLink) {
         let elapsed = CACurrentMediaTime() - snapStarted
         let t = min(1, max(0, elapsed / snapDuration))
-        let eased = 1 - pow(1 - t, 3)
+        let eased = Motion.ease(t)
         let current = snapFrom + (snapTarget - snapFrom) * eased
         applyLiveFraction(current, showPill: false)
         if t >= 1 {
@@ -680,7 +680,8 @@ private final class SplitPaneSlot<Overlay: View>: NSView {
             lastDarkChrome = darkChrome
             let inkColor: NSColor = darkChrome ? .white : .black
             CATransaction.begin()
-            CATransaction.setAnimationDuration(0.14)
+            CATransaction.setAnimationDuration(Motion.duration)
+            CATransaction.setAnimationTimingFunction(Motion.timingFunction)
             shadowView.layer?.shadowOpacity = front ? 0.055 : 0.015
             shadowView.layer?.shadowRadius = front ? 4 : 1.5
             borderLayer.borderWidth = 1.0
@@ -1201,7 +1202,10 @@ private final class SplitDividerView: NSView {
             ? accent.withAlphaComponent(0.55)
             : (hovering ? base.withAlphaComponent(0.14) : .clear)
         CATransaction.begin()
-        CATransaction.setAnimationDuration(animated ? 0.14 : 0)
+        CATransaction.setAnimationDuration(animated ? Motion.duration : 0)
+        if animated {
+            CATransaction.setAnimationTimingFunction(Motion.timingFunction)
+        }
         guideLine.backgroundColor = railColor.cgColor
         pill.backgroundColor = pillColor.cgColor
         positionPill()
@@ -1274,7 +1278,8 @@ private final class SplitRatioPill: NSView {
     func setVisible(_ visible: Bool) {
         if visible { isHidden = false }
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = visible ? 0.12 : 0.16
+            ctx.duration = Motion.duration
+            ctx.timingFunction = Motion.timingFunction
             self.animator().alphaValue = visible ? 1 : 0
         } completionHandler: { [weak self] in
             MainActor.assumeIsolated {

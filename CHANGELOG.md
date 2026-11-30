@@ -6,6 +6,10 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Improved
+
+- **Unified 235 ms ease-in-out curve across AppKit, CoreAnimation & DisplayLink animations (`Design.swift`, `Fold.swift`, `Split.swift`, `Float.swift`, `ExtensionSidePanel.swift`, `ExtensionPopup.swift`, `WheelGlide.swift`)**: Added `Motion.ease(_:)` solving cubic-bezier `(0.42, 0.0, 0.20, 1.0)` at `Motion.duration` (`235 ms`) and moved `Fold.slide` traffic lights, `Split` snap/divider/ratio pill, `Float` PiP fade and corner flicks, `PulseDot`, and extension popups/side panels onto the same non-linear ease-in-out curve (with `WheelGlide` reading cached `Motion.reduced`).
+
 ## 1.14.7 — 30 November 2026
 
 ### Improved

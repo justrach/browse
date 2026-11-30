@@ -40,7 +40,7 @@ final class WheelGlide: NSObject {
     func take(_ event: NSEvent) -> Bool {
         guard Self.on, !event.hasPreciseScrollingDeltas, event.phase == [], event.momentumPhase == [],
               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              !Motion.reduced,
               let view, let cg = event.cgEvent?.copy()
         else { return false }
 
