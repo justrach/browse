@@ -5,26 +5,27 @@ import SwiftUI
 /// corner with live match counter (`3 / 12`), `Return` / `⇧Return` stepping,
 /// and instant clear/dismiss.
 struct FindBar: View {
-    @ObservedObject var browser: Browser
+    let browser: Browser
     @Environment(\.colorScheme) private var scheme
     @State private var clearFocusTick = 0
 
     var body: some View {
+        let find = browser.findState
         let dark = scheme == .dark
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(browser.missed ? Color.red.opacity(0.8) : Palette.muted)
+                .foregroundStyle(find.missed ? Color.red.opacity(0.8) : Palette.muted)
 
             ZStack(alignment: .leading) {
-                if browser.needle.isEmpty {
+                if find.needle.isEmpty {
                     Text("Find on page")
                         .foregroundStyle(Palette.ink.opacity(0.34))
                         .allowsHitTesting(false)
                 }
                 FindField(
-                    text: $browser.needle,
-                    focusTick: browser.findFocus &+ clearFocusTick,
+                    text: Binding(get: { find.needle }, set: { browser.needle = $0 }),
+                    focusTick: find.focus &+ clearFocusTick,
                     onSubmit: { forward in browser.look(forward: forward) },
                     onClose: { browser.closeFind() }
                 )
@@ -32,12 +33,12 @@ struct FindBar: View {
             .font(.system(size: 12.5))
             .frame(width: 164, height: 18)
 
-            if !browser.needle.isEmpty {
+            if !find.needle.isEmpty {
                 let countText: String = {
-                    if browser.missed { return "0 / 0" }
-                    if browser.findMatches > 0 {
-                        let total = browser.findMatches >= 1000 ? "999+" : "\(browser.findMatches)"
-                        return "\(max(1, browser.findIndex)) / \(total)"
+                    if find.missed { return "0 / 0" }
+                    if find.matches > 0 {
+                        let total = find.matches >= 1000 ? "999+" : "\(find.matches)"
+                        return "\(max(1, find.index)) / \(total)"
                     }
                     return ""
                 }()
@@ -45,7 +46,7 @@ struct FindBar: View {
                     Text(countText)
                         .font(.system(size: 11, weight: .medium, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(browser.missed ? Color.red.opacity(0.85) : Palette.muted)
+                        .foregroundStyle(find.missed ? Color.red.opacity(0.85) : Palette.muted)
                         .padding(.horizontal, 4)
                         .transition(.opacity)
                 }
@@ -65,7 +66,7 @@ struct FindBar: View {
                 .fill(Palette.hairline)
                 .frame(width: 1, height: 14)
 
-            let cantStep = browser.needle.isEmpty || browser.missed
+            let cantStep = find.needle.isEmpty || find.missed
             step("chevron.up", help: "Previous match   ⇧↩", disabled: cantStep) { browser.look(forward: false) }
             step("chevron.down", help: "Next match   ↩", disabled: cantStep) { browser.look(forward: true) }
             step("xmark", help: "Close   esc") { browser.closeFind() }
@@ -81,7 +82,7 @@ struct FindBar: View {
         }
         .overlay(
             Capsule().strokeBorder(
-                browser.missed
+                find.missed
                     ? Color.red.opacity(0.45)
                     : (dark ? Color.white.opacity(0.13) : Color.black.opacity(0.09)),
                 lineWidth: 0.75
@@ -90,8 +91,8 @@ struct FindBar: View {
         .shadow(color: .black.opacity(dark ? 0.34 : 0.12), radius: 20, y: 6)
         .padding(.top, 12)
         .padding(.trailing, 14)
-        .animation(Motion.quick, value: browser.missed)
-        .animation(Motion.quick, value: browser.findMatches)
+        .animation(Motion.quick, value: find.missed)
+        .animation(Motion.quick, value: find.matches)
     }
 
     private struct FindField: NSViewRepresentable {

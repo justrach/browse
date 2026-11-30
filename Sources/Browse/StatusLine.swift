@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 import WebKit
 
@@ -116,9 +117,10 @@ final class HoveredLink: NSObject, WKScriptMessageHandler {
 /// Holds one link destination for the page overlay. Only a page's message
 /// causes a redraw: nothing here watches the pointer move.
 @MainActor
-final class LinkStatus: ObservableObject {
-    @Published private(set) var destination: String?
-    @Published private(set) var onRight = false
+@Observable
+final class LinkStatus {
+    private(set) var destination: String?
+    private(set) var onRight = false
     private var hiding: DispatchWorkItem?
 
     /// `page`: the view the page is drawn in, to learn where the pointer is.
@@ -157,31 +159,33 @@ final class LinkStatus: ObservableObject {
 /// A small, click-through address card at the page's bottom edge. If the
 /// pointer is there, it sits at the other corner instead.
 struct LinkBubble: View {
-    @ObservedObject var status: LinkStatus
+    let status: LinkStatus
 
     var body: some View {
-        GeometryReader { space in
+        ZStack {
             if let address = status.destination {
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    HStack(spacing: 0) {
-                        if status.onRight { Spacer(minLength: 0) }
-                        Text(address)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Palette.ink)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .padding(.horizontal, 11)
-                            .frame(height: 26)
-                            .background(Palette.ground, in: Capsule())
-                            .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
-                            .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
-                            .frame(maxWidth: min(space.size.width * 0.6, 640),
-                                   alignment: status.onRight ? .trailing : .leading)
-                        if !status.onRight { Spacer(minLength: 0) }
+                GeometryReader { space in
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        HStack(spacing: 0) {
+                            if status.onRight { Spacer(minLength: 0) }
+                            Text(address)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Palette.ink)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .padding(.horizontal, 11)
+                                .frame(height: 26)
+                                .background(Palette.ground, in: Capsule())
+                                .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
+                                .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
+                                .frame(maxWidth: min(space.size.width * 0.6, 640),
+                                       alignment: status.onRight ? .trailing : .leading)
+                            if !status.onRight { Spacer(minLength: 0) }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 10)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 10)
                 }
                 .transition(.opacity)
             }

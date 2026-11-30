@@ -532,7 +532,13 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
     /// still loading when you went to another space finishes there, and
     /// still goes into History with its icon.
     func anyTab(for webView: WKWebView) -> Tab? {
-        tab(for: webView) ?? parkedTabs.first { $0.built === webView }
+        if let hit = Tab.byWebView.object(forKey: webView),
+           hit.delegate === self,
+           hit !== peekTab,
+           !LittleWindow.all.contains(where: { $0.tab === hit }) {
+            return hit
+        }
+        return tab(for: webView) ?? parkedTabs.first { $0.built === webView }
     }
 
     @objc(_webViewFullscreenMayReturnToInline:)

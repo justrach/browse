@@ -256,12 +256,15 @@ struct ReadingFill: View {
 final class TabStageModel {
     var showsLiveWeb = false
     var hasOverlay = false
+    var progress: Double = 0
+    var pull: Pull? = nil
 }
 
 @MainActor
 final class Tab: ObservableObject, Identifiable {
     let id = UUID()
     let stageModel = TabStageModel()
+    @MainActor static let byWebView = NSMapTable<WKWebView, Tab>.weakToWeakObjects()
 
     private func syncStageModel() {
         let live = !isBlank && !asleep && !floating
@@ -328,9 +331,16 @@ final class Tab: ObservableObject, Identifiable {
         let css: String
     }
 
-    @Published private(set) var title = ""
+    @Published private(set) var title = "" {
+        didSet {
+            if title != oldValue { onTitle?(self, title) }
+        }
+    }
     @Published private(set) var address: URL? {
-        didSet { syncStageModel() }
+        didSet {
+            syncStageModel()
+            if address != oldValue { onAddress?(self, address) }
+        }
     }
     /// The address of the page that is actually on screen. `address` moves
     /// to where the tab is going as soon as a load starts, while the page
@@ -368,7 +378,18 @@ final class Tab: ObservableObject, Identifiable {
         address = url
         failure = nil
     }
-    @Published private(set) var progress: Double = 0
+    func benchSetProgress(_ value: Double, loading: Bool) {
+        if self.loading != loading { self.loading = loading }
+        let clamped = min(max(0, value), 1)
+        if abs(self.progress - clamped) > 0.01 || clamped == 0 || clamped == 1 {
+            self.progress = clamped
+        }
+    }
+
+    private(set) var progress: Double {
+        get { stageModel.progress }
+        set { if stageModel.progress != newValue { stageModel.progress = newValue } }
+    }
     @Published private(set) var loading = false {
         didSet { syncStageModel() }
     }
@@ -395,7 +416,11 @@ final class Tab: ObservableObject, Identifiable {
     /// (`<meta name="theme-color">`), or else what WebKit sees behind its
     /// content. The sidebar takes it on (PageTint). Nil on a blank tab; a
     /// tab put to sleep keeps the last one.
-    @Published private(set) var hue: NSColor?
+    @Published private(set) var hue: NSColor? {
+        didSet {
+            if hue != oldValue { onHue?(self, hue) }
+        }
+    }
 
     private func readHue() {
         guard let web = built else { return }
@@ -464,8 +489,14 @@ final class Tab: ObservableObject, Identifiable {
     }
 
     /// A sideways swipe in progress, for the disc that shows it.
-    @Published var pull: Pull? {
-        didSet { syncStageModel() }
+    var pull: Pull? {
+        get { stageModel.pull }
+        set {
+            guard stageModel.pull != newValue else { return }
+            let wasNil = (stageModel.pull == nil)
+            stageModel.pull = newValue
+            if wasNil != (newValue == nil) { syncStageModel() }
+        }
     }
 
     /// What a site opens at until you zoom it yourself: Settings › General ›
@@ -501,6 +532,9 @@ final class Tab: ObservableObject, Identifiable {
     @Published private(set) var zoom: CGFloat = 1
 
     var onZoom: ((Tab, CGFloat) -> Void)?
+    var onAddress: ((Tab, URL?) -> Void)?
+    var onTitle: ((Tab, String) -> Void)?
+    var onHue: ((Tab, NSColor?) -> Void)?
     /// The keys have gone to this tab's page (PageView.onFocus).
     var onFocus: ((Tab) -> Void)?
     /// The resolved address under the pointer, or nil when it leaves a link.
@@ -786,6 +820,7 @@ final class Tab: ObservableObject, Identifiable {
         controller.add(notifications, contentWorld: Web.world, name: WebNotifications.name)
         if !fromWarm { Shield.shared.protect(controller) }
         built = web
+        Tab.byWebView.setObject(self, forKey: web)
         // A tab muted before it went to sleep wakes muted.
         if muted { Muter.set(true, on: web) }
         arm(hiding: veils)
@@ -1397,7 +1432,9 @@ final class Tab: ObservableObject, Identifiable {
     /// WebKit does not always say so for a view that was out of its window.
     /// Asked anything at all, the page answers with one particular error, and
     /// the answer to that is to load it again.
-    func revive() {
+    private static let reviveProbeCooldown: TimeInterval = 60
+
+    func revive(idleFor: TimeInterval? = nil) {
         if stale {
             stale = false
             recoverFromCrash()
@@ -1410,6 +1447,8 @@ final class Tab: ObservableObject, Identifiable {
             web.open(address)
             return
         }
+        let elapsed = idleFor ?? Date().timeIntervalSince(touched)
+        guard elapsed >= Tab.reviveProbeCooldown else { return }
         web.evaluateJavaScript("document.readyState") { [weak self] _, error in
             MainActor.assumeIsolated {
                 guard let self, let error = error as NSError? else { return }
@@ -1512,6 +1551,9 @@ final class Tab: ObservableObject, Identifiable {
     func close() {
         if let built { Stuck.watch(built) }
         onZoom = nil
+        onAddress = nil
+        onTitle = nil
+        onHue = nil
         onScrollBy = nil
         isUnderCover = nil
         onLink = nil
@@ -1553,6 +1595,7 @@ final class Tab: ObservableObject, Identifiable {
         notifications.onRequest = nil
         guard let web = built else { return }
         built = nil
+        Tab.byWebView.removeObject(forKey: web)
         web.onMoveToWindow = nil
         Passkeys.shared.forget(web)
         let controller = web.configuration.userContentController

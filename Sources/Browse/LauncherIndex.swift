@@ -39,6 +39,8 @@ struct LauncherSnapshot: Codable, Equatable {
 @MainActor
 enum LauncherIndex {
     private static var pendingWork: DispatchWorkItem?
+    private static var cachedBookmarksRevision: UInt64 = .max
+    private static var cachedBookmarkItems: [LauncherSnapshot.BookmarkItem] = []
 
     static func snapshot(
         tabs: [Tab],
@@ -49,7 +51,8 @@ enum LauncherIndex {
         groups: [TabGroup],
         bookmarks: [Bookmark],
         customShortcuts: [SiteShortcut],
-        siteShortcutsEnabled: Bool
+        siteShortcutsEnabled: Bool,
+        bookmarksRevision: UInt64? = nil
     ) -> LauncherSnapshot {
         let spaceByID = Dictionary(uniqueKeysWithValues: spaces.map { ($0.id, $0) })
         let activeGroupByID = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.name) })
@@ -93,34 +96,43 @@ enum LauncherIndex {
             }
         }
 
-        var bookmarkItems: [LauncherSnapshot.BookmarkItem] = []
-        bookmarkItems.reserveCapacity(64)
-        var seenBookmarkURLs = Set<String>()
-        func walkBookmarks(_ nodes: [Bookmark], folder: String) {
-            for node in nodes {
-                guard bookmarkItems.count < 400 else { return }
-                if node.isFolder {
-                    walkBookmarks(node.children ?? [], folder: node.title)
-                    continue
+        var bookmarkItems: [LauncherSnapshot.BookmarkItem]
+        if let rev = bookmarksRevision, rev == cachedBookmarksRevision {
+            bookmarkItems = cachedBookmarkItems
+        } else {
+            bookmarkItems = []
+            bookmarkItems.reserveCapacity(64)
+            var seenBookmarkURLs = Set<String>()
+            func walkBookmarks(_ nodes: [Bookmark], folder: String) {
+                for node in nodes {
+                    guard bookmarkItems.count < 400 else { return }
+                    if node.isFolder {
+                        walkBookmarks(node.children ?? [], folder: node.title)
+                        continue
+                    }
+                    guard let raw = node.url,
+                          seenBookmarkURLs.insert(raw).inserted,
+                          let url = URL(string: raw),
+                          let scheme = url.scheme?.lowercased(),
+                          scheme == "http" || scheme == "https",
+                          let host = url.host(), !host.isEmpty
+                    else { continue }
+                    let bareHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+                    let cleanTitle = node.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    bookmarkItems.append(LauncherSnapshot.BookmarkItem(
+                        title: cleanTitle.isEmpty ? bareHost : cleanTitle,
+                        url: raw,
+                        host: bareHost,
+                        folder: folder
+                    ))
                 }
-                guard let raw = node.url,
-                      seenBookmarkURLs.insert(raw).inserted,
-                      let url = URL(string: raw),
-                      let scheme = url.scheme?.lowercased(),
-                      scheme == "http" || scheme == "https",
-                      let host = url.host(), !host.isEmpty
-                else { continue }
-                let bareHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-                let cleanTitle = node.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                bookmarkItems.append(LauncherSnapshot.BookmarkItem(
-                    title: cleanTitle.isEmpty ? bareHost : cleanTitle,
-                    url: raw,
-                    host: bareHost,
-                    folder: folder
-                ))
+            }
+            walkBookmarks(bookmarks, folder: "")
+            if let rev = bookmarksRevision {
+                cachedBookmarksRevision = rev
+                cachedBookmarkItems = bookmarkItems
             }
         }
-        walkBookmarks(bookmarks, folder: "")
 
         let spaceItems = spaces.map { LauncherSnapshot.SpaceItem(id: $0.id.uuidString, name: $0.name) }
 
@@ -150,15 +162,8 @@ enum LauncherIndex {
         )
     }
 
-    static func scheduleWrite(
-        _ snapshot: LauncherSnapshot,
-        to file: URL = Store.file("launcher.json"),
-        immediate: Bool = false
-    ) {
-        pendingWork?.cancel()
-        pendingWork = nil
-
-        let writeBlock: @Sendable () -> Void = {
+    private static func makeWriteBlock(snapshot: LauncherSnapshot, to file: URL) -> @Sendable () -> Void {
+        {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
             guard let data = try? encoder.encode(snapshot) else { return }
@@ -169,16 +174,40 @@ enum LauncherIndex {
             try? data.write(to: file, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         }
+    }
+
+    static func scheduleWrite(
+        _ snapshot: LauncherSnapshot,
+        to file: URL = Store.file("launcher.json"),
+        immediate: Bool = false
+    ) {
+        scheduleBuild(to: file, immediate: immediate) { snapshot }
+    }
+
+    static func scheduleBuild(
+        delay: TimeInterval = 0.35,
+        to file: URL = Store.file("launcher.json"),
+        immediate: Bool = false,
+        build: @escaping @MainActor () -> LauncherSnapshot?
+    ) {
+        pendingWork?.cancel()
+        pendingWork = nil
 
         if immediate {
-            writeBlock()
+            guard let snapshot = build() else { return }
+            makeWriteBlock(snapshot: snapshot, to: file)()
             return
         }
 
         let work = DispatchWorkItem {
-            DispatchQueue.global(qos: .utility).async(execute: writeBlock)
+            MainActor.assumeIsolated {
+                pendingWork = nil
+                guard let snapshot = build() else { return }
+                let writeBlock = makeWriteBlock(snapshot: snapshot, to: file)
+                DispatchQueue.global(qos: .utility).async(execute: writeBlock)
+            }
         }
         pendingWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 }
