@@ -43,6 +43,12 @@ struct KeyCombo: Codable, Hashable, Equatable {
         18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9, 29: 0,
     ]
 
+    private static let functionKeyCodes: Set<UInt16> = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
+
+    static func isFunctionKeyCode(_ keyCode: UInt16) -> Bool {
+        functionKeyCodes.contains(keyCode)
+    }
+
     private static let names: [UInt16: String] = [
         123: "left", 124: "right", 125: "down", 126: "up", 36: "return", 76: "return",
         51: "delete", 117: "delete", 49: "space", 48: "tab", 53: "escape",
@@ -322,7 +328,10 @@ final class ShortcutStore: ObservableObject {
         let combo: KeyCombo?
     }
 
-    @Published private var overrides: [CommandID: Override] = [:]
+    @Published private var overrides: [CommandID: Override] = [:] {
+        didSet { rebuildIndex() }
+    }
+    private var byCombo: [KeyCombo: BrowserCommand] = [:]
     @Published var globalHotKey: GlobalHotKeyBinding? {
         didSet {
             saveGlobal()
@@ -406,6 +415,18 @@ final class ShortcutStore: ObservableObject {
            let decoded = try? JSONDecoder().decode(GlobalHotKeyBinding.self, from: data) {
             globalHotKey = decoded
         }
+        rebuildIndex()
+    }
+
+    private func rebuildIndex() {
+        var next: [KeyCombo: BrowserCommand] = [:]
+        next.reserveCapacity(BrowserCommand.all.count)
+        for cmd in BrowserCommand.all {
+            if let combo = key(for: cmd.id), next[combo] == nil {
+                next[combo] = cmd
+            }
+        }
+        byCombo = next
     }
 
     func key(for id: CommandID) -> KeyCombo? {
@@ -423,12 +444,17 @@ final class ShortcutStore: ObservableObject {
     }
 
     func command(for combo: KeyCombo) -> BrowserCommand? {
-        BrowserCommand.all.first { key(for: $0.id) == combo }
+        byCombo[combo]
     }
 
     /// True when `event` matches the agent toggle (`⌘;`) or full-screen expand (`⇧⌘;`).
     func isAgentToggle(_ event: NSEvent) -> Bool {
-        guard !recording, let combo = KeyCombo(event: event), combo.isUsable,
+        guard !recording else { return false }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard !flags.isDisjoint(with: [.command, .option, .control]) || KeyCombo.isFunctionKeyCode(event.keyCode) else {
+            return false
+        }
+        guard let combo = KeyCombo(event: event), combo.isUsable,
               let cmd = command(for: combo) else { return false }
         return cmd.id == .toggleAgent || cmd.id == .expandAgent
     }

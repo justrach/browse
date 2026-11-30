@@ -1240,6 +1240,143 @@ final class Bench {
             }
             step(0)
 
+        case "tab-switch":
+            guard Store.testing else { answer(["error": "tab-switch only works on a --test run"]); return }
+            let loaded = browser.tabs.filter { !$0.isBlank }
+            guard loaded.count >= 2 else {
+                answer(["error": "tab-switch needs at least two non-blank tabs"])
+                return
+            }
+            let first = (browser.active?.isBlank == false ? browser.active : nil) ?? loaded[0]
+            guard let second = loaded.first(where: { $0.id != first.id }) else {
+                answer(["error": "tab-switch needs two distinct tabs"])
+                return
+            }
+            let steps = min(max(request["steps"] as? Int ?? 40, 4), 200)
+            var times: [Double] = []
+            times.reserveCapacity(steps)
+            @MainActor func step(_ n: Int) {
+                guard n < steps else {
+                    browser.select(first)
+                    let sorted = times.sorted()
+                    let p50 = sorted[sorted.count / 2]
+                    let p95 = sorted[min(sorted.count - 1, sorted.count * 95 / 100)]
+                    let maxMs = sorted.last ?? 0
+                    answer([
+                        "steps": steps,
+                        "p50Ms": p50,
+                        "p95Ms": p95,
+                        "maxMs": maxMs,
+                        "totalMs": times.reduce(0, +),
+                    ])
+                    return
+                }
+                let start = CACurrentMediaTime()
+                browser.select(n % 2 == 0 ? second : first)
+                Bench.whenResting(since: start) { ms in
+                    times.append(ms)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { step(n + 1) }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { step(0) }
+
+        case "progress-churn":
+            guard Store.testing else { answer(["error": "progress-churn only works on a --test run"]); return }
+            guard let tab = browser.active, !tab.isBlank else {
+                answer(["error": "progress-churn needs a loaded active tab"])
+                return
+            }
+            let steps = min(max(request["steps"] as? Int ?? 60, 10), 200)
+            var times: [Double] = []
+            times.reserveCapacity(steps)
+            tab.benchSetProgress(0.05, loading: true)
+            @MainActor func step(_ n: Int) {
+                guard n < steps else {
+                    tab.benchSetProgress(1.0, loading: false)
+                    let sorted = times.sorted()
+                    let p50 = sorted[sorted.count / 2]
+                    let p95 = sorted[min(sorted.count - 1, sorted.count * 95 / 100)]
+                    let maxMs = sorted.last ?? 0
+                    answer([
+                        "steps": steps,
+                        "p50Ms": p50,
+                        "p95Ms": p95,
+                        "maxMs": maxMs,
+                        "totalMs": times.reduce(0, +),
+                    ])
+                    return
+                }
+                let start = CACurrentMediaTime()
+                let value = 0.05 + 0.90 * Double(n % 40) / 40.0
+                tab.benchSetProgress(value, loading: true)
+                Bench.whenResting(since: start) { ms in
+                    times.append(ms)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.008) { step(n + 1) }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { step(0) }
+
+        case "find-perf":
+            guard Store.testing else { answer(["error": "find-perf only works on a --test run"]); return }
+            guard let tab = browser.active, !tab.isBlank, let web = tab.built else {
+                answer(["error": "find-perf needs a loaded active tab"])
+                return
+            }
+            let rawQuery = (request["query"] as? String ?? "field").trimmingCharacters(in: .whitespacesAndNewlines)
+            let query = rawQuery.isEmpty ? "field" : rawQuery
+            let repeats = min(max(request["repeats"] as? Int ?? 3, 1), 10)
+            var inputs: [String] = []
+            let chars = Array(query)
+            for _ in 0..<repeats {
+                for len in 1...chars.count {
+                    inputs.append(String(chars.prefix(len)))
+                }
+            }
+            guard let countScript = browser.findCountScript(for: query) else {
+                answer(["error": "invalid find query"])
+                return
+            }
+            browser.openFind()
+            var times: [Double] = []
+            times.reserveCapacity(inputs.count)
+            @MainActor func step(_ n: Int) {
+                guard n < inputs.count else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                        let debouncedMatches = browser.findMatches
+                        let jsStart = CACurrentMediaTime()
+                        web.evaluateJavaScript(countScript) { result, _ in
+                            MainActor.assumeIsolated {
+                                let countMs = (CACurrentMediaTime() - jsStart) * 1000
+                                let matches = (result as? NSNumber)?.intValue ?? 0
+                                browser.closeFind()
+                                let sorted = times.sorted()
+                                let p50 = sorted.isEmpty ? 0 : sorted[sorted.count / 2]
+                                let p95 = sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, sorted.count * 95 / 100)]
+                                let maxMs = sorted.last ?? 0
+                                answer([
+                                    "query": query,
+                                    "keystrokes": inputs.count,
+                                    "typeP50Ms": p50,
+                                    "typeP95Ms": p95,
+                                    "typeMaxMs": maxMs,
+                                    "countMs": countMs,
+                                    "matches": matches,
+                                    "debouncedMatches": debouncedMatches,
+                                ])
+                            }
+                        }
+                    }
+                    return
+                }
+                let start = CACurrentMediaTime()
+                browser.needle = inputs[n]
+                Bench.whenResting(since: start) { ms in
+                    times.append(ms)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { step(n + 1) }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { step(0) }
+
         case "scroll-fps":
             // Drive STEPS continuous vertical trackpad scroll events at 120 Hz
             // into the active WKWebView and measure frame cadence + main-thread

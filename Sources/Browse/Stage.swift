@@ -295,26 +295,15 @@ struct PageOverlays: View {
             }
 
             if tab.loading && !tab.isBlank {
-                PageProgressBar(progress: tab.progress)
+                PageProgressBar(stageModel: tab.stageModel)
                     .transition(.opacity)
             }
 
-            if let pull = tab.pull {
-                Disc(pull: pull)
-                    // A disc for each edge, never one that changes edges: a
-                    // view whose alignment flips is a view that glides the
-                    // whole way across the window to get there.
-                    .id(pull.back)
-                    // A short fade and a little growth, both ways. Anything
-                    // longer is still arriving when a quick flick has already
-                    // let go.
-                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
-            }
+            PullDiscOverlay(stageModel: tab.stageModel)
         }
         .animation(Motion.quick, value: tab.failure)
         .animation(Motion.quick, value: tab.floating)
         .animation(.easeOut(duration: 0.2), value: tab.cover == nil)
-        .animation(.easeOut(duration: 0.16), value: tab.pull == nil)
         .animation(.easeOut(duration: 0.18), value: tab.loading)
 
         if corner > 0 {
@@ -327,10 +316,10 @@ struct PageOverlays: View {
 
 /// Hairline top progress bar shown while a page is loading.
 private struct PageProgressBar: View {
-    let progress: Double
+    let stageModel: TabStageModel
 
     var body: some View {
-        let fraction = CGFloat(max(0.08, min(1.0, progress)))
+        let fraction = CGFloat(max(0.08, min(1.0, stageModel.progress)))
         Rectangle()
             .fill(Palette.accent.opacity(0.85))
             .frame(maxWidth: .infinity)
@@ -339,6 +328,28 @@ private struct PageProgressBar: View {
             .animation(.easeOut(duration: 0.16), value: fraction)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .allowsHitTesting(false)
+    }
+}
+
+/// Isolated swipe-back/forward disc observer so 120 Hz pull updates never invalidate `PageOverlays`.
+private struct PullDiscOverlay: View {
+    let stageModel: TabStageModel
+
+    var body: some View {
+        ZStack {
+            if let pull = stageModel.pull {
+                Disc(pull: pull)
+                    // A disc for each edge, never one that changes edges: a
+                    // view whose alignment flips is a view that glides the
+                    // whole way across the window to get there.
+                    .id(pull.back)
+                    // A short fade and a little growth, both ways. Anything
+                    // longer is still arriving when a quick flick has already
+                    // let go.
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: stageModel.pull == nil)
     }
 }
 

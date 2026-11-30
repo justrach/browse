@@ -7,7 +7,7 @@ import SwiftUI
 // a menu can't be dragged into, and can't be asked a second thing by
 // right-clicking it. A folder you actually keep things in wants both.
 
-struct Bookmark: Codable, Identifiable, Hashable {
+struct Bookmark: Codable, Identifiable, Hashable, Sendable {
     var id = UUID()
     var title: String
     /// Nil for a folder.
@@ -41,7 +41,7 @@ final class Bookmarks: ObservableObject {
         didSet { invalidateIndex() }
     }
 
-    private struct IndexedBookmark {
+    private struct IndexedBookmark: Sendable {
         let url: URL
         let rawLow: String
         let pretty: String
@@ -54,14 +54,15 @@ final class Bookmarks: ObservableObject {
 
     private var indexedCache: [IndexedBookmark]?
     private var urlSetCache: Set<String>?
+    private var indexGeneration: UInt64 = 0
 
     private func invalidateIndex() {
         indexedCache = nil
         urlSetCache = nil
+        indexGeneration &+= 1
     }
 
-    private func ensureIndex() -> (items: [IndexedBookmark], urls: Set<String>) {
-        if let items = indexedCache, let urls = urlSetCache { return (items, urls) }
+    nonisolated private static func buildIndex(_ nodes: [Bookmark]) -> (items: [IndexedBookmark], urls: Set<String>) {
         var items: [IndexedBookmark] = []
         var urls = Set<String>()
         func walk(_ nodes: [Bookmark]) {
@@ -88,13 +89,38 @@ final class Bookmarks: ObservableObject {
                 ))
             }
         }
-        walk(roots)
-        indexedCache = items
-        urlSetCache = urls
+        walk(nodes)
         return (items, urls)
     }
 
-    init() { load() }
+    private func ensureIndex() -> (items: [IndexedBookmark], urls: Set<String>) {
+        if let items = indexedCache, let urls = urlSetCache { return (items, urls) }
+        let built = Bookmarks.buildIndex(roots)
+        indexedCache = built.items
+        urlSetCache = built.urls
+        return built
+    }
+
+    func warmIndex() {
+        guard indexedCache == nil, !roots.isEmpty else { return }
+        let snapshot = roots
+        let gen = indexGeneration
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let built = Bookmarks.buildIndex(snapshot)
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.indexGeneration == gen, self.indexedCache == nil else { return }
+                    self.indexedCache = built.items
+                    self.urlSetCache = built.urls
+                }
+            }
+        }
+    }
+
+    init() {
+        load()
+        warmIndex()
+    }
 
     var isEmpty: Bool { roots.isEmpty }
 

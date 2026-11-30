@@ -481,6 +481,44 @@ check(
     "scroll-fps benchmark, @Observable BrowserOverlayState + GeometryReader-free SplitDropZone, 1-slot warm PageView pool, lazy StoreRelay, and consolidated main-frame scripts",
 )
 
+# 26. Hot-path hill-climb optimizations: TabStageModel progress/pull, debounced LauncherIndex, callback-based Tab listeners, FindState + fast findCountScript, LinkBubble idle GeometryReader guard, and O(1) shortcut/KeyLayout caching.
+launcher_src = read("Sources/Browse/LauncherIndex.swift")
+find_src = read("Sources/Browse/Find.swift")
+keylayout_src = read("Sources/Browse/KeyLayout.swift")
+bookmarks_src = read("Sources/Browse/Bookmarks.swift")
+find_fn_idx = browser_src.find("func findCountScript")
+idx_of_idx = browser_src.find("indexOf(q)", find_fn_idx) if find_fn_idx != -1 else -1
+offset_idx = browser_src.find("offsetParent", find_fn_idx) if find_fn_idx != -1 else -1
+link_bubble_match = re.search(r"struct LinkBubble: View \{.*?\n\}", status_src, re.S)
+link_bubble_body = link_bubble_match.group(0) if link_bubble_match else ""
+dest_if_idx = link_bubble_body.find("if let address = status.destination")
+geo_idx = link_bubble_body.find("GeometryReader")
+check(
+    "var progress: Double = 0" in tab_scroll_src
+    and "var pull: Pull? = nil" in tab_scroll_src
+    and "PageProgressBar(progress: tab.progress)" not in stage_src
+    and "static func scheduleBuild(" in launcher_src
+    and "cachedBookmarkItems" in launcher_src
+    and "tab.onAddress" in browser_src
+    and "tab.onTitle" in browser_src
+    and "tab.onHue" in browser_src
+    and "tab.$address" not in browser_src
+    and "tab.$title" not in browser_src
+    and "tab.$hue" not in browser_src
+    and "final class FindState" in browser_src
+    and "@ObservedObject var browser: Browser" not in find_src
+    and idx_of_idx != -1
+    and offset_idx != -1
+    and idx_of_idx < offset_idx
+    and dest_if_idx != -1
+    and geo_idx != -1
+    and dest_if_idx < geo_idx
+    and "private var byCombo" in shortcuts_src
+    and "kTISNotifySelectedKeyboardInputSourceChanged" in keylayout_src
+    and "func warmIndex()" in bookmarks_src,
+    "Hot-path hill-climb: @Observable TabStageModel progress/pull, LauncherIndex.scheduleBuild + cachedBookmarkItems, callback Tab wiring, FindState + substring-first findCountScript, LinkBubble conditional GeometryReader, O(1) byCombo & cached KeyLayout, and Bookmarks.warmIndex",
+)
+
 if failures:
     print(f"\n{len(failures)} source guardrail check(s) failed.", file=sys.stderr)
     sys.exit(1)

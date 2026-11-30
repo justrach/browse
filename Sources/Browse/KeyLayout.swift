@@ -100,18 +100,67 @@ enum KeyLayout {
         return fallback
     }
 
-    static func shortcut(_ keyCode: UInt16, flags: NSEvent.ModifierFlags, shift: Bool, typed: String?) -> String {
-        guard !flags.isDisjoint(with: [.command, .control, .option]) else { return typed?.lowercased() ?? "" }
-        return shortcut(keyCode, flags: flags, shift: shift, typed: typed, current: inUse, latin: pairedLatin)
+    private final class Cache: @unchecked Sendable {
+        static let shared = Cache()
+        private let lock = NSLock()
+        private var valid = false
+        private var current: Layout?
+        private var latin: Layout?
+
+        private init() {
+            _ = DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.invalidate()
+            }
+        }
+
+        func invalidate() {
+            lock.lock()
+            valid = false
+            current = nil
+            latin = nil
+            lock.unlock()
+        }
+
+        func layouts() -> (current: Layout?, latin: Layout?) {
+            guard Thread.isMainThread else {
+                return (KeyLayout.readInUse(), KeyLayout.readPairedLatin())
+            }
+            lock.lock()
+            if valid {
+                let hit = (current, latin)
+                lock.unlock()
+                return hit
+            }
+            lock.unlock()
+
+            let freshCurrent = KeyLayout.readInUse()
+            let freshLatin = KeyLayout.readPairedLatin()
+            lock.lock()
+            current = freshCurrent
+            latin = freshLatin
+            valid = true
+            lock.unlock()
+            return (freshCurrent, freshLatin)
+        }
     }
 
-    private static var inUse: Layout? {
+    static func shortcut(_ keyCode: UInt16, flags: NSEvent.ModifierFlags, shift: Bool, typed: String?) -> String {
+        guard !flags.isDisjoint(with: [.command, .control, .option]) else { return typed?.lowercased() ?? "" }
+        let cached = Cache.shared.layouts()
+        return shortcut(keyCode, flags: flags, shift: shift, typed: typed, current: cached.current, latin: { cached.latin })
+    }
+
+    private static func readInUse() -> Layout? {
         guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return nil }
         let keys = TISCopyCurrentKeyboardLayoutInputSource().flatMap { Layout($0.takeRetainedValue()) }
         return Layout(data: keys?.data ?? Data(), isLatin: isLatin(current))
     }
 
-    private static func pairedLatin() -> Layout? {
+    private static func readPairedLatin() -> Layout? {
         TISCopyCurrentASCIICapableKeyboardLayoutInputSource().flatMap { Layout($0.takeRetainedValue()) }
     }
 
