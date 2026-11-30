@@ -70,11 +70,10 @@ enum Address {
     private static func looksLikeHost(_ host: String) -> Bool {
         if host == "localhost" { return true }
 
-        // Four numbers is an address on the local network as often as not.
-        let numbers = host.split(separator: ".", omittingEmptySubsequences: false)
-        if numbers.count == 4, numbers.allSatisfy({ UInt8($0) != nil }) { return true }
-
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        // Four numbers is an address on the local network as often as not.
+        if labels.count == 4, labels.allSatisfy({ UInt8($0) != nil }) { return true }
+
         guard labels.count >= 2 else { return false }
         guard labels.allSatisfy({ label in
             !label.isEmpty

@@ -29,6 +29,8 @@ final class BrowserOverlayState {
     var splitDrag: CGPoint?
     var pageSelection: PageSelection?
     var suggesting: Browser.Suggesting?
+    var spaceSwipe: CGFloat = 0
+    var announcement: String?
 }
 
 /// Visual mode of the open-tab finder overlay (TabOverview.swift).
@@ -82,6 +84,18 @@ final class TabSwitcherState: ObservableObject {
     @Published var keyboardScrollTick = 0
 }
 
+/// Fine-grained observable state for Find-in-Page (`⌘F`) so typing, match
+/// counting, and stepping invalidate only `FindBar` — never the whole window.
+@MainActor
+@Observable
+final class FindState {
+    var needle = ""
+    var missed = false
+    var matches = 0
+    var index = 0
+    var focus = 0
+}
+
 @MainActor
 final class Browser: NSObject, ObservableObject {
     @Published var tabs: [Tab] = []
@@ -89,7 +103,8 @@ final class Browser: NSObject, ObservableObject {
         didSet {
             guard oldValue != activeID else { return }
             pageSelection = nil
-            activeHue = active?.hue
+            let nextHue = (prefs.sideTint || prefs.tintedTitleBar) ? active?.hue : nil
+            if activeHue != nextHue { activeHue = nextHue }
             if prefs.agentDrafts { agent.moveDraft(to: active) }
             if fieldShowing || summoning { guess() }
             // Another tab picked, opened or come to the front while the talk
@@ -471,6 +486,7 @@ final class Browser: NSObject, ObservableObject {
     // MARK: - bookmarks
 
     let bookmarks = Bookmarks()
+    private var bookmarksRevision: UInt64 = 0
     /// The full list, for taking things out.
     @Published var bookmarking = false {
         didSet {
@@ -720,18 +736,35 @@ final class Browser: NSObject, ObservableObject {
     // MARK: - looking for something on the page
 
     @Published var finding = false
-    @Published var needle = "" {
-        didSet {
+    let findState = FindState()
+    private var findCountWork: DispatchWorkItem?
+    var needle: String {
+        get { findState.needle }
+        set {
+            guard findState.needle != newValue else { return }
+            findState.needle = newValue
             findIndex = 0
-            countFindMatches()
+            scheduleFindCount()
             look(forward: true, resetIndex: true)
         }
     }
     /// Set when the page doesn't hold what was asked for.
-    @Published private(set) var missed = false
-    @Published private(set) var findMatches = 0
-    @Published private(set) var findIndex = 0
-    @Published private(set) var findFocus = 0
+    private(set) var missed: Bool {
+        get { findState.missed }
+        set { if findState.missed != newValue { findState.missed = newValue } }
+    }
+    private(set) var findMatches: Int {
+        get { findState.matches }
+        set { if findState.matches != newValue { findState.matches = newValue } }
+    }
+    private(set) var findIndex: Int {
+        get { findState.index }
+        set { if findState.index != newValue { findState.index = newValue } }
+    }
+    private(set) var findFocus: Int {
+        get { findState.focus }
+        set { if findState.focus != newValue { findState.focus = newValue } }
+    }
 
     func openFind() {
         guard active?.isBlank == false else { return }
@@ -742,6 +775,8 @@ final class Browser: NSObject, ObservableObject {
 
     func closeFind() {
         guard finding else { return }
+        findCountWork?.cancel()
+        findCountWork = nil
         finding = false
         needle = ""
         missed = false
@@ -752,38 +787,73 @@ final class Browser: NSObject, ObservableObject {
         active?.web.evaluateJavaScript("window.getSelection().removeAllRanges()")
     }
 
-    private func countFindMatches() {
-        let query = needle
-        guard let web = active?.web, !query.isEmpty else {
+    private func scheduleFindCount() {
+        findCountWork?.cancel()
+        findCountWork = nil
+        guard !needle.isEmpty else {
             findMatches = 0
             findIndex = 0
             return
         }
-        guard let encoded = try? JSONSerialization.data(withJSONObject: [query]),
-              let json = String(data: encoded, encoding: .utf8) else { return }
-        let js = """
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.findCountWork = nil
+                self.countFindMatches()
+            }
+        }
+        findCountWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: work)
+    }
+
+    func findCountScript(for query: String) -> String? {
+        guard !query.isEmpty,
+              let encoded = try? JSONSerialization.data(withJSONObject: [query]),
+              let json = String(data: encoded, encoding: .utf8)
+        else { return nil }
+        return """
         (() => {
           const q = (\(json))[0].toLowerCase();
           if (!q || !document.body) return 0;
           const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          const vis = new WeakMap();
           let count = 0, node;
           while ((node = walker.nextNode())) {
+            const raw = node.nodeValue;
+            if (!raw || raw.length < q.length) continue;
+            const text = raw.toLowerCase();
+            let pos = text.indexOf(q);
+            if (pos === -1) continue;
             const p = node.parentElement;
             if (!p) continue;
-            const tag = p.tagName;
-            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') continue;
-            if (p.offsetParent === null && getComputedStyle(p).position !== 'fixed') continue;
-            const text = (node.nodeValue || '').toLowerCase();
-            let pos = 0;
-            while ((pos = text.indexOf(q, pos)) !== -1) {
+            let ok = vis.get(p);
+            if (ok === undefined) {
+              const tag = p.tagName;
+              ok = tag !== 'SCRIPT' && tag !== 'STYLE' && tag !== 'NOSCRIPT'
+                && (p.offsetParent !== null || getComputedStyle(p).position === 'fixed');
+              vis.set(p, ok);
+            }
+            if (!ok) continue;
+            while (pos !== -1) {
               count++;
               if (count >= 1000) return 1000;
-              pos += q.length;
+              pos = text.indexOf(q, pos + q.length);
             }
           }
           return count;
         })()
         """
+    }
+
+    private func countFindMatches() {
+        findCountWork?.cancel()
+        findCountWork = nil
+        let query = needle
+        guard let web = active?.web, let js = findCountScript(for: query) else {
+            findMatches = 0
+            findIndex = 0
+            return
+        }
         web.evaluateJavaScript(js) { [weak self] result, _ in
             MainActor.assumeIsolated {
                 guard let self, self.needle == query else { return }
@@ -1935,7 +2005,10 @@ final class Browser: NSObject, ObservableObject {
     // MARK: - saying so
 
     /// A line that rises from the bottom, says one thing, and leaves.
-    @Published private(set) var announcement: String?
+    private(set) var announcement: String? {
+        get { overlayState.announcement }
+        set { if overlayState.announcement != newValue { overlayState.announcement = newValue } }
+    }
 
     /// ⌘⇧C. The address, in the clipboard, and a line that says as much.
     func copyAddress(of tab: Tab? = nil) {
@@ -2018,7 +2091,10 @@ final class Browser: NSObject, ObservableObject {
     var parked: [UUID: Parked] = [:]
     /// How far the column's rows have followed two fingers sideways, and
     /// whether the card for a new space stands in for them (see SpaceSwipe).
-    @Published var spaceSwipe: CGFloat = 0
+    var spaceSwipe: CGFloat {
+        get { overlayState.spaceSwipe }
+        set { if overlayState.spaceSwipe != newValue { overlayState.spaceSwipe = newValue } }
+    }
     @Published var makingSpace = false
     /// A link's page, peeked at over this one (see Peek.swift).
     @Published var peekTab: Tab?
@@ -2081,6 +2157,7 @@ final class Browser: NSObject, ObservableObject {
         bookmarks.objectWillChange
             .sink { [weak self] in
                 guard let self else { return }
+                self.bookmarksRevision &+= 1
                 self.objectWillChange.send()
                 DispatchQueue.main.async { [weak self] in self?.refreshLauncherIndex() }
             }
@@ -2230,8 +2307,8 @@ final class Browser: NSObject, ObservableObject {
         for (at, entry) in saved.tabs.enumerated() {
             guard let url = URL(string: entry.url) else { continue }
             let tab = Tab()
-            prepare(tab)
             tab.restore(url: url, title: entry.title, name: entry.name)
+            prepare(tab)
             tab.pin = entry.pin
             tab.agentGroup = entry.pin == nil ? entry.agentGroup : nil
             tab.userGroupID = (entry.pin == nil && entry.agentGroup == nil) ? entry.groupID : nil
@@ -2424,6 +2501,17 @@ final class Browser: NSObject, ObservableObject {
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &bag)
 
+        for changed in [prefs.$sideTint.map { _ in () }.eraseToAnyPublisher(),
+                        prefs.$tintedTitleBar.map { _ in () }.eraseToAnyPublisher()] {
+            changed.dropFirst().sink { [weak self] in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    let wanted = (self.prefs.sideTint || self.prefs.tintedTitleBar) ? self.active?.hue : nil
+                    if self.activeHue != wanted { self.activeHue = wanted }
+                }
+            }.store(in: &bag)
+        }
+
         // A page's passkeys for under its field, arriving while the caret
         // is already there, or going with the page's request.
         NotificationCenter.default.publisher(for: Passkeys.offeredChanged)
@@ -2502,18 +2590,21 @@ final class Browser: NSObject, ObservableObject {
     }
 
     func refreshLauncherIndex(now: Bool = false) {
-        let snap = LauncherIndex.snapshot(
-            tabs: tabs,
-            parked: parked,
-            spaces: spaces,
-            activeSpaceID: spaceID,
-            activeTabID: activeID,
-            groups: tabGroups,
-            bookmarks: bookmarks.roots,
-            customShortcuts: prefs.customSiteShortcuts,
-            siteShortcutsEnabled: prefs.siteSearchShortcuts
-        )
-        LauncherIndex.scheduleWrite(snap, immediate: now)
+        LauncherIndex.scheduleBuild(immediate: now) { [weak self] in
+            guard let self else { return nil }
+            return LauncherIndex.snapshot(
+                tabs: self.tabs,
+                parked: self.parked,
+                spaces: self.spaces,
+                activeSpaceID: self.spaceID,
+                activeTabID: self.activeID,
+                groups: self.tabGroups,
+                bookmarks: self.bookmarks.roots,
+                customShortcuts: self.prefs.customSiteShortcuts,
+                siteShortcutsEnabled: self.prefs.siteSearchShortcuts,
+                bookmarksRevision: self.bookmarksRevision
+            )
+        }
     }
 
     /// Whether a tab goes into the session: not a private one or the
@@ -2652,6 +2743,7 @@ final class Browser: NSObject, ObservableObject {
         if editing { editing = false }
         if !omnibox.typed.isEmpty { omnibox.typed = "" }
         let wasAsleep = tab.asleep
+        let idleFor = Date().timeIntervalSince(tab.touched)
         activeID = tab.id
         sidePanelFollows(tab)
         tab.touch()
@@ -2659,7 +2751,7 @@ final class Browser: NSObject, ObservableObject {
         // opens the moment you look at it — and only if there was nothing to
         // wake is this the other case, one whose page quietly died while you
         // were elsewhere, which revive() checks for on its own.
-        if !tab.wake() { tab.revive() }
+        if !tab.wake() { tab.revive(idleFor: idleFor) }
         if finding {
             findMatches = 0
             findIndex = 0
@@ -3213,8 +3305,8 @@ final class Browser: NSObject, ObservableObject {
         for entry in saved.tabs {
             guard let url = URL(string: entry.url) else { continue }
             let tab = Tab(space: space)
-            prepare(tab)
             tab.restore(url: url, title: entry.title, name: entry.name)
+            prepare(tab)
             tab.pin = entry.pin
             tab.agentGroup = entry.pin == nil ? entry.agentGroup : nil
             tab.userGroupID = (entry.pin == nil && entry.agentGroup == nil) ? entry.groupID : nil
@@ -3428,27 +3520,19 @@ final class Browser: NSObject, ObservableObject {
         // A page's title lands a beat after the page itself, and a history
         // entry that only ever holds an address is half a memory.
         // Anywhere a tab lands is worth remembering for next launch.
-        tab.$address
-            .dropFirst()
-            .sink { [weak self] _ in self?.rememberSession() }
-            .store(in: &bag)
-
-        tab.$title
-            .dropFirst()
-            .sink { [weak self, weak tab] title in
-                guard let tab, !tab.shy, let url = tab.address else { return }
-                self?.history.retitle(url, title)
-            }
-            .store(in: &bag)
-
+        tab.onAddress = { [weak self] _, _ in
+            self?.rememberSession()
+        }
+        tab.onTitle = { [weak self] tab, title in
+            guard !tab.shy, let url = tab.address else { return }
+            self?.history.retitle(url, title)
+        }
         // The page in front's colour, for the sidebar to take on.
-        tab.$hue
-            .dropFirst()
-            .sink { [weak self, weak tab] hue in
-                guard let self, let tab, tab.id == activeID, activeHue != hue else { return }
-                activeHue = hue
-            }
-            .store(in: &bag)
+        tab.onHue = { [weak self] tab, hue in
+            guard let self, tab.id == self.activeID else { return }
+            let wanted = (self.prefs.sideTint || self.prefs.tintedTitleBar) ? hue : nil
+            if self.activeHue != wanted { self.activeHue = wanted }
+        }
     }
 
     /// Put the cursor back in the field, from wherever asked.
@@ -3984,7 +4068,8 @@ final class Browser: NSObject, ObservableObject {
 
         let engines = engineTemplates()
         let privateTab = active?.shy == true
-        guard !typed.trimmingCharacters(in: .whitespaces).isEmpty else {
+        let trimmed = typed.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else {
             offers = prefs.recentSearches && !privateTab
                 ? history.searches(for: "", engines: engines, limit: 5).compactMap { words in
                     searchURL(for: words).map { Suggestion(key: words, title: "", url: $0, kind: .searched) }
@@ -4000,7 +4085,7 @@ final class Browser: NSObject, ObservableObject {
         // matching bookmarks follow, then remaining history/known sites.
         let places = privateTab ? [] : history.suggestions(for: typed, limit: 4, engines: engines)
         let marks = privateTab ? [] : bookmarks.suggestions(for: typed, limit: 3)
-        let lowerTyped = typed.trimmingCharacters(in: .whitespaces).lowercased()
+        let lowerTyped = trimmed.lowercased()
         let hostPrefixVisited = places.filter { $0.kind == .visited && $0.key.lowercased().hasPrefix(lowerTyped) }
         var seenURLs = Set<String>()
         var list: [Suggestion] = []
@@ -4014,19 +4099,28 @@ final class Browser: NSObject, ObservableObject {
         appendUnique(hostPrefixVisited)
         appendUnique(marks)
         appendUnique(places)
-        let openByURL = Dictionary(
-            tabs.compactMap { tab -> (String, Tab.ID)? in
-                guard tab.id != activeID, let url = tab.address else { return nil }
-                return (url.absoluteString, tab.id)
-            },
-            uniquingKeysWith: { first, _ in first }
-        )
-        list = list.map { offer in
-            var copy = offer
-            if let existing = openByURL[offer.url.absoluteString] {
-                copy.tab = existing
+        if !list.isEmpty, tabs.count > 1 {
+            if tabs.count <= 16 {
+                for idx in list.indices {
+                    let target = list[idx].url.absoluteString
+                    if let existing = tabs.first(where: { $0.id != activeID && $0.address?.absoluteString == target }) {
+                        list[idx].tab = existing.id
+                    }
+                }
+            } else {
+                let openByURL = Dictionary(
+                    tabs.compactMap { tab -> (String, Tab.ID)? in
+                        guard tab.id != activeID, let url = tab.address else { return nil }
+                        return (url.absoluteString, tab.id)
+                    },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                for idx in list.indices {
+                    if let existing = openByURL[list[idx].url.absoluteString] {
+                        list[idx].tab = existing
+                    }
+                }
             }
-            return copy
         }
         // Searched for before: a few ranked matches, so the words needn't be typed
         // out again. Above the places once there's a space in what was
@@ -4034,8 +4128,9 @@ final class Browser: NSObject, ObservableObject {
         let again = (privateTab ? [] : history.searches(for: typed, engines: engines, limit: 4))
             .compactMap { words in searchURL(for: words).map { Suggestion(key: words, title: "", url: $0, kind: .searched) } }
         list = typed.contains(" ") ? again + list : list + again
+        let isAddress = Address.url(from: typed) != nil
         // Last in the list, and only when what was typed cannot be a place.
-        if !typed.isEmpty, Address.url(from: typed) == nil {
+        if !isAddress {
             if let hit = siteSearchMatch(for: typed) {
                 list.insert(
                     Suggestion(key: hit.query, title: hit.shortcut.name, url: hit.url, kind: .search),
@@ -4053,18 +4148,18 @@ final class Browser: NSObject, ObservableObject {
         }
         // Words that aren't a place can be a question instead: the last row
         // hands them to Codegraff, with the page you're on.
-        if Address.url(from: typed) == nil, typed.contains(where: { !$0.isWhitespace }) {
-            list.append(.ask(typed.trimmingCharacters(in: .whitespaces)))
+        if !isAddress, typed.contains(where: { !$0.isWhitespace }) {
+            list.append(.ask(trimmed))
             // Words that read like a question: graff starts now, while they
             // are still being typed, rather than after ⌘↩ — a second saved,
             // and the first word of the answer is that much sooner. One word
             // might be a site's name, not worth a process.
-            if prefs.usesAgent, typed.trimmingCharacters(in: .whitespaces).contains(" ") { agent.wake() }
+            if prefs.usesAgent, trimmed.contains(" ") { agent.wake() }
         }
         // Google's rows from a moment ago that still fit, in place until its
         // answer to this arrives, so the list doesn't shrink and grow again
         // with every key.
-        if let tab = active, canSuggestGoogle(typed, in: tab.id) {
+        if let tab = active, canSuggestGoogle(typed, in: tab.id, isAddress: isAddress) {
             list = merge(google: googleStandIn(for: typed), into: list)
         }
         let remote = ICloudSync.shared.offers(for: typed)
@@ -4077,7 +4172,7 @@ final class Browser: NSObject, ObservableObject {
         // A row that was picked stops being the right row the moment the
         // question changes.
         picked = nil
-        suggestGoogle(for: typed)
+        suggestGoogle(for: typed, isAddress: isAddress)
     }
 
     /// The best Google has said so far for these words: its answer to them,
@@ -4123,8 +4218,8 @@ final class Browser: NSObject, ObservableObject {
         googleTask = nil
     }
 
-    private func suggestGoogle(for text: String) {
-        guard let tab = active, canSuggestGoogle(text, in: tab.id),
+    private func suggestGoogle(for text: String, isAddress: Bool? = nil) {
+        guard let tab = active, canSuggestGoogle(text, in: tab.id, isAddress: isAddress),
               googleSaid[Searched.plain(text)] == nil
         else { return }
         let generation = googleGeneration
@@ -4134,11 +4229,11 @@ final class Browser: NSObject, ObservableObject {
             // the answer lands while the words are still being read.
             try? await Task.sleep(nanoseconds: 90_000_000)
             guard let self, !Task.isCancelled, generation == self.googleGeneration,
-                  self.canSuggestGoogle(text, in: tabID)
+                  self.canSuggestGoogle(text, in: tabID, isAddress: isAddress)
             else { return }
             let words = await GoogleSuggestions.fetch(text, using: self.googleSession)
             guard !Task.isCancelled, generation == self.googleGeneration,
-                  self.canSuggestGoogle(text, in: tabID)
+                  self.canSuggestGoogle(text, in: tabID, isAddress: isAddress)
             else { return }
             self.remember(google: words, for: text)
             let selected = self.picked.flatMap { self.offers.indices.contains($0) ? self.offers[$0].id : nil }
@@ -4150,11 +4245,11 @@ final class Browser: NSObject, ObservableObject {
         }
     }
 
-    private func canSuggestGoogle(_ text: String, in tabID: Tab.ID) -> Bool {
+    private func canSuggestGoogle(_ text: String, in tabID: Tab.ID, isAddress: Bool? = nil) -> Bool {
         prefs.googleSuggestions && prefs.engine == .google &&
         activeID == tabID && active?.shy == false && active?.bench == false &&
         typed == text && fieldShowing && !summoning && NSApp.isActive &&
-        Address.url(from: text) == nil && GoogleSuggestions.eligible(text)
+        !(isAddress ?? (Address.url(from: text) != nil)) && GoogleSuggestions.eligible(text)
     }
 
     private func rememberSearch(_ words: String, url: URL, in tab: Tab) {
@@ -4269,6 +4364,7 @@ final class Browser: NSObject, ObservableObject {
         if finding { closeFind() }
         if tuning { tuning = false }
         if peekTab != nil { closePeek() }
+        bookmarks.warmIndex()
         summoning = false
         openingNewTab = false
         typed = active?.address?.absoluteString ?? ""

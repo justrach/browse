@@ -760,7 +760,7 @@ struct ContentView: View {
     /// Everything that rises from the bottom edge to say one thing.
     private var bars: some View {
         VStack(spacing: 8) {
-            announcement
+            AnnouncementToast(overlay: browser.overlayState)
             ConnectPill()
             if let ask = browser.asking {
                 captureAsking(ask)
@@ -1035,23 +1035,6 @@ struct ContentView: View {
     }
 
     // MARK: - the window
-
-    /// A line that rises from the bottom, says one thing, and leaves.
-    @ViewBuilder
-    private var announcement: some View {
-        if let text = browser.announcement {
-            Text(text)
-                .font(.system(size: 12))
-                .foregroundStyle(Palette.ink)
-                .padding(.horizontal, 15)
-                .padding(.vertical, 9)
-                .background(Palette.ground, in: Capsule())
-                .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
-                .shadow(color: .black.opacity(0.10), radius: 18, y: 6)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .animation(Motion.settle, value: browser.announcement)
-        }
-    }
 
     /// A page asking to see or hear you. Named by the site, in its own words,
     /// with the answer remembered so it is asked once and not every call.
@@ -1476,9 +1459,12 @@ struct ContentView: View {
         // A small window's keys are its own (see Little.swift).
         if let little = LittleWindow.owning(event.window) { return little.take(event) }
 
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
         // ⌘; and ⇧⌘; always supersede web pages, editors, extensions, overlays,
         // and macOS Edit › Spelling and Grammar inside browse.
-        if let combo = KeyCombo(event: event), combo.isUsable,
+        if (!flags.isDisjoint(with: [.command, .option, .control]) || KeyCombo.isFunctionKeyCode(event.keyCode)),
+           let combo = KeyCombo(event: event), combo.isUsable,
            let command = ShortcutStore.shared.command(for: combo),
            command.id == .toggleAgent || command.id == .expandAgent {
             if event.timestamp > 0 && event.timestamp == ContentView.lastAgentToggleTimestamp {
@@ -1489,7 +1475,6 @@ struct ContentView: View {
             return perform(command.id, event: event)
         }
 
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
         // A period while reading opens the enabled agent beside the page.
@@ -1941,6 +1926,29 @@ private struct PaneTransientOverlays: View {
             }
             .animation(Motion.quick, value: asked)
             .animation(Motion.quick, value: selection)
+    }
+}
+
+/// A line that rises from the bottom, says one thing, and leaves — isolated onto
+/// `BrowserOverlayState` so toast show/hide never invalidates the whole window.
+private struct AnnouncementToast: View {
+    let overlay: BrowserOverlayState
+
+    var body: some View {
+        ZStack {
+            if let text = overlay.announcement {
+                Text(text)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.ink)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 9)
+                    .background(Palette.ground, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.10), radius: 18, y: 6)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(Motion.settle, value: overlay.announcement)
     }
 }
 

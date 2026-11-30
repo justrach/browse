@@ -73,6 +73,9 @@
                                        (new: into a new tab, whose page isn't built yet)
     ./bench middle ID X Y              test run: the middle button clicked at X Y of a tab's page
     ./bench fill [STEPS]               test run: the page reporting its scroll STEPS times, each timed until the window rests
+    ./bench tab-switch [STEPS]         test run: alternate between two loaded tabs STEPS times and report frame latency
+    ./bench progress-churn [STEPS]     test run: update loading progress STEPS times and report frame latency
+    ./bench find-perf QUERY [REPEATS]  test run: type Find-in-Page prefixes and measure main-thread & JS count cost
     ./bench scroll-fps [STEPS] [DY]    test run: drive STEPS continuous scroll events at 120 Hz and report frame timings
     ./bench peek URL|close             test run: the peek panel over the tab in front, as a shift-click opens it
     ./bench window                     test run: open the browser's window if a hidden probe came up without it
@@ -305,6 +308,16 @@ def main(argv):
     elif verb == "fill":
         if len(args) > 1: sys.exit("usage: bench fill [STEPS]")
         if args: request["steps"] = int(args[0])
+    elif verb == "tab-switch":
+        if len(args) > 1: sys.exit("usage: bench tab-switch [STEPS]")
+        if args: request["steps"] = int(args[0])
+    elif verb == "progress-churn":
+        if len(args) > 1: sys.exit("usage: bench progress-churn [STEPS]")
+        if args: request["steps"] = int(args[0])
+    elif verb == "find-perf":
+        if not 1 <= len(args) <= 2: sys.exit("usage: bench find-perf QUERY [REPEATS]")
+        request["query"] = args[0]
+        if len(args) == 2: request["repeats"] = int(args[1])
     elif verb == "scroll-fps":
         if len(args) > 2: sys.exit("usage: bench scroll-fps [STEPS] [DY]")
         if len(args) >= 1: request["steps"] = int(args[0])
