@@ -6,23 +6,35 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Improved
+
+- **Structured GitHub release pages (`tools/release-notes.py`, `publish.sh`, `docs/releasing.md`, `tests/release-notes.sh`)**: Replaced the plain single-paragraph GitHub release description with a structured release page featuring a direct `browse.dmg` download callout, categorized changelog highlights from `CHANGELOG.md`, collapsible build & SHA-256 verification details, and an automatic `Full Changelog` compare link.
+
 ## 1.14.4 — 29 November 2026
 
-### Fixed
+### Improved
 
-- **Overlay state isolation, warm spare tab pool & scroll benchmark (`Browser.swift`, `Split.swift`, `App.swift`, `Tab.swift`, `Sleep.swift`, `FrameRate.swift`, `Bench.swift`, `bench`)**: Isolated transient `splitDrag`, `pageSelection`, and `suggesting` overlays into `@Observable` `BrowserOverlayState` + `PaneTransientOverlays` and replaced `SplitDropZone`'s persistent `GeometryReader` with `StageFrameTracker` so dragging, hovering, and text selection stop triggering whole-window SwiftUI diffs; added a 1-slot pre-warmed spare `PageView` pool without polluting `backForwardList`; made `StoreRelay` lazy and consolidated always-on main-frame `Web.world` scripts (`mainStartCore`, `mainEndCore`); added `./bench scroll-fps` for measuring real 120 Hz vertical scroll cadence and main-thread latency.
+- **Isolated transient page overlays (`Browser.swift`, `Split.swift`, `App.swift`)**: Moved text selection, autofill suggestions, and split drag targets into `@Observable` `BrowserOverlayState` + `PaneTransientOverlays` and replaced `SplitDropZone`'s persistent `GeometryReader` with `StageFrameTracker`, eliminating whole-window SwiftUI redraws while selecting text, hovering, or dragging tabs.
+- **Warm spare tab pool (`Tab.swift`, `Sleep.swift`, `Browser.swift`)**: Pre-warms a single spare `PageView` in the background for snappier new tabs and sleeping-tab wakes without polluting `backForwardList` history.
+- **Leaner page script setup (`Tab.swift`)**: Made Chrome Web Store integration (`StoreRelay`) lazy and consolidated always-on main-frame `Web.world` scripts (`mainStartCore`, `mainEndCore`).
+- **120 Hz vertical scroll benchmark (`Bench.swift`, `bench`, `FrameRate.swift`)**: Added `./bench scroll-fps` to measure real 120 Hz vertical scroll cadence and main-thread latency under ProMotion.
 
 ## 1.14.3 — 29 November 2026
 
-### Fixed
+### Improved
 
-- **120 Hz scrolling, compositor culling & WebKit tuning (`Design.swift`, `App.swift`, `Stage.swift`, `Tab.swift`, `Forms.swift`, `FrameRate.swift`, `Prefs.swift`, `Frames.swift`)**: Replaced full-window behind-window `NSVisualEffectView` under live `WKWebView` cards with cutout `WindowChromeGlass` and an opaque `OpaqueBackingView` + opaque `PageView` backing layer; isolated `Page` and `FramedPageBackdrop` via `@Observable` `TabStageModel` and avoided mounting inactive overlay/shimmer layers; gated `ScrollRelay` to native `scrollend` with zero scroll listeners; disconnected `FormRelay`'s `MutationObserver` when no login form is present; enabled WebKit `AggressiveTileRetentionEnabled` (except Low RAM mode) and shared `_WKProcessPoolConfiguration` process caching/prewarming; made `Veiling.picker` lazy and scoped `Frames.userScript` to the main frame in `Web.world`.
+- **Opaque WebKit stage & cutout chrome (`Design.swift`, `App.swift`, `Stage.swift`, `Tab.swift`)**: Replaced full-window behind-window `NSVisualEffectView` under live `WKWebView` cards with cutout `WindowChromeGlass`, an opaque `OpaqueBackingView`, and an opaque `PageView` backing layer so WindowServer skips live backdrop blur over webpage pixels.
+- **Isolated page stage rendering (`Stage.swift`, `Tab.swift`, `App.swift`)**: Isolated `Page` and `FramedPageBackdrop` via `@Observable` `TabStageModel` and avoided mounting inactive overlay and shimmer layers during scrolling.
+- **Zero per-frame JS scroll & idle DOM overhead (`Tab.swift`, `Forms.swift`, `Frames.swift`)**: Gated `ScrollRelay` to native `scrollend` with zero scroll listeners, disconnected `FormRelay`'s `MutationObserver` when no login form is present, loaded `Veiling.picker` lazily, and scoped `Frames.userScript` to the main frame in `Web.world`.
+- **WebKit tile retention & shared process prewarming (`Tab.swift`, `Prefs.swift`, `FrameRate.swift`)**: Enabled WebKit `AggressiveTileRetentionEnabled` (except in Low RAM mode) and shared `_WKProcessPoolConfiguration` process caching and prewarming.
 
 ## 1.14.2 — 29 November 2026
 
 ### Fixed
 
-- **Out-of-the-box chat lag & freeze on large pages (`App.swift`, `Stage.swift`, `Tab.swift`, `Browser.swift`, `Agent.swift`, `AgentTransport.swift`, `AgentTools.swift`)**: Unified `AgentColumn` so default top-tab mode uses the single-reflow `agentTrailing` + `pinnedSlideWidth` slide and balanced WebKit live-resize lifecycle instead of leaving `inLiveResize` stuck `true` and mounting two columns; added a `StageView`/`PageView` slide live-resize watchdog for zero-delta/drawer/full-stage transitions; replaced unbounded `document.body.innerText` calls in `Agent.read` and `AgentTools` (`search`/`read`/`read_pages`) with a bounded, layout-free `Agent.pageTextScript` + 3s timeout; raised `AcpPipe.longest` to 16 MiB and bounded personal memory; short-circuited `Browser.fillable` after 3 visible inputs.
+- **Out-of-the-box chat slide lag & stuck live-resize (`App.swift`, `Stage.swift`, `Tab.swift`)**: Unified `AgentColumn` so default top-tab mode uses the single-reflow `agentTrailing` + `pinnedSlideWidth` slide and balanced WebKit live-resize lifecycle, with a `StageView`/`PageView` slide live-resize watchdog for zero-delta, drawer, and full-stage transitions.
+- **Large-page agent read stalls (`Agent.swift`, `AgentTools.swift`)**: Replaced unbounded `document.body.innerText` calls in `Agent.read` and `AgentTools` (`search`, `read`, `read_pages`) with a bounded, layout-free `Agent.pageTextScript` and a 3-second timeout.
+- **Higher ACP throughput & faster form scans (`AgentTransport.swift`, `Browser.swift`)**: Raised `AcpPipe.longest` to 16 MiB with bounded personal memory and short-circuited `Browser.fillable` after 3 visible inputs.
 
 ## 1.14.1 — 25 November 2026
 
