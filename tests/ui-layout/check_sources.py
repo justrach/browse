@@ -532,6 +532,7 @@ check(
 tooltip_src = read("Sources/Browse/Tooltip.swift")
 agent_cards_src = read("Sources/Browse/AgentCards.swift")
 theme_src = read("Sources/Browse/Theme.swift")
+fold_src = read("Sources/Browse/Fold.swift")
 show_first_frame_match = re.search(r"func showFirstFrame\(\) \{.*?\n    \}", tab_src, re.S)
 check(
     "final class TooltipHub" in tooltip_src
@@ -547,8 +548,13 @@ check(
     and ".id(tab.id)" not in re.search(r"Handoff\([^\n]+", app_src).group(0)
     and "ReduceMotionCache" in design_src
     and "static let duration: TimeInterval = 0.235" in design_src
+    and "func ease(" in design_src
     and "CAAnimationGroup" in design_src
     and "isTemplate = true" in design_src
+    and "CASpringAnimation" not in fold_src
+    and "Motion.timingFunction" in fold_src
+    and "Motion.ease(" in split_src
+    and "Motion.ease(" in float_src
     and show_first_frame_match is not None
     and "0.12" not in show_first_frame_match.group(0)
     and "agentLoaded" in browser_src

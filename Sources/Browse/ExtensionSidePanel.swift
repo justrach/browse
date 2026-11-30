@@ -235,7 +235,8 @@ final class SidePanelPages: NSObject {
     static func showFirstFrame(_ web: WKWebView) {
         guard web.alphaValue < 1 else { return }
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.14
+            context.duration = Motion.duration
+            context.timingFunction = Motion.timingFunction
             web.animator().alphaValue = 1
         }
     }
