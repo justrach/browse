@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.14.6 — 30 November 2026
+
 ### Fixed
 
 - **Right-edge page stability during `⌘S` sidebar/tab-bar folding (`Stage.swift`, `Tab.swift`, `App.swift`, `AsideBar.swift`)**: Anchored `StageView` to the trailing edge (`pinnedSlideAnchorTrailing`) and kept the inner `WKWebView` at `max(bounds.width, targetWidth)` during left-sidebar `⌘S` slides (accounting for `Split.gap`) so the right side of pages stays stationary instead of shrinking or shifting horizontally, kept Top-Tab `⌘S` edge-to-edge without flipping `arcFrame` or tearing down `StageView`, and matched `AsideBar`'s `sidebarOpen` transition to `Motion.panelSlide`.
