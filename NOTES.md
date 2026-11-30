@@ -1,3 +1,5 @@
+Unified 235 ms ease-in-out UI motions, zero-idle-cost adaptive keycap tooltips, GPU breathing status dots, instant first-frame page reveal, and faster cold launch, tab switching, and omnibox commits.
+
 Keep the right side of pages stationary when folding the sidebar or tab bar with ⌘S: anchor StageView to the trailing edge and hold render width during left-sidebar slides (accounting for the 6pt card gap), keep Top-Tab mode edge-to-edge without recreating StageView on ⌘S, and match AsideBar's transition curve to the sidebar slide.
 
 Faster tab switching, page loads, Find-in-Page, and omnibox typing: isolate loading progress, swipe gestures, Find, link previews, and toast notifications into fine-grained Observable state so unrelated chrome stops redrawing; debounce launcher indexing with cached bookmarks; warm the bookmark index off the main thread and deduplicate address parsing; cache keyboard layout and shortcut lookups; and publish structured GitHub release pages with download callouts, categorized highlights, and SHA-256 verification.
