@@ -519,6 +519,15 @@ check(
     "Hot-path hill-climb: @Observable TabStageModel progress/pull, LauncherIndex.scheduleBuild + cachedBookmarkItems, callback Tab wiring, FindState + substring-first findCountScript, LinkBubble conditional GeometryReader, O(1) byCombo & cached KeyLayout, and Bookmarks.warmIndex",
 )
 
+# 27. ⌘S right-edge stability: StageView anchors trailing edge for left-sidebar folds and never shrinks below bounds mid-slide; Top-Tab fold keeps arcFrame stable; AsideBar syncs to panelSlide.
+check(
+    "pinnedSlideAnchorTrailing" in stage_src
+    and "anchorTrailing: true" in app_src
+    and "(browser.prefs.sidebar || browser.fullScreen)" in app_src
+    and ".animation(Motion.panelSlide, value: sidebarOpen)" in aside_src,
+    "⌘S right-edge stability: trailing-anchored StageView slide, stable arcFrame, and panelSlide-synced AsideBar",
+)
+
 if failures:
     print(f"\n{len(failures)} source guardrail check(s) failed.", file=sys.stderr)
     sys.exit(1)
