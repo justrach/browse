@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.14.5 — 30 November 2026
+
 ### Improved
 
 - **Isolated progress, swipe & toast overlays (`Tab.swift`, `Stage.swift`, `App.swift`, `StatusLine.swift`, `Browser.swift`)**: Moved `Tab.progress`/`pull`, `spaceSwipe`/`announcement`, and `LinkStatus` onto `@Observable` state with leaf `PageProgressBar`, `PullDiscOverlay`, and `AnnouncementToast` observers (plus conditional `LinkBubble` `GeometryReader`), so progress ticks, 120 Hz swipes, link previews, and toast banners never invalidate unrelated chrome.
