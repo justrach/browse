@@ -163,7 +163,7 @@ struct AsideBar: View {
             }
             .padding(.leading, sidebarOpen ? (framed ? 0 : 10) : (fullScreen ? 10 : Metrics.lights))
             .padding(.trailing, framed ? Split.gap + 2 : 12)
-            .animation(Motion.glide, value: sidebarOpen)
+            .animation(Motion.panelSlide, value: sidebarOpen)
         }
         .frame(maxWidth: .infinity)
         .frame(height: Metrics.strip)

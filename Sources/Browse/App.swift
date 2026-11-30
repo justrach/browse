@@ -401,9 +401,9 @@ struct ContentView: View {
 
 
     /// True when the Arc/Dia-style unified frosted frame wraps the floating
-    /// rounded page card (sidebar, compact top bar, or macOS Full Screen).
+    /// rounded page card (sidebar mode — open or folded — or macOS Full Screen).
     private var arcFrame: Bool {
-        (sidebar || asideBarWanted || browser.fullScreen) && browser.active?.immersed != true
+        (browser.prefs.sidebar || browser.fullScreen) && browser.active?.immersed != true
     }
 
     private var windowTint: PageTint? {
@@ -565,7 +565,10 @@ struct ContentView: View {
         .onChange(of: chrome) { old, new in
             guard old != new, !browser.prefs.isDraggingSideWidth else { return }
             updateNarrowThreshold()
-            bracketPanelSlide(deltaWidth: old.width - new.width)
+            let oldGap: CGFloat = (arcFrame && old.width == 0 && browser.shownSplit == nil) ? Split.gap : 0
+            let newGap: CGFloat = (arcFrame && new.width == 0 && browser.shownSplit == nil) ? Split.gap : 0
+            let deltaWidth = (old.width + oldGap) - (new.width + newGap)
+            bracketPanelSlide(deltaWidth: deltaWidth, anchorTrailing: true)
         }
         .onChange(of: consulting) { _, now in
             if now && !browser.agentFull { agentWarm = true }
@@ -578,7 +581,7 @@ struct ContentView: View {
             } else {
                 pendingWindowWidthDelta = 0
                 if abs(winDelta) >= 0.5 {
-                    bracketPanelSlide(deltaWidth: winDelta)
+                    bracketPanelSlide(deltaWidth: winDelta, anchorTrailing: false)
                 } else {
                     visiblePageViews.forEach { $0.endLiveResize() }
                 }
@@ -589,7 +592,7 @@ struct ContentView: View {
             guard old != new, !browser.prefs.isDraggingAgentWidth else { return }
             let winDelta = pendingWindowWidthDelta
             pendingWindowWidthDelta = 0
-            bracketPanelSlide(deltaWidth: winDelta + (old - new))
+            bracketPanelSlide(deltaWidth: winDelta + (old - new), anchorTrailing: false)
         }
         .onChange(of: browser.agentFull) { _, full in
             if full {
@@ -640,15 +643,17 @@ struct ContentView: View {
                 paneOverlays(tab)
             }
         } else if let tab = browser.active {
-            if arcFrame {
-                let shape = RoundedRectangle(cornerRadius: Split.corner, style: .continuous)
-                ZStack {
+            let corner: CGFloat = arcFrame ? Split.corner : 0
+            ZStack {
+                if arcFrame {
                     FramedPageBackdrop(tab: tab, darkCanvas: darkCanvas)
-                    // StageView rounds its own CALayer natively; avoid SwiftUI
-                    // .clipShape/.shadow directly on the NSViewRepresentable so
-                    // AppKit never promotes WKWebView above the Omnibox overlay.
-                    pane(tab, corner: Split.corner, active: browser.shownSplit == nil)
-                    shape
+                }
+                // StageView rounds its own CALayer natively; avoid SwiftUI
+                // .clipShape/.shadow directly on the NSViewRepresentable so
+                // AppKit never promotes WKWebView above the Omnibox overlay.
+                pane(tab, corner: corner, active: browser.shownSplit == nil)
+                if arcFrame {
+                    RoundedRectangle(cornerRadius: Split.corner, style: .continuous)
                         .strokeBorder(
                             darkCanvas ? Color.white.opacity(0.095) : Color.black.opacity(0.075),
                             lineWidth: 0.75
@@ -663,13 +668,11 @@ struct ContentView: View {
                         )
                     }
                 }
-                .padding(.leading, sidebar ? 0 : Split.gap)
-                .padding(.trailing, Split.gap)
-                .padding(.top, (asideBarShown || fullScreenTopHidden) ? 0 : Split.gap)
-                .padding(.bottom, Split.gap)
-            } else {
-                pane(tab, active: browser.shownSplit == nil)
             }
+            .padding(.leading, arcFrame ? (sidebar ? 0 : Split.gap) : 0)
+            .padding(.trailing, arcFrame ? Split.gap : 0)
+            .padding(.top, arcFrame && !(asideBarShown || fullScreenTopHidden) ? Split.gap : 0)
+            .padding(.bottom, arcFrame ? Split.gap : 0)
         } else {
             Palette.ground
         }
@@ -736,17 +739,17 @@ struct ContentView: View {
     /// while `StageView`'s rounded mask glides at 120 FPS in 1:1 lockstep with
     /// the sliding panel — eliminating 30× DOM/ResizeObserver reflow storms on
     /// heavy feeds like X/Twitter.
-    private func bracketPanelSlide(deltaWidth: CGFloat) {
+    private func bracketPanelSlide(deltaWidth: CGFloat, anchorTrailing: Bool = false) {
         guard !Motion.reduced else { return }
         panelSliding = true
         panelSlideTicket += 1
         let ticket = panelSlideTicket
         let pageViews = visiblePageViews
         if let pair = browser.shownSplit, let split = browser.split {
-            pair.left.built?.beginSlide(deltaWidth: deltaWidth * split.fraction)
-            pair.right.built?.beginSlide(deltaWidth: deltaWidth * (1 - split.fraction))
+            pair.left.built?.beginSlide(deltaWidth: deltaWidth * split.fraction, anchorTrailing: anchorTrailing)
+            pair.right.built?.beginSlide(deltaWidth: deltaWidth * (1 - split.fraction), anchorTrailing: anchorTrailing)
         } else {
-            pageViews.forEach { $0.beginSlide(deltaWidth: deltaWidth) }
+            pageViews.forEach { $0.beginSlide(deltaWidth: deltaWidth, anchorTrailing: anchorTrailing) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Motion.panelSlideDuration + 0.04) {
             guard ticket == panelSlideTicket else { return }
@@ -1177,7 +1180,7 @@ struct ContentView: View {
     /// True when the Agent sidebar sits beside AsideBar or Full Screen at full
     /// card height with matching 10pt squircle corners and 6pt bezel symmetry.
     private var fullHeightAgent: Bool {
-        consulting && !browser.agentFull && (asideBarShown || browser.fullScreen)
+        consulting && !browser.agentFull && arcFrame
     }
 
     /// Trailing inset reserved for the docked Agent sidebar (0 when floating

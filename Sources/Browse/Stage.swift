@@ -472,6 +472,8 @@ final class StageView: NSView {
     /// pages (X/Twitter, GitHub, videos) reflow at most ONCE instead of 30×
     /// while `StageView.bounds` glides at pure 120 FPS GPU lockstep.
     private var pinnedSlideWidth: CGFloat?
+    private var pinnedSlideTargetWidth: CGFloat?
+    private var pinnedSlideAnchorTrailing = false
     private var unback: DispatchWorkItem?
     private var slideLiveResizeWatchdog: DispatchWorkItem?
     private var lastSize: CGSize = .zero
@@ -506,6 +508,9 @@ final class StageView: NSView {
 
     func show(_ page: NSView?) {
         if let leaving = wanted, leaving !== page {
+            pinnedSlideWidth = nil
+            pinnedSlideTargetWidth = nil
+            pinnedSlideAnchorTrailing = false
             endLiveResize()
             unbackPage()
             if let web = leaving as? WKWebView { WindowFullScreen.shared.end(web) }
@@ -520,9 +525,7 @@ final class StageView: NSView {
             if let page {
                 if page.superview === self, window != nil, subviews.count == 1 {
                     if let web = page as? WKWebView, web.fullscreenState != .notInFullscreen { return }
-                    let target = pinnedSlideWidth.map {
-                        CGRect(x: 0, y: 0, width: $0, height: bounds.height)
-                    } ?? bounds
+                    let target = pinnedSlideWidth.map(pinnedFrame(for:)) ?? bounds
                     if page.frame != target { page.frame = target }
                     return
                 }
@@ -533,6 +536,11 @@ final class StageView: NSView {
         settle()
     }
 
+    private func pinnedFrame(for width: CGFloat) -> CGRect {
+        let x = pinnedSlideAnchorTrailing ? (bounds.width - width) : 0
+        return CGRect(x: x, y: 0, width: width, height: bounds.height)
+    }
+
     /// Tell WebKit a live split drag has started so it switches its drawing
     /// area to async live-resize instead of blocking the main thread on
     /// synchronous WebContent presentation updates at every 120 Hz step.
@@ -540,6 +548,8 @@ final class StageView: NSView {
         slideLiveResizeWatchdog?.cancel()
         slideLiveResizeWatchdog = nil
         pinnedSlideWidth = nil
+        pinnedSlideTargetWidth = nil
+        pinnedSlideAnchorTrailing = false
         ensureLiveResize()
     }
 
@@ -573,22 +583,26 @@ final class StageView: NSView {
         liveResizingWeb = web
     }
 
-    /// Pin the inner `WKWebView` ONCE to its final post-slide width at `t = 0`
-    /// while `StageView` smoothly animates its GPU clip bounds across the
-    /// 240 ms spring — turning 30 consecutive DOM/ResizeObserver reflows on
-    /// heavy feeds like X/Twitter into a single reflow with zero post-slide jump.
-    func beginSlide(deltaWidth: CGFloat) {
+    /// Pin the inner `WKWebView` ONCE at `t = 0` while `StageView` smoothly
+    /// animates its GPU clip bounds across the spring — keeping the opposite edge
+    /// stationary (trailing edge anchored on left-sidebar folds via `anchorTrailing`)
+    /// and never shrinking `WKWebView` below `bounds.width` mid-slide so no blank
+    /// strip ever opens up before the panel covers it.
+    func beginSlide(deltaWidth: CGFloat, anchorTrailing: Bool = false) {
         slideLiveResizeWatchdog?.cancel()
         slideLiveResizeWatchdog = nil
-        let baseWidth = pinnedSlideWidth ?? bounds.width
+        let baseTarget = pinnedSlideTargetWidth ?? bounds.width
         ensureLiveResize()
-        guard let wanted, baseWidth > 0, bounds.height > 0 else { return }
+        guard let wanted, baseTarget > 0, bounds.height > 0 else { return }
         guard abs(deltaWidth) >= 0.5 || pinnedSlideWidth != nil else { return }
-        let targetWidth = max(200, baseWidth + deltaWidth)
-        pinnedSlideWidth = targetWidth
+        let targetWidth = max(200, baseTarget + deltaWidth)
+        pinnedSlideTargetWidth = targetWidth
+        pinnedSlideAnchorTrailing = anchorTrailing
+        let renderWidth = max(bounds.width, max(targetWidth, pinnedSlideWidth ?? 0))
+        pinnedSlideWidth = renderWidth
         wantsLayer = true
         layer?.masksToBounds = true
-        let targetFrame = CGRect(x: 0, y: 0, width: targetWidth, height: bounds.height)
+        let targetFrame = pinnedFrame(for: renderWidth)
         if wanted.frame != targetFrame {
             wanted.frame = targetFrame
         }
@@ -598,6 +612,8 @@ final class StageView: NSView {
         slideLiveResizeWatchdog?.cancel()
         slideLiveResizeWatchdog = nil
         pinnedSlideWidth = nil
+        pinnedSlideTargetWidth = nil
+        pinnedSlideAnchorTrailing = false
         layer?.masksToBounds = (layer?.cornerRadius ?? 0) > 0
         if let wanted, window != nil, wanted.superview === self, subviews.count == 1,
            wanted.frame != bounds {
@@ -688,9 +704,7 @@ final class StageView: NSView {
         // page is already the sole subview, so skip inspector reflection and
         // subview scans (and keep width pinned during a single-reflow slide).
         if let wanted, window != nil, wanted.superview === self, subviews.count == 1 {
-            let target = pinnedSlideWidth.map {
-                CGRect(x: 0, y: 0, width: $0, height: bounds.height)
-            } ?? bounds
+            let target = pinnedSlideWidth.map(pinnedFrame(for:)) ?? bounds
             if wanted.frame != target { wanted.frame = target }
             return
         }
