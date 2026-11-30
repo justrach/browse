@@ -1792,11 +1792,11 @@ final class PageView: WKWebView {
 
     /// Single-reflow GPU slide: resizes the inner WKWebView once to its exact
     /// post-slide width at `t = 0` while `StageView` smoothly masks its bounds.
-    func beginSlide(deltaWidth: CGFloat) {
+    func beginSlide(deltaWidth: CGFloat, anchorTrailing: Bool = false) {
         slideWatchdog?.cancel()
         slideWatchdog = nil
         if let stage = superview as? StageView {
-            stage.beginSlide(deltaWidth: deltaWidth)
+            stage.beginSlide(deltaWidth: deltaWidth, anchorTrailing: anchorTrailing)
         } else {
             beginLiveResize()
         }
