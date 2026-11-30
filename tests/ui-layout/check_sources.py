@@ -543,8 +543,10 @@ check(
     and "TooltipOverlay(" in app_src
     and "agentColumnVisible" in app_src
     and "Handoff(" in app_src
+    and "Motion.timingFunction" in app_src
     and ".id(tab.id)" not in re.search(r"Handoff\([^\n]+", app_src).group(0)
     and "ReduceMotionCache" in design_src
+    and "static let duration: TimeInterval = 0.235" in design_src
     and "CAAnimationGroup" in design_src
     and "isTemplate = true" in design_src
     and show_first_frame_match is not None

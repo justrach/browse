@@ -303,8 +303,8 @@ struct PageOverlays: View {
         }
         .animation(Motion.quick, value: tab.failure)
         .animation(Motion.quick, value: tab.floating)
-        .animation(.easeOut(duration: 0.2), value: tab.cover == nil)
-        .animation(.easeOut(duration: 0.18), value: tab.loading)
+        .animation(Motion.quick, value: tab.cover == nil)
+        .animation(Motion.quick, value: tab.loading)
 
         if corner > 0 {
             content.clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
@@ -325,7 +325,7 @@ private struct PageProgressBar: View {
             .frame(maxWidth: .infinity)
             .frame(height: 2)
             .scaleEffect(x: fraction, y: 1, anchor: .leading)
-            .animation(.easeOut(duration: 0.16), value: fraction)
+            .animation(Motion.quick, value: fraction)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .allowsHitTesting(false)
     }
@@ -349,7 +349,7 @@ private struct PullDiscOverlay: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.85)))
             }
         }
-        .animation(.easeOut(duration: 0.16), value: stageModel.pull == nil)
+        .animation(Motion.quick, value: stageModel.pull == nil)
     }
 }
 
@@ -397,7 +397,7 @@ private struct Disc: View {
         .offset(x: (pull.back ? 1 : -1) * (10 + reach * 0.2 + (pull.going ? 12 : 0)))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: pull.back ? .leading : .trailing)
         .allowsHitTesting(false)
-        .animation(.easeOut(duration: 0.22), value: pull.going)
+        .animation(Motion.glide, value: pull.going)
     }
 }
 

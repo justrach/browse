@@ -556,7 +556,7 @@ struct ContentView: View {
         .animation(Motion.panelSlide, value: consulting)
         .animation(Motion.panelSlide, value: floatingAgentDrawer)
         .animation(Motion.glide, value: browser.agentFull)
-        .animation(.easeOut(duration: 0.12), value: browser.active?.immersed)
+        .animation(Motion.glide, value: browser.active?.immersed)
         .onChange(of: chrome) { old, new in
             guard old != new, !browser.prefs.isDraggingSideWidth else { return }
             updateNarrowThreshold()
@@ -1249,7 +1249,7 @@ struct ContentView: View {
         animatingWindowForAgent = true
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = Motion.panelSlideDuration
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.36, 0.0, 0.22, 1.0)
+            ctx.timingFunction = Motion.timingFunction
             window.animator().setFrame(target, display: true)
         }, completionHandler: {
             DispatchQueue.main.async {

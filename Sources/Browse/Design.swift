@@ -206,50 +206,64 @@ extension EnvironmentValues {
 }
 
 enum Motion {
+    /// Unified transition duration (235 ms) across chrome, panels, and cards.
+    static let duration: TimeInterval = 0.235
+
+    /// Non-linear ease-in-out cubic-bezier `(0.42, 0.0, 0.20, 1.0)`: smooth
+    /// ease-in ramp from zero velocity into a soft cushioned landing.
+    static func curve(duration: TimeInterval = duration) -> Animation {
+        .timingCurve(0.42, 0.0, 0.20, 1.0, duration: duration)
+    }
+
+    /// Matching Core Animation timing function so AppKit window animations
+    /// stay in 120 Hz lockstep with SwiftUI transitions.
+    static var timingFunction: CAMediaTimingFunction {
+        CAMediaTimingFunction(controlPoints: 0.42, 0.0, 0.20, 1.0)
+    }
+
     /// Whether interface transitions should avoid spatial movement, following
     /// the Mac's own Reduce Motion accessibility setting (cached on change).
     static var reduced: Bool {
         ReduceMotionCache.shared.get()
     }
 
-    /// Fast, interruptible spring under 300 ms for layout/drawer movement.
+    /// Smooth ease-in-out transition (235 ms) for layout and drawer movement.
     static var glide: Animation? {
-        reduced ? .easeOut(duration: 0.14) : .spring(response: 0.24, dampingFraction: 0.88)
+        reduced ? .easeInOut(duration: 0.14) : curve()
     }
 
-    /// Calm, zero-overshoot ease-in-out curve for ⌘; Agent & ⌘S Sidebar slides
-    /// (0.42 s ≈ 50 frames at 120 Hz): gentle initial ramp gives WebKit an
-    /// 80 ms head start for its single reflow and keeps both opening AND closing
-    /// unhurried instead of snapping away in the first few frames. Matches
-    /// `animateWindowFrame`'s exact CoreAnimation cubic-bezier `(0.36, 0.0, 0.22, 1.0)`.
-    static let panelSlideDuration: TimeInterval = 0.42
+    /// Non-linear ease-in-out curve for ⌘; Agent & ⌘S Sidebar slides (235 ms):
+    /// smooth initial ramp gives WebKit time for its single reflow and lands
+    /// cleanly in 120 Hz lockstep with `Motion.timingFunction`.
+    static let panelSlideDuration: TimeInterval = duration
     static var panelSlide: Animation? {
-        reduced ? .easeOut(duration: 0.16) : .timingCurve(0.36, 0.0, 0.22, 1.0, duration: panelSlideDuration)
+        reduced ? .easeInOut(duration: 0.14) : curve(duration: panelSlideDuration)
     }
 
-    /// Snappy spring for list rows and arriving/departing cards.
+    /// Ease-in-out transition (235 ms) for list rows and arriving/departing cards.
     static var settle: Animation? {
-        reduced ? .easeOut(duration: 0.14) : .spring(response: 0.24, dampingFraction: 0.88)
+        reduced ? .easeInOut(duration: 0.14) : curve()
     }
 
-    /// Crisp tactile spring for button presses and sliders.
+    /// Ease-in-out transition (235 ms) for interactive buttons and sliders.
     static var snappy: Animation? {
-        reduced ? .easeOut(duration: 0.12) : .spring(response: 0.18, dampingFraction: 0.86)
+        reduced ? .easeInOut(duration: 0.12) : curve()
     }
 
-    /// Slightly softer spring for full-stage transitions, still under 300 ms.
+    /// Ease-in-out transition (235 ms) for stage transitions.
     static var gentle: Animation? {
-        reduced ? .easeOut(duration: 0.16) : .spring(response: 0.28, dampingFraction: 0.90)
+        reduced ? .easeInOut(duration: 0.16) : curve()
     }
 
-    /// Fast ease-out for hover states and micro-feedback.
+    /// Ease-in-out transition (235 ms) for hover states and micro-feedback.
     static var quick: Animation? {
-        .easeOut(duration: 0.14)
+        reduced ? .easeInOut(duration: 0.14) : curve()
     }
 
-    /// Opacity-only crossfade that stays smooth even under Reduce Motion.
+    /// Opacity crossfade using the same non-linear 235 ms ease-in-out curve
+    /// (140 ms under Reduce Motion).
     static var fade: Animation {
-        .easeOut(duration: reduced ? 0.14 : 0.18)
+        reduced ? .easeInOut(duration: 0.14) : curve()
     }
 }
 
@@ -868,15 +882,15 @@ struct PageShimmerRim: View {
                 .onAppear {
                     guard !Motion.reduced else { return }
                     sweep = 0.25
-                    withAnimation(.easeOut(duration: 0.32)) {
+                    withAnimation(Motion.fade) {
                         sweep = 1.25
                     }
                 }
             }
         }
         .allowsHitTesting(false)
-        .animation(.easeOut(duration: 0.24), value: working)
-        .animation(.easeOut(duration: 0.18), value: settling)
+        .animation(Motion.fade, value: working)
+        .animation(Motion.fade, value: settling)
     }
 }
 

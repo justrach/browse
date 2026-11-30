@@ -623,7 +623,7 @@ private struct AsideDownloadsButton: View {
                         .stroke(Palette.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .frame(width: 20, height: 20)
-                        .animation(.easeOut(duration: 0.2), value: fraction)
+                        .animation(Motion.quick, value: fraction)
                 }
                 Image(systemName: "arrow.down")
                     .font(.system(size: fraction == nil ? 11.5 : 9.5, weight: .semibold))

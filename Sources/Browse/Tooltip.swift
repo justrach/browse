@@ -332,7 +332,6 @@ struct TooltipOverlay: View {
         if let entry = hub.visible, entry.anchor.width > 0, entry.anchor.height > 0 {
             ActiveTooltipOverlay(
                 entry: entry,
-                instantTransition: hub.instantTransition,
                 dark: scheme == .dark
             )
         } else {
@@ -346,7 +345,6 @@ struct TooltipOverlay: View {
 
 private struct ActiveTooltipOverlay: View {
     let entry: TooltipHub.Entry
-    let instantTransition: Bool
     let dark: Bool
 
     @State private var containerRect: CGRect = .zero
@@ -385,16 +383,11 @@ private struct ActiveTooltipOverlay: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .onAppear {
-            withAnimation(Motion.reduced ? .easeOut(duration: 0.08) : .easeOut(duration: 0.12)) {
+            withAnimation(Motion.quick) {
                 appeared = true
             }
         }
-        .animation(
-            Motion.reduced
-                ? .easeOut(duration: 0.08)
-                : .easeOut(duration: instantTransition ? 0.09 : 0.12),
-            value: entry
-        )
+        .animation(Motion.quick, value: entry)
     }
 
     private func resolvePlacement(for entry: TooltipHub.Entry) -> (origin: CGPoint, edge: TooltipEdge) {
