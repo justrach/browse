@@ -529,15 +529,13 @@ struct Fold: View {
             bar.isHidden = off
             return
         }
-        let spring = CASpringAnimation(keyPath: path)
-        spring.mass = 1
-        spring.stiffness = pow(2 * .pi / 0.34, 2)
-        spring.damping = 4 * .pi * 0.82 / 0.34
-        spring.fromValue = from
-        spring.toValue = to
-        spring.duration = spring.settlingDuration
-        spring.fillMode = .forwards
-        spring.isRemovedOnCompletion = false
+        let slide = CABasicAnimation(keyPath: path)
+        slide.fromValue = from
+        slide.toValue = to
+        slide.duration = Motion.panelSlideDuration
+        slide.timingFunction = Motion.timingFunction
+        slide.fillMode = .forwards
+        slide.isRemovedOnCompletion = false
         bar.isHidden = false
         CATransaction.begin()
         CATransaction.setCompletionBlock {
@@ -547,7 +545,7 @@ struct Fold: View {
                 bar.isHidden = off
             }
         }
-        layer.add(spring, forKey: "fold")
+        layer.add(slide, forKey: "fold")
         CATransaction.commit()
     }
 }

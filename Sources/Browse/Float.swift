@@ -416,12 +416,14 @@ final class Float {
             near = value > 0
             if !near && !scrubbing { line.expanded = false }
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.16
+                context.duration = Motion.duration
+                context.timingFunction = Motion.timingFunction
                 buttons.forEach { $0.animator().alphaValue = value }
                 line.animator().alphaValue = value
             }
             CATransaction.begin()
-            CATransaction.setAnimationDuration(0.16)
+            CATransaction.setAnimationDuration(Motion.duration)
+            CATransaction.setAnimationTimingFunction(Motion.timingFunction)
             scrim.opacity = Swift.Float(value)
             CATransaction.commit()
         }
@@ -670,10 +672,10 @@ final class Float {
 
         @objc private func glideStep(_ link: CADisplayLink) {
             guard let window else { stopGlide(); return }
-            let t = CGFloat(CACurrentMediaTime() - glideStart)
-            let omega: CGFloat = 15
-            let done = t > 0.6
-            let p = done ? 1 : 1 - (1 + omega * t) * exp(-omega * t)
+            let elapsed = CACurrentMediaTime() - glideStart
+            let t = min(1, max(0, elapsed / Motion.duration))
+            let done = t >= 1
+            let p = done ? 1 : CGFloat(Motion.ease(t))
             window.setFrameOrigin(NSPoint(
                 x: glideFrom.x + (glideTo.x - glideFrom.x) * p,
                 y: glideFrom.y + (glideTo.y - glideFrom.y) * p
