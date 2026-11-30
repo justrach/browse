@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.14.7 — 30 November 2026
+
 ### Improved
 
 - **Unified 235 ms ease-in-out motion curve (`Design.swift`, `App.swift`, `Tooltip.swift`, `Stage.swift`, `StatusLine.swift`, `SpaceSwipe.swift`, `Spaces.swift`, `AsideBar.swift`, `Tab.swift`)**: Switched UI transitions off springs and linear/ease-out presets onto a shared non-linear ease-in-out cubic-bezier `(0.42, 0.0, 0.20, 1.0)` at `0.235 s` (`Motion.duration`, synced with AppKit `Motion.timingFunction`).
