@@ -169,11 +169,47 @@ enum Metrics {
 // like a single piece of software rather than a pile of views.
 // When macOS Reduce Motion is on in System Settings, transitions become
 // immediate so the interface does not jump or slide.
+private final class ReduceMotionCache: @unchecked Sendable {
+    static let shared = ReduceMotionCache()
+
+    private let lock = NSLock()
+    private var cached: Bool
+
+    private init() {
+        cached = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            let next = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            self?.lock.withLock {
+                self?.cached = next
+            }
+        }
+    }
+
+    func get() -> Bool {
+        lock.withLock { cached }
+    }
+}
+
+private struct AgentColumnVisibleKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var agentColumnVisible: Bool {
+        get { self[AgentColumnVisibleKey.self] }
+        set { self[AgentColumnVisibleKey.self] = newValue }
+    }
+}
+
 enum Motion {
     /// Whether interface transitions should avoid spatial movement, following
-    /// the Mac's own Reduce Motion accessibility setting.
+    /// the Mac's own Reduce Motion accessibility setting (cached on change).
     static var reduced: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        ReduceMotionCache.shared.get()
     }
 
     /// Fast, interruptible spring under 300 ms for layout/drawer movement.
@@ -218,31 +254,172 @@ enum Motion {
 }
 
 /// Live breathing status dot for active agent runs and connected MCP sessions.
-/// Animates GPU-composited scale + opacity only (zero per-frame layout work)
-/// and stays static under macOS Reduce Motion.
+/// Animates in the Core Animation render server (`CAAnimationGroup`) with zero
+/// per-frame SwiftUI or main-thread work, pausing automatically when offscreen
+/// or under macOS Reduce Motion.
 struct PulseDot: View {
     var color: Color = Palette.accent
     var size: CGFloat = 6
     var active: Bool = true
-    @State private var breathing = false
+    @Environment(\.agentColumnVisible) private var columnVisible
 
     var body: some View {
-        ZStack {
-            if active && !Motion.reduced {
-                Circle()
-                    .fill(color)
-                    .frame(width: size, height: size)
-                    .scaleEffect(breathing ? 2.3 : 1.05)
-                    .opacity(breathing ? 0.0 : 0.42)
-                    .animation(.easeOut(duration: 1.35).repeatForever(autoreverses: false), value: breathing)
-            }
-            Circle()
-                .fill(color)
-                .frame(width: size, height: size)
-        }
+        PulseDotView(
+            color: NSColor(color),
+            size: size,
+            pulsing: active && columnVisible && !Motion.reduced
+        )
         .frame(width: size * 2.4, height: size * 2.4)
-        .onAppear { if active { breathing = true } }
-        .onChange(of: active) { _, on in breathing = on }
+        .accessibilityHidden(true)
+    }
+
+    private struct PulseDotView: NSViewRepresentable {
+        let color: NSColor
+        let size: CGFloat
+        let pulsing: Bool
+
+        func makeNSView(context: Context) -> LayerView {
+            let view = LayerView()
+            updateNSView(view, context: context)
+            return view
+        }
+
+        func updateNSView(_ view: LayerView, context: Context) {
+            view.apply(color: color, size: size, pulsing: pulsing)
+        }
+
+        static func dismantleNSView(_ view: LayerView, coordinator: ()) {
+            view.stop()
+        }
+
+        final class LayerView: NSView {
+            private let halo = CALayer()
+            private let core = CALayer()
+            private var dynamicColor: NSColor = Palette.NS.accent
+            private var lastCGColor: CGColor?
+            private var dotSize: CGFloat = 0
+            private var shouldPulse = false
+            private var animating = false
+
+            override init(frame frameRect: NSRect) {
+                super.init(frame: frameRect)
+                let noAnim: [String: CAAction] = [
+                    "bounds": NSNull(),
+                    "position": NSNull(),
+                    "backgroundColor": NSNull(),
+                    "cornerRadius": NSNull(),
+                    "hidden": NSNull(),
+                ]
+                wantsLayer = true
+                halo.actions = noAnim
+                core.actions = noAnim
+                halo.isHidden = true
+                layer?.addSublayer(halo)
+                layer?.addSublayer(core)
+            }
+
+            @available(*, unavailable)
+            required init?(coder: NSCoder) { fatalError() }
+
+            override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+            override func layout() {
+                super.layout()
+                layoutLayers()
+            }
+
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                updateAnimation()
+            }
+
+            override func viewDidChangeEffectiveAppearance() {
+                super.viewDidChangeEffectiveAppearance()
+                applyResolvedColor()
+            }
+
+            func apply(color: NSColor, size: CGFloat, pulsing: Bool) {
+                dynamicColor = color
+                applyResolvedColor()
+                if dotSize != size {
+                    dotSize = size
+                    layoutLayers()
+                }
+                if shouldPulse != pulsing {
+                    shouldPulse = pulsing
+                    updateAnimation()
+                } else if pulsing, !animating, window != nil {
+                    updateAnimation()
+                }
+            }
+
+            func stop() {
+                shouldPulse = false
+                animating = false
+                halo.removeAnimation(forKey: "pulse")
+                halo.isHidden = true
+            }
+
+            private func applyResolvedColor() {
+                var cg: CGColor?
+                effectiveAppearance.performAsCurrentDrawingAppearance {
+                    cg = dynamicColor.cgColor
+                }
+                let resolved = cg ?? dynamicColor.cgColor
+                guard lastCGColor != resolved else { return }
+                lastCGColor = resolved
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                core.backgroundColor = resolved
+                halo.backgroundColor = resolved
+                CATransaction.commit()
+            }
+
+            private func layoutLayers() {
+                let d = dotSize
+                guard d > 0 else { return }
+                let center = CGPoint(x: bounds.midX, y: bounds.midY)
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                core.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+                core.position = center
+                core.cornerRadius = d / 2
+                halo.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+                halo.position = center
+                halo.cornerRadius = d / 2
+                CATransaction.commit()
+            }
+
+            private func updateAnimation() {
+                let want = shouldPulse && window != nil
+                guard want else {
+                    if animating {
+                        animating = false
+                        halo.removeAnimation(forKey: "pulse")
+                    }
+                    halo.isHidden = true
+                    return
+                }
+                halo.isHidden = false
+                guard !animating else { return }
+                animating = true
+
+                let scale = CABasicAnimation(keyPath: "transform.scale")
+                scale.fromValue = 1.05
+                scale.toValue = 2.3
+
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 0.42
+                fade.toValue = 0.0
+
+                let group = CAAnimationGroup()
+                group.animations = [scale, fade]
+                group.duration = 1.35
+                group.repeatCount = .infinity
+                group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                halo.add(group, forKey: "pulse")
+            }
+        }
     }
 }
 
@@ -575,47 +752,51 @@ struct ShortcutBadge: View {
 
 /// Vector mark from NanoHarness (`apps/nano/assets/icons/harness-logo.svg`):
 /// the open ink C-ring, `</>` code brackets, and six pixel fragments.
+/// Rendered into a reusable template `NSImage` so re-renders never execute SwiftUI
+/// `Canvas` path commands on the main thread.
 struct GraffMark: View {
     var size: CGFloat = 16
     var color: Color = Palette.ink
 
-    var body: some View {
-        Canvas { ctx, sz in
-            let s = min(sz.width, sz.height) / 1000.0
-            let ox = (sz.width - 1000.0 * s) * 0.5
-            let oy = (sz.height - 1000.0 * s) * 0.5
-            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-                CGPoint(x: ox + x * s, y: oy + y * s)
+    private static let templateImage: NSImage = {
+        let side: CGFloat = 64
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: true) { rect in
+            let s = min(rect.width, rect.height) / 1000.0
+            let ox = (rect.width - 1000.0 * s) * 0.5
+            let oy = (rect.height - 1000.0 * s) * 0.5
+            func pt(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+                NSPoint(x: ox + x * s, y: oy + y * s)
             }
 
+            NSColor.black.setStroke()
+            NSColor.black.setFill()
+
             // Open outer C-ring.
-            var ring = Path()
+            let ring = NSBezierPath()
             ring.move(to: pt(778, 275))
-            ring.addCurve(to: pt(418, 205), control1: pt(678, 180), control2: pt(545, 160))
-            ring.addCurve(to: pt(222, 526), control1: pt(272, 255), control2: pt(212, 389))
-            ring.addCurve(to: pt(531, 814), control1: pt(234, 700), control2: pt(371, 812))
-            ring.addCurve(to: pt(794, 722), control1: pt(650, 817), control2: pt(733, 772))
-            ctx.stroke(
-                ring,
-                with: .color(color),
-                style: StrokeStyle(lineWidth: max(1.2, 108 * s), lineCap: .round, lineJoin: .round)
-            )
+            ring.curve(to: pt(418, 205), controlPoint1: pt(678, 180), controlPoint2: pt(545, 160))
+            ring.curve(to: pt(222, 526), controlPoint1: pt(272, 255), controlPoint2: pt(212, 389))
+            ring.curve(to: pt(531, 814), controlPoint1: pt(234, 700), controlPoint2: pt(371, 812))
+            ring.curve(to: pt(794, 722), controlPoint1: pt(650, 817), controlPoint2: pt(733, 772))
+            ring.lineWidth = 108 * s
+            ring.lineCapStyle = .round
+            ring.lineJoinStyle = .round
+            ring.stroke()
 
             // Center `</>` code brackets.
-            var code = Path()
+            let code = NSBezierPath()
             code.move(to: pt(456, 457))
-            code.addLine(to: pt(383, 500))
-            code.addLine(to: pt(456, 543))
+            code.line(to: pt(383, 500))
+            code.line(to: pt(456, 543))
             code.move(to: pt(536, 437))
-            code.addLine(to: pt(493, 563))
+            code.line(to: pt(493, 563))
             code.move(to: pt(578, 457))
-            code.addLine(to: pt(651, 500))
-            code.addLine(to: pt(578, 543))
-            ctx.stroke(
-                code,
-                with: .color(color),
-                style: StrokeStyle(lineWidth: max(0.9, 36 * s), lineCap: .round, lineJoin: .round)
-            )
+            code.line(to: pt(651, 500))
+            code.line(to: pt(578, 543))
+            code.lineWidth = 50 * s
+            code.lineCapStyle = .round
+            code.lineJoinStyle = .round
+            code.stroke()
 
             // Six pixel fragments along the open trailing edge.
             let pixels: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
@@ -627,12 +808,24 @@ struct GraffMark: View {
                 (893, 662, 18, 3),
             ]
             for (x, y, w, r) in pixels {
-                let rect = CGRect(x: ox + x * s, y: oy + y * s, width: max(1.0, w * s), height: max(1.0, w * s))
-                ctx.fill(Path(roundedRect: rect, cornerRadius: max(0.3, r * s)), with: .color(color))
+                let fragment = NSRect(x: ox + x * s, y: oy + y * s, width: w * s, height: w * s)
+                let radius = r * s
+                NSBezierPath(roundedRect: fragment, xRadius: radius, yRadius: radius).fill()
             }
+            return true
         }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        image.isTemplate = true
+        return image
+    }()
+
+    var body: some View {
+        Image(nsImage: Self.templateImage)
+            .renderingMode(.template)
+            .resizable()
+            .interpolation(.high)
+            .foregroundStyle(color)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
     }
 }
 
