@@ -40,6 +40,7 @@ jobs:
           bash tests/cookie-shield.sh
           bash tests/browse-scheme.sh
           bash tests/ui-layout.sh
+          bash tests/release-notes.sh
       - name: Build
         run: swift build -c release
       - name: Bundle, signed for this runner only

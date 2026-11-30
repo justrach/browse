@@ -60,8 +60,18 @@ if [ "$1" = "github" ]; then
   REPO="justrach/browse"
   gh release view "v$VERSION" -R "$REPO" >/dev/null 2>&1 \
     && { echo "v$VERSION is already released — raise VERSION first" >&2; exit 1; }
-  # The first paragraph of NOTES.md is what's new, the same line Settings shows.
-  NOTES="$(awk 'NF { printf "%s%s", (n++ ? " " : ""), $0; next } n { exit }' NOTES.md)"
+  NOTES_FILE="$(mktemp "${TMPDIR:-/tmp/}browse-release-notes.XXXXXX")"
+  trap 'rm -f "$NOTES_FILE"' EXIT
+  python3 tools/release-notes.py \
+    --repo "$REPO" \
+    --version "$VERSION" \
+    --changelog CHANGELOG.md \
+    --notes NOTES.md \
+    --appcast build/appcast.json \
+    --dmg build/browse.dmg \
+    --zip build/browse.zip \
+    --app build/browse.app \
+    --output "$NOTES_FILE"
   # Latest only when it's the newest version out: a fix to an older line
   # (release/v1.0 once 1.1 is out) mustn't become what every copy reads.
   NEWEST="$(gh release view -R "$REPO" --json tagName -q .tagName 2>/dev/null || true)"
@@ -70,7 +80,7 @@ if [ "$1" = "github" ]; then
     LATEST=false
   fi
   gh release create "v$VERSION" -R "$REPO" --verify-tag --latest="$LATEST" \
-    --title "browse $VERSION" --notes "$NOTES" \
+    --title "browse $VERSION" --notes-file "$NOTES_FILE" \
     "${FILES[@]/#/build/}"
   exit 0
 fi

@@ -9,7 +9,12 @@ which:
 1. builds the app on a macOS runner,
 2. when all signing secrets are present, signs it with the Developer ID and
    the hardened runtime, notarises the DMG and ZIP, staples and checks the
-   DMG, then publishes `browse.dmg`, `browse.zip` and `appcast.json`;
+   DMG, then publishes `browse.dmg`, `browse.zip` and `appcast.json` (using
+   `tools/release-notes.py` to generate a structured GitHub Release page with a
+   direct DMG download callout, categorised `CHANGELOG.md` notes, SHA-256
+   verification details, and a `Full Changelog` compare link, while
+   `appcast.json`'s `notes` keeps the concise plain-text summary from
+   `NOTES.md`);
 3. otherwise, keeps a three-day release-candidate artifact with the ad-hoc
    signed app, source commit, version, build, and executable hash. It does
    **not** publish that candidate.
