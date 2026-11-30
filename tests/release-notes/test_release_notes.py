@@ -128,10 +128,11 @@ class ReleaseNotesTests(unittest.TestCase):
         notes_text = "First line of notes\ncontinued on line two.\n\nOlder release line.\n"
         summary = release_notes.read_first_paragraph(notes_text)
         self.assertEqual(summary, "First line of notes continued on line two.")
+        synthetic_changelog = "## Unreleased\n\n## 1.14.4 — 29 November 2026\n\n### Improved\n\n- Earlier note.\n"
         rendered = release_notes.render_release_notes(
             repo="justrach/browse",
             version="9.9.9",
-            changelog_text=self.changelog_text,
+            changelog_text=synthetic_changelog,
             summary_text=summary,
             arch="arm64",
         )
