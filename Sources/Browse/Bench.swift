@@ -1380,7 +1380,8 @@ final class Bench {
         case "scroll-fps":
             // Drive STEPS continuous vertical trackpad scroll events at 120 Hz
             // into the active WKWebView and measure frame cadence + main-thread
-            // scrollWheel cost alongside WebKit scroll performance samples.
+            // scrollWheel cost alongside WebKit scroll performance samples and
+            // live WebContent requestAnimationFrame cadence.
             guard Store.testing else { answer(["error": "scroll-fps only works on a --test run"]); return }
             guard let tab = browser.active, let web = tab.built else {
                 answer(["error": "scroll-fps needs a loaded active tab"])
@@ -1390,61 +1391,138 @@ final class Bench {
             let dy = request["dy"] as? Double ?? -36
             let setPerfSel = NSSelectorFromString("_setScrollPerformanceDataCollectionEnabled:")
             let perfDataSel = NSSelectorFromString("_scrollPerformanceData")
+            let getOcclSel = NSSelectorFromString("_windowOcclusionDetectionEnabled")
+            let setOcclSel = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
             func setPerfCollection(_ on: Bool) {
                 guard web.responds(to: setPerfSel) else { return }
                 typealias SetFn = @convention(c) (AnyObject, Selector, Bool) -> Void
                 unsafeBitCast(web.method(for: setPerfSel), to: SetFn.self)(web, setPerfSel, on)
             }
+            func getOcclusionDetection() -> Bool {
+                guard web.responds(to: getOcclSel) else { return true }
+                typealias GetFn = @convention(c) (AnyObject, Selector) -> Bool
+                return unsafeBitCast(web.method(for: getOcclSel), to: GetFn.self)(web, getOcclSel)
+            }
+            func setOcclusionDetection(_ on: Bool) {
+                guard web.responds(to: setOcclSel) else { return }
+                typealias SetFn = @convention(c) (AnyObject, Selector, Bool) -> Void
+                unsafeBitCast(web.method(for: setOcclSel), to: SetFn.self)(web, setOcclSel, on)
+                if let win = web.window {
+                    NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: win)
+                }
+            }
+            let priorOcclusion = getOcclusionDetection()
+            setOcclusionDetection(false)
             setPerfCollection(true)
-            web.evaluateJavaScript("window.scrollY") { startVal, _ in
-                MainActor.assumeIsolated {
-                    let scrollYStart = (startVal as? NSNumber)?.doubleValue ?? 0
-                    var holder: ScrollBenchDriver?
-                    let driver = ScrollBenchDriver(web: web, steps: steps, dy: dy) { frameTimes, workTimes, midY, mode in
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                            web.evaluateJavaScript("window.scrollY") { endVal, _ in
-                                MainActor.assumeIsolated {
-                                    let scrollYEnd = (endVal as? NSNumber)?.doubleValue ?? 0
-                                    var samples = 0
-                                    if web.responds(to: perfDataSel),
-                                       let raw = web.perform(perfDataSel)?.takeUnretainedValue() {
-                                        if let arr = raw as? [Any] { samples = arr.count }
-                                        else if let dict = raw as? [AnyHashable: Any] { samples = dict.count }
+            let startRafJS = """
+            (() => {
+              window.__browseScrollFps = { vis: document.visibilityState, dts: [], run: true };
+              let last = performance.now();
+              function tick(now) {
+                const s = window.__browseScrollFps;
+                if (!s || !s.run) return;
+                s.vis = document.visibilityState;
+                s.dts.push(+(now - last).toFixed(2));
+                last = now;
+                requestAnimationFrame(tick);
+              }
+              requestAnimationFrame(tick);
+              return document.visibilityState;
+            })()
+            """
+            let stopRafJS = """
+            (() => {
+              const s = window.__browseScrollFps;
+              if (!s) return null;
+              s.run = false;
+              const dts = s.dts.slice(1).sort((a, b) => a - b);
+              const avg = dts.length ? dts.reduce((a, b) => a + b, 0) / dts.length : 0;
+              return JSON.stringify({
+                vis: s.vis || document.visibilityState,
+                n: dts.length,
+                fps: avg ? +(1000 / avg).toFixed(1) : 0,
+                p50: dts[Math.floor(dts.length * 0.5)] || 0,
+                p95: dts[Math.floor(dts.length * 0.95)] || 0,
+                max: dts[dts.length - 1] || 0,
+                over17: dts.filter(v => v > 17).length,
+                over33: dts.filter(v => v > 33).length
+              });
+            })()
+            """
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                web.evaluateJavaScript("window.scrollY") { startVal, _ in
+                    MainActor.assumeIsolated {
+                        let scrollYStart = (startVal as? NSNumber)?.doubleValue ?? 0
+                        web.evaluateInSearch(startRafJS) { _ in
+                            MainActor.assumeIsolated {
+                                var holder: ScrollBenchDriver?
+                                let driver = ScrollBenchDriver(web: web, steps: steps, dy: dy) { frameTimes, workTimes, midY, mode in
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                                        web.evaluateJavaScript("window.scrollY") { endVal, _ in
+                                            MainActor.assumeIsolated {
+                                                let scrollYEnd = (endVal as? NSNumber)?.doubleValue ?? 0
+                                                web.evaluateInSearch(stopRafJS) { rafRaw in
+                                                    MainActor.assumeIsolated {
+                                                        var rafStats: [String: Any] = [:]
+                                                        if let jsonText = rafRaw as? String,
+                                                           let data = jsonText.data(using: .utf8),
+                                                           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                                                            rafStats = parsed
+                                                        }
+                                                        var samples = 0
+                                                        if web.responds(to: perfDataSel),
+                                                           let raw = web.perform(perfDataSel)?.takeUnretainedValue() {
+                                                            if let arr = raw as? [Any] { samples = arr.count }
+                                                            else if let dict = raw as? [AnyHashable: Any] { samples = dict.count }
+                                                        }
+                                                        setPerfCollection(false)
+                                                        setOcclusionDetection(priorOcclusion)
+                                                        let fSorted = frameTimes.sorted()
+                                                        let wSorted = workTimes.sorted()
+                                                        let fP50 = fSorted.isEmpty ? 0 : fSorted[fSorted.count / 2]
+                                                        let fP95 = fSorted.isEmpty ? 0 : fSorted[min(fSorted.count - 1, fSorted.count * 95 / 100)]
+                                                        let fMax = fSorted.last ?? 0
+                                                        let wP50 = wSorted.isEmpty ? 0 : wSorted[wSorted.count / 2]
+                                                        let wP95 = wSorted.isEmpty ? 0 : wSorted[min(wSorted.count - 1, wSorted.count * 95 / 100)]
+                                                        let wMax = wSorted.last ?? 0
+                                                        answer([
+                                                            "steps": steps,
+                                                            "mode": mode,
+                                                            "frameP50Ms": fP50,
+                                                            "frameP95Ms": fP95,
+                                                            "frameMaxMs": fMax,
+                                                            "over8ms": frameTimes.filter { $0 > 8.33 }.count,
+                                                            "over16ms": frameTimes.filter { $0 > 16.67 }.count,
+                                                            "workP50Ms": wP50,
+                                                            "workP95Ms": wP95,
+                                                            "workMaxMs": wMax,
+                                                            "scrollYStart": scrollYStart,
+                                                            "scrollYMid": midY,
+                                                            "scrollYEnd": scrollYEnd,
+                                                            "prefersNear60FPS": FrameRate.prefersNear60(web.configuration.preferences) as Any,
+                                                            "scrollPerfSamples": samples,
+                                                            "visibilityState": rafStats["vis"] as? String ?? "unknown",
+                                                            "pageFrames": rafStats["n"] as? Int ?? 0,
+                                                            "pageFps": rafStats["fps"] as? Double ?? 0,
+                                                            "pageFrameP50Ms": rafStats["p50"] as? Double ?? 0,
+                                                            "pageFrameP95Ms": rafStats["p95"] as? Double ?? 0,
+                                                            "pageFrameMaxMs": rafStats["max"] as? Double ?? 0,
+                                                            "pageOver17ms": rafStats["over17"] as? Int ?? 0,
+                                                            "pageOver33ms": rafStats["over33"] as? Int ?? 0,
+                                                        ])
+                                                        holder = nil
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
-                                    setPerfCollection(false)
-                                    let fSorted = frameTimes.sorted()
-                                    let wSorted = workTimes.sorted()
-                                    let fP50 = fSorted.isEmpty ? 0 : fSorted[fSorted.count / 2]
-                                    let fP95 = fSorted.isEmpty ? 0 : fSorted[min(fSorted.count - 1, fSorted.count * 95 / 100)]
-                                    let fMax = fSorted.last ?? 0
-                                    let wP50 = wSorted.isEmpty ? 0 : wSorted[wSorted.count / 2]
-                                    let wP95 = wSorted.isEmpty ? 0 : wSorted[min(wSorted.count - 1, wSorted.count * 95 / 100)]
-                                    let wMax = wSorted.last ?? 0
-                                    answer([
-                                        "steps": steps,
-                                        "mode": mode,
-                                        "frameP50Ms": fP50,
-                                        "frameP95Ms": fP95,
-                                        "frameMaxMs": fMax,
-                                        "over8ms": frameTimes.filter { $0 > 8.33 }.count,
-                                        "over16ms": frameTimes.filter { $0 > 16.67 }.count,
-                                        "workP50Ms": wP50,
-                                        "workP95Ms": wP95,
-                                        "workMaxMs": wMax,
-                                        "scrollYStart": scrollYStart,
-                                        "scrollYMid": midY,
-                                        "scrollYEnd": scrollYEnd,
-                                        "prefersNear60FPS": FrameRate.prefersNear60(web.configuration.preferences) as Any,
-                                        "scrollPerfSamples": samples,
-                                    ])
-                                    holder = nil
                                 }
+                                holder = driver
+                                driver.start()
+                                _ = holder
                             }
                         }
                     }
-                    holder = driver
-                    driver.start()
-                    _ = holder
                 }
             }
 

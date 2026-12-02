@@ -183,7 +183,7 @@ mutation_files = sorted(
     if "new MutationObserver" in p.read_text(encoding="utf-8")
 )
 check(
-    mutation_files == ["Forms.swift", "StoreRelay.swift"],
+    mutation_files == ["Forms.swift", "Frames.swift", "StoreRelay.swift"],
     f"Only audited, fast-bailed MutationObservers exist in Sources/Browse/ (found {mutation_files})",
 )
 framerate_src = read("Sources/Browse/FrameRate.swift")
@@ -572,6 +572,27 @@ check(
     and "struct OmniboxList" in omnibox_src
     and "isContinuousSpellCheckingEnabled = false" in omnibox_src,
     "Linear Craft + Batch A: zero-idle-cost keycap tooltips, CoreAnimation PulseDot, template GraffMark, instant first-frame reveal, lazy agent startup guards, @Observable OmniboxState, shape-scoped Omnibox shadows, and async Favicons",
+)
+
+# 29. Root CSS custom-property guard, async TLS trust evaluation, hasCover scroll fast-path, and live pageFps in scroll-fps.
+dialogs_src = read("Sources/Browse/Dialogs.swift")
+check(
+    "rootCustomPropertyGuard" in frames_src
+    and "inherits:false" in frames_src
+    and "adoptedStyleSheets" in frames_src
+    and "shadowRoot" in frames_src
+    and "__browse_root_var_opt" in frames_src
+    and "subtree: true" not in frames_src
+    and "subtree:true" not in frames_src
+    and "addEventListener('scroll'" not in frames_src
+    and "addEventListener('wheel'" not in frames_src
+    and "Frames.rootCustomPropertyGuard" in tab_src
+    and "if hasCover { onTouch?() }" in tab_src
+    and "DispatchQueue.global(qos: .userInitiated).async" in dialogs_src
+    and "guard loopback || excused || mainHost == host else" in dialogs_src
+    and '"pageFps"' in bench_swift
+    and '"pageFrameP50Ms"' in bench_swift,
+    "Root custom-property isolation guard, async/main-host TLS evaluation, hasCover 120 Hz scroll guard, and WebContent pageFps reporting in scroll-fps",
 )
 
 if failures:
