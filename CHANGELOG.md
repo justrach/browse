@@ -6,6 +6,10 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Improved
+
+- **Eliminated 120 Hz scroll lag on CSS-variable scroll-driven sites (`Frames.swift`, `Tab.swift`, `Dialogs.swift`, `Bench.swift`)**: Added an isolated-world root custom-property guard (`Frames.rootCustomPropertyGuard`) that detects unreferenced high-frequency CSS custom properties written on `<html>`/`<body>` (such as `--sy` on `obvious.ai`) and declares them non-inheriting via `@property` (automatically reverting if later stylesheets or shadow DOM styles reference them), moved `SecTrustEvaluateWithError` TLS evaluation off the main thread while fast-pathing subresources from other hosts in `Dialogs.swift`, guarded `PageView.onTouch` with `hasCover` during 120 Hz scrolling, and extended `./bench scroll-fps` to report live WebContent `requestAnimationFrame` cadence (`pageFps`, `pageFrameP50Ms`, `pageFrameP95Ms`, `pageFrameMaxMs`).
+
 ## 1.14.8 — 30 November 2026
 
 ### Improved
