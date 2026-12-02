@@ -165,36 +165,56 @@ extension Browser {
             completionHandler(.performDefaultHandling, nil)
             return
         }
-        if SecTrustEvaluateWithError(trust, nil) {
-            completionHandler(.performDefaultHandling, nil)
-            return
-        }
         let host = challenge.protectionSpace.host.lowercased()
-        if Dialogs.isLoopback(host) || Dialogs.excused.contains(host) {
-            completionHandler(.useCredential, URLCredential(trust: trust))
-            return
-        }
-        // A picture, a script, a font from a site with a bad certificate is
-        // simply not loaded. Only the page you asked for is worth a question.
-        guard let tab = tab(for: webView),
-              (tab.address?.host() ?? tab.pending?.host())?.lowercased() == host
-        else {
+        let loopback = Dialogs.isLoopback(host)
+        let excused = Dialogs.excused.contains(host)
+        let mainHost = (tab(for: webView).flatMap { $0.address?.host() ?? $0.pending?.host() })?.lowercased()
+        guard loopback || excused || mainHost == host else {
+            // Subresources from other hosts are never excused or prompted; let
+            // WebKit's NetworkProcess evaluate TLS without touching the main thread.
             completionHandler(.performDefaultHandling, nil)
             return
         }
-        let alert = NSAlert()
-        alert.messageText = "\(host) can't prove who it is"
-        alert.informativeText = "Its certificate isn't trusted by this Mac. Someone could be reading what you send. Continue only if you know why it looks like this."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Go Back")
-        alert.addButton(withTitle: "Continue Anyway")
-        Dialogs.show(alert, over: webView) { answer in
-            guard answer == .alertSecondButtonReturn else {
-                completionHandler(.cancelAuthenticationChallenge, nil)
-                return
+        struct TrustBox: @unchecked Sendable { let trust: SecTrust }
+        let box = TrustBox(trust: trust)
+        // Off the main thread: SecTrustEvaluateWithError can block on securityd/CRL/OCSP.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak webView] in
+            let trusted = SecTrustEvaluateWithError(box.trust, nil)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if trusted {
+                        completionHandler(.performDefaultHandling, nil)
+                        return
+                    }
+                    if loopback || Dialogs.excused.contains(host) {
+                        completionHandler(.useCredential, URLCredential(trust: box.trust))
+                        return
+                    }
+                    // A picture, a script, a font from a site with a bad certificate is
+                    // simply not loaded. Only the page you asked for is worth a question.
+                    guard let self, let webView,
+                          let tab = self.tab(for: webView),
+                          (tab.address?.host() ?? tab.pending?.host())?.lowercased() == host
+                    else {
+                        completionHandler(.performDefaultHandling, nil)
+                        return
+                    }
+                    let alert = NSAlert()
+                    alert.messageText = "\(host) can't prove who it is"
+                    alert.informativeText = "Its certificate isn't trusted by this Mac. Someone could be reading what you send. Continue only if you know why it looks like this."
+                    alert.alertStyle = .warning
+                    alert.addButton(withTitle: "Go Back")
+                    alert.addButton(withTitle: "Continue Anyway")
+                    Dialogs.show(alert, over: webView) { answer in
+                        guard answer == .alertSecondButtonReturn else {
+                            completionHandler(.cancelAuthenticationChallenge, nil)
+                            return
+                        }
+                        Dialogs.excused.insert(host)
+                        completionHandler(.useCredential, URLCredential(trust: box.trust))
+                    }
+                }
             }
-            Dialogs.excused.insert(host)
-            completionHandler(.useCredential, URLCredential(trust: trust))
         }
     }
 

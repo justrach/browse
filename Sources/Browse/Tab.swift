@@ -708,7 +708,10 @@ final class Tab: ObservableObject, Identifiable {
     /// That picture, over the stage while the page is rebuilt underneath it:
     /// coming back to a tab that slept starts from what you left, not white.
     @Published private(set) var cover: NSImage? {
-        didSet { syncStageModel() }
+        didSet {
+            built?.hasCover = (cover != nil)
+            syncStageModel()
+        }
     }
 
     private var watch: [NSKeyValueObservation] = []
@@ -769,6 +772,7 @@ final class Tab: ObservableObject, Identifiable {
             fromWarm = false
         }
         web.onPull = { [weak self] pull in self?.pull = pull }
+        web.hasCover = (cover != nil)
         web.onTouch = { [weak self] in self?.uncover() }
         web.onFocus = { [weak self] in
             guard let self else { return }
@@ -951,7 +955,8 @@ final class Tab: ObservableObject, Identifiable {
     private enum Scripts {
         static let scrollRelay = WKUserScript(source: ScrollRelay.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
         static let mainStartCore = WKUserScript(source: MiddleRelay.watch + "\n" + WebNotifications.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Web.world)
-        static let mainEndCore = WKUserScript(source: FormRelay.script + "\n" + SelectionRelay.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
+        static let mainEndCore = WKUserScript(source: FormRelay.script + "\n" + SelectionRelay.script + "\n" + Frames.rootCustomPropertyGuard, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
+        static let frames = Frames.userScript
         static let autoScroll = WKUserScript(source: AutoScroll.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
         static let videoKeys = WKUserScript(source: VideoKeys.script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Web.world)
         static let splitScrollSync = WKUserScript(source: SplitScrollSyncRelay.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
@@ -994,7 +999,7 @@ final class Tab: ObservableObject, Identifiable {
         // for benchmarks/shield_check.py to count.
         if signature.bench { controller.addUserScript(Scripts.benchTiming) }
         // Google's sign-in card without a white box round it (Frames.swift).
-        controller.addUserScript(Frames.userScript)
+        controller.addUserScript(Scripts.frames)
         controller.addUserScript(Scripts.imageRelay)
         // Only while Settings says so: off, pages get nothing at all.
         if signature.hoveredLink {
@@ -1754,6 +1759,8 @@ final class PageView: WKWebView {
     /// WebKit's drawing area treats frame updates as an asynchronous live
     /// resize instead of blocking the main thread on DidUpdateGeometry IPC.
     var splitLiveResizing = false
+    /// Avoids invoking `onTouch` on every 120 Hz scroll event when no wake cover is shown.
+    var hasCover = false
     private var slideWatchdog: DispatchWorkItem?
 
     override var inLiveResize: Bool {
@@ -1945,7 +1952,7 @@ final class PageView: WKWebView {
 
     override func mouseDown(with event: NSEvent) {
         if underCover(event, press: true) { return }
-        onTouch?()
+        if hasCover { onTouch?() }
         super.mouseDown(with: event)
     }
 
@@ -2170,7 +2177,7 @@ final class PageView: WKWebView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        onTouch?()
+        if hasCover { onTouch?() }
         if wheelGlide.take(event) { return }
         // The page gets every event first and scrolls as it always did. The
         // swipe is only read, never taken.

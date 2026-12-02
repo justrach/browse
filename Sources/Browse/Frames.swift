@@ -33,4 +33,228 @@ enum Frames {
     @MainActor static var userScript: WKUserScript {
         WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Web.world)
     }
+
+    /// Isolates unreferenced high-frequency CSS custom properties written on
+    /// `<html>` / `<body>` (e.g. `--sy` scroll trackers) as non-inheriting via
+    /// `@property` so WebKit skips full-DOM inherited style invalidation on every
+    /// scroll frame. Runs strictly in `Web.world` with zero scroll/wheel listeners
+    /// and automatically reverts if a later stylesheet references the variable.
+    static let rootCustomPropertyGuard = #"""
+    (() => {
+      if (window.__browseRootVarOpt) return;
+      window.__browseRootVarOpt = true;
+
+      const STYLE_ID = '__browse_root_var_opt';
+      const lastValues = new Map();
+      const bursts = new Map();
+      const decided = new Set();
+      const isolated = new Set();
+      const watched = new Set();
+      let styleEl = null;
+      let sheetSig = '';
+      let cachedCssText = null;
+      let hasUnreadable = false;
+
+      function collectStyleSheets(rootNode, out) {
+        if (rootNode.styleSheets) {
+          for (let i = 0; i < rootNode.styleSheets.length; i++) out.push(rootNode.styleSheets[i]);
+        }
+        if (rootNode.adoptedStyleSheets) {
+          for (let i = 0; i < rootNode.adoptedStyleSheets.length; i++) out.push(rootNode.adoptedStyleSheets[i]);
+        }
+      }
+
+      function hasPendingLinkSheets() {
+        if (document.readyState === 'complete') return false;
+        const links = document.querySelectorAll('link[rel~="stylesheet"]');
+        for (let i = 0; i < links.length; i++) {
+          if (!links[i].disabled && !links[i].sheet) return true;
+        }
+        return false;
+      }
+
+      function currentSheetSig() {
+        return document.styleSheets.length + ':' + (document.adoptedStyleSheets ? document.adoptedStyleSheets.length : 0);
+      }
+
+      function appendRules(rules, out) {
+        for (let j = 0; j < rules.length; j++) {
+          const rule = rules[j];
+          out.push(rule.cssText);
+          if (rule.styleSheet) {
+            try {
+              if (!appendRules(rule.styleSheet.cssRules, out)) return false;
+            } catch {
+              hasUnreadable = true;
+              return false;
+            }
+          }
+        }
+        return true;
+      }
+
+      function scanAllCSS() {
+        const sheets = [];
+        collectStyleSheets(document, sheets);
+        const all = document.getElementsByTagName('*');
+        for (let i = 0; i < all.length; i++) {
+          const sr = all[i].shadowRoot;
+          if (sr) collectStyleSheets(sr, sheets);
+        }
+        sheetSig = currentSheetSig();
+        hasUnreadable = false;
+        const parts = [];
+        for (let i = 0; i < sheets.length; i++) {
+          const sheet = sheets[i];
+          if (sheet.ownerNode && sheet.ownerNode.id === STYLE_ID) continue;
+          try {
+            if (!appendRules(sheet.cssRules, parts)) {
+              cachedCssText = null;
+              return;
+            }
+          } catch {
+            hasUnreadable = true;
+            cachedCssText = null;
+            return;
+          }
+        }
+        cachedCssText = parts.join('\n');
+      }
+
+      function isReferenced(prop, targets) {
+        if (hasPendingLinkSheets()) return true;
+        if (currentSheetSig() !== sheetSig || cachedCssText === null) scanAllCSS();
+        if (hasUnreadable || cachedCssText === null) return true;
+        const esc = prop.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+        const varRe = new RegExp('var\\(\\s*' + esc + '\\s*[,)]');
+        if (varRe.test(cachedCssText)) return true;
+        const propRe = new RegExp('@property\\s+' + esc + '(?![a-zA-Z0-9_-])');
+        if (propRe.test(cachedCssText)) return true;
+        const styled = document.querySelectorAll('[style]');
+        for (let i = 0; i < styled.length; i++) {
+          const el = styled[i];
+          if (targets.has(el)) continue;
+          const txt = el.getAttribute('style');
+          if (txt && txt.indexOf(prop) !== -1 && varRe.test(txt)) return true;
+        }
+        return false;
+      }
+
+      function rebuildStyle() {
+        if (isolated.size === 0) {
+          if (styleEl && styleEl.parentNode) styleEl.remove();
+          styleEl = null;
+          sheetSig = currentSheetSig();
+          return;
+        }
+        try {
+          if (!styleEl) {
+            styleEl = document.createElement('style');
+            styleEl.id = STYLE_ID;
+          }
+          let css = '';
+          for (const p of isolated) {
+            css += '@property ' + p + '{syntax:"*";inherits:false;}\n';
+          }
+          styleEl.textContent = css;
+          if (!styleEl.parentNode) {
+            (document.head || document.documentElement).appendChild(styleEl);
+          }
+          sheetSig = currentSheetSig();
+        } catch {
+          isolated.clear();
+          if (styleEl && styleEl.parentNode) styleEl.remove();
+          styleEl = null;
+        }
+      }
+
+      function inspectTarget(el) {
+        if (!el || !el.style) return;
+        const st = el.style;
+        const prefix = el === document.body ? 'b:' : 'h:';
+        const now = performance.now();
+        for (let i = 0; i < st.length; i++) {
+          const name = st[i];
+          if (!name || !name.startsWith('--') || decided.has(name)) continue;
+          const key = prefix + name;
+          const val = st.getPropertyValue(name);
+          const prev = lastValues.get(key);
+          if (prev === undefined) {
+            lastValues.set(key, val);
+            continue;
+          }
+          if (prev !== val) {
+            lastValues.set(key, val);
+            let b = bursts.get(key);
+            if (!b || (now - b.since) > 500) {
+              b = { count: 1, since: now };
+              bursts.set(key, b);
+              continue;
+            }
+            b.count++;
+            if (b.count < 2) continue;
+            if (hasPendingLinkSheets()) continue;
+            decided.add(name);
+            if (!isReferenced(name, watched)) {
+              isolated.add(name);
+              rebuildStyle();
+            }
+          }
+        }
+      }
+
+      function revalidate() {
+        if (isolated.size === 0) return;
+        scanAllCSS();
+        let changed = false;
+        for (const p of Array.from(isolated)) {
+          if (isReferenced(p, watched)) {
+            isolated.delete(p);
+            changed = true;
+          }
+        }
+        if (changed) rebuildStyle();
+      }
+
+      function attach() {
+        const root = document.documentElement;
+        if (!root) return;
+        const mo = new MutationObserver((records) => {
+          for (let i = 0; i < records.length; i++) inspectTarget(records[i].target);
+        });
+        const sheetMo = new MutationObserver(() => {
+          if (isolated.size === 0) return;
+          if (currentSheetSig() !== sheetSig) revalidate();
+        });
+        function watch(el) {
+          if (!el || watched.has(el)) return;
+          watched.add(el);
+          inspectTarget(el);
+          mo.observe(el, { attributes: true, attributeFilter: ['style'] });
+        }
+        watch(root);
+        if (document.head) sheetMo.observe(document.head, { childList: true });
+        else sheetMo.observe(root, { childList: true });
+        if (document.body) {
+          watch(document.body);
+          sheetMo.observe(document.body, { childList: true });
+        } else {
+          document.addEventListener('DOMContentLoaded', () => {
+            if (document.head) sheetMo.observe(document.head, { childList: true });
+            if (document.body) {
+              watch(document.body);
+              sheetMo.observe(document.body, { childList: true });
+            }
+          }, { once: true });
+        }
+        document.addEventListener('load', (e) => {
+          if (isolated.size && e.target && e.target.tagName === 'LINK') revalidate();
+        }, true);
+        window.addEventListener('load', revalidate, { once: true });
+      }
+
+      if (document.documentElement) attach();
+      else document.addEventListener('DOMContentLoaded', attach, { once: true });
+    })();
+    """#
 }
