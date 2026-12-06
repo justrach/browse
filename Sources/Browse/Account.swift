@@ -96,7 +96,7 @@ final class CodegraffAccount: ObservableObject {
                 guard let device = start["device_code"] as? String,
                       let code = start["user_code"] as? String,
                       let page = (start["verification_uri_complete"] as? String ?? start["verification_uri"] as? String).flatMap(URL.init(string:))
-                else { throw Trouble("Codegraff didn't hand out a code — try again") }
+                else { throw Trouble("CodeGraff didn't hand out a code. Try again") }
                 let every = max(1, start["interval"] as? Int ?? 2)
                 let until = Date().addingTimeInterval(TimeInterval(start["expires_in"] as? Int ?? 600))
                 phase = .waiting(code: code, page: page)
@@ -108,7 +108,7 @@ final class CodegraffAccount: ObservableObject {
                     guard self.attempt == attempt, !Task.isCancelled else { return }
                     switch answer["status"] as? String {
                     case "ok":
-                        guard let key = answer["api_key"] as? String, key.hasPrefix("cg_sk_") else { throw Trouble("Codegraff's answer had no key in it") }
+                        guard let key = answer["api_key"] as? String, key.hasPrefix("cg_sk_") else { throw Trouble("CodeGraff's answer had no key in it") }
                         try CodegraffAccount.save(key)
                         remember(answer["email"] as? String)
                         phase = .signedIn
@@ -128,7 +128,7 @@ final class CodegraffAccount: ObservableObject {
                 phase = .failed(trouble.why)
             } catch {
                 guard self.attempt == attempt else { return }
-                phase = .failed("Couldn't reach Codegraff")
+                phase = .failed("Couldn't reach CodeGraff")
             }
         }
     }
@@ -251,7 +251,7 @@ struct AccountCard: View {
         Card {
             switch account.phase {
             case .signedIn:
-                Line("Signed in to Codegraff", account.email ?? "On this Mac, for Codegraff, Jev and sync — graff in a terminal too") {
+                Line("Signed in to CodeGraff", account.email ?? "On this Mac, for CodeGraff, Jev and sync, and graff in a terminal too") {
                     if sure {
                         HStack(spacing: 6) {
                             Pill("Cancel") { sure = false }
@@ -265,7 +265,7 @@ struct AccountCard: View {
                     }
                 }
                 if sure {
-                    Text("Signs this Mac out of Codegraff, graff in a terminal included, and turns sync and Codegraff off until you sign in again.")
+                    Text("Signs this Mac out of CodeGraff, graff in a terminal included, and turns sync and graff off until you sign in again.")
                         .font(.system(size: 12))
                         .foregroundStyle(Palette.muted)
                         .padding(.bottom, 10)
@@ -285,9 +285,9 @@ struct AccountCard: View {
                         .padding(.bottom, 12)
                 }
             case .signedOut, .failed:
-                Line(inline ? "Your Codegraff account" : "Sign in with Codegraff", failure ?? (inline
+                Line(inline ? "Your CodeGraff account" : "Sign in with CodeGraff", failure ?? (inline
                     ? "A code, and one click on codegraff.com to approve it"
-                    : "Keeps your bookmarks and history in step across your Macs, and lets Codegraff work beside the page")) {
+                    : "Keeps your bookmarks and history in step across your Macs, and lets graff work beside the page")) {
                     Pill("Sign in", filled: true) { begin() }
                 }
             }

@@ -1101,7 +1101,7 @@ final class Browser: NSObject, ObservableObject {
             done?(outcome)
             switch outcome {
             case .signedOut:
-                announce("Tidying needs a Codegraff sign-in — Settings › Sync")
+                announce("Tidying needs a CodeGraff sign-in. Settings › Sync")
             case .unreadable:
                 announce("This page couldn't be read")
             case .unavailable(let why):
@@ -1764,7 +1764,7 @@ final class Browser: NSObject, ObservableObject {
 
     func askAboutSelection(_ text: String, from tab: Tab) {
         guard agent.asking == nil else {
-            announce("Answer Codegraff's question before attaching selected text")
+            announce("Answer graff's question before attaching selected text")
             return
         }
         guard prefs.usesAgent, prefs.agentSelection, tabs.contains(where: { $0 === tab }),
@@ -1782,7 +1782,7 @@ final class Browser: NSObject, ObservableObject {
     func signedIn() {
         if agentLoaded, agent.started { agent.restart() }
         Sync.shared.nudge(after: 1)
-        announce("Signed in to Codegraff")
+        announce("Signed in to CodeGraff")
     }
 
     func clearHistory() {

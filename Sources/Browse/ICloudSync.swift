@@ -584,7 +584,7 @@ final class ICloudSync: ObservableObject {
                 ? "Off in a test run"
                 : "Needs a provisioning profile with iCloud container \(ICloudSync.containerID)"
         }
-        if codegraffSyncOn && !on { return "Turn off Codegraff Sync below first" }
+        if codegraffSyncOn && !on { return "Turn off CodeGraff Sync below first" }
         guard on else {
             return offReason ?? "Sync open tabs, spaces, bookmarks, and settings through your private iCloud database"
         }

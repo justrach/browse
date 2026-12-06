@@ -159,7 +159,7 @@ def run():
             until(lambda: ask('probe')['agent']['connected'])
             ask('ui', browserchat=True)
             assert not ask('probe')['agent']['browserChat']['on']
-            checks.append('Browser access is off by default and requires a Codegraff sign-in')
+            checks.append('Browser access is off by default and requires a CodeGraff sign-in')
             profile.mkdir(parents=True, exist_ok=True)
             (profile / 'codegraff-login.json').write_text(json.dumps({'api_key': 'cg_sk_offline_test_only'}))
             (profile / 'codegraff-login.json').chmod(0o600)
@@ -248,7 +248,7 @@ def run():
             until(lambda: ask('probe')['agent']['browserChat']['connected'])
             ask('ui', agentenabled=False)
             until(lambda: not ask('probe')['agent']['browserChat']['on'])
-            checks.append('Disabling Codegraff immediately ends browser access')
+            checks.append('Disabling graff immediately ends browser access')
             for check in checks:
                 print('PASS', check)
         finally:

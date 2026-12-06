@@ -24,17 +24,17 @@ final class ComposerBuffer: ObservableObject {
     }
 }
 
-// Codegraff, working beside the page.
+// graff, working beside the page.
 //
 // Search doesn't carry an agent of its own; it runs the one already on the
-// Mac — `graff`, Codegraff's command — and talks to it the way Zed and
-// Harness do, over the Agent Client Protocol: JSON-RPC, one message a line,
+// Mac — `graff`, CodeGraff's command — and talks to it the way Zed and
+// the CodeGraff app do, over the Agent Client Protocol: JSON-RPC, one message a line,
 // on the program's stdin and stdout. Search is the client. It opens a
 // session, sends what you type (with the page you're on, unless you leave it
 // out), and shows what comes back as it comes: the reply, the thinking, each
 // command and edit.
 //
-// graff runs as `graff acp --yolo`, the way the Codegraff app runs it: every
+// graff runs as `graff acp --yolo`, the way the CodeGraff app runs it: every
 // tool it has — the shell, reading and editing files, codedb, its MCP
 // servers — and no stopping to ask before each one. Search passes words and
 // a page in and shows what comes out; graff does its own talking to its
@@ -319,7 +319,7 @@ final class Agent: ObservableObject {
 
         var title: String {
             switch self {
-            case .graff: return "Codegraff"
+            case .graff: return "graff"
             case .antigravity: return "Antigravity"
             case .opencode: return "OpenCode"
             case .gemini: return "Gemini CLI"
@@ -658,7 +658,7 @@ final class Agent: ObservableObject {
         /// `model_picker.zig:providerInfo`).
         static func said(_ key: String) -> String {
             let known = [
-                "codegraff": "Codegraff",
+                "codegraff": "CodeGraff",
                 "antigravity": "Antigravity",
                 "opencode": "OpenCode",
                 "devin": "Devin",
@@ -2487,7 +2487,7 @@ final class Agent: ObservableObject {
             }
             asking = Ask(
                 wants: .question,
-                title: update["question"] as? String ?? "Codegraff has a question",
+                title: update["question"] as? String ?? "graff has a question",
                 detail: nil,
                 options: options
             )
@@ -2604,7 +2604,7 @@ final class Agent: ObservableObject {
             if let asking { answer(asking, with: nil) }
             asking = Ask(
                 wants: .permission(request: key),
-                title: call["title"] as? String ?? "Codegraff wants to do something on your Mac",
+                title: call["title"] as? String ?? "graff wants to do something on your Mac",
                 detail: Agent.brief(call["rawInput"]),
                 options: options
             )
@@ -2681,7 +2681,7 @@ final class Agent: ObservableObject {
     /// terminal.
     private static var introduction: String {
         var text = """
-        You are graff (Codegraff), running inside browse, the web browser the user is using right now; \
+        You are graff (CodeGraff), running inside browse, the web browser the user is using right now; \
         they are talking to you from beside the page, or from a page of its own. The `browse` MCP \
         tools (mcp__browse__*) are already loaded: call them directly, with no searching for or \
         loading of tools first. When a page comes with the question, answer from it; when you \
@@ -2698,7 +2698,7 @@ final class Agent: ObservableObject {
         as markdown links.
         """
         if AgentTools.harnessAvailable {
-            text += " The local Harness engine MCP server (`harness`, mcp__harness__*) is also connected — use it when the user asks to inspect or coordinate with NanoHarness chats, projects, devices, rooms, or bots."
+            text += " The local CodeGraff app MCP server (`harness`, mcp__harness__*) is also connected. Use it when the user asks to inspect or coordinate with CodeGraff app chats, projects, devices, rooms, or bots."
         }
         return text
     }

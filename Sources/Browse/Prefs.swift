@@ -344,7 +344,7 @@ final class Preferences: ObservableObject {
     @Published var sharedPins: Bool {
         didSet { store.set(sharedPins, forKey: "spaces.sharedPins") }
     }
-    /// Codegraff, over the Agent Client Protocol (see Agent.swift): the Ask
+    /// graff, over the Agent Client Protocol (see Agent.swift): the Ask
     /// tab at the head of the row, and the conversation ⌘; opens.
     /// On until turned off in Settings › Agent.
     @Published var usesAgent: Bool {
@@ -355,14 +355,14 @@ final class Preferences: ObservableObject {
     @Published var shareStats: Bool {
         didSet { store.set(shareStats, forKey: "stats.share") }
     }
-    /// Whether Codegraff brings up every MCP server the user's config and
+    /// Whether graff brings up every MCP server the user's config and
     /// other apps name, rather than only the browser's tools and its own.
     /// Off: each of those is a process, for every chat (see Agent.environment).
     @Published var agentAllTools: Bool {
         didSet { store.set(agentAllTools, forKey: "agent.alltools") }
     }
     /// History and bookmarks sealed and kept in step across the Macs signed
-    /// in to Codegraff (see Sync.swift). Off unless switched on.
+    /// in to CodeGraff (see Sync.swift). Off unless switched on.
     @Published var sync: Bool {
         didSet { store.set(sync, forKey: "sync.on") }
     }
@@ -371,8 +371,8 @@ final class Preferences: ObservableObject {
     @Published var syncPasswords: Bool {
         didSet { store.set(syncPasswords, forKey: "sync.passwords") }
     }
-    /// Whether Codegraff's `drive` tool may ask Jev to pick its steps on a
-    /// page, through the Codegraff sign-in (see Jev.swift).
+    /// Whether graff's `drive` tool may ask Jev to pick its steps on a
+    /// page, through the CodeGraff sign-in (see Jev.swift).
     @Published var agentJev: Bool {
         didSet { store.set(agentJev, forKey: "agent.jev") }
     }

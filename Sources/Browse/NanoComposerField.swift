@@ -98,8 +98,8 @@ struct NanoSlashCommand: Identifiable, Equatable {
         }
         list.append(contentsOf: [
             NanoSlashCommand(id: "feedback", name: "feedback", description: "Report an agent problem", icon: "flag", action: .feedback),
-            NanoSlashCommand(id: "reconnect", name: "reconnect", description: "Reconnect Codegraff", icon: "arrow.triangle.2.circlepath", action: .reconnect),
-            NanoSlashCommand(id: "help", name: "help", description: "How to use Codegraff", icon: "questionmark.circle", action: .guide),
+            NanoSlashCommand(id: "reconnect", name: "reconnect", description: "Reconnect graff", icon: "arrow.triangle.2.circlepath", action: .reconnect),
+            NanoSlashCommand(id: "help", name: "help", description: "How to use graff", icon: "questionmark.circle", action: .guide),
         ])
         let builtIn = Set(list.map(\.name))
         for raw in agentCommands {
@@ -108,7 +108,7 @@ struct NanoSlashCommand: Identifiable, Equatable {
             list.append(NanoSlashCommand(
                 id: "graff-\(clean)",
                 name: clean,
-                description: "Codegraff command",
+                description: "graff command",
                 icon: "terminal",
                 action: .insert("/\(clean) ")
             ))
@@ -182,7 +182,7 @@ struct NanoComposerField: NSViewRepresentable {
         textView.textContainerInset = NSSize(width: 0, height: 1)
         textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.widthTracksTextView = true
-        textView.setAccessibilityLabel("Message Codegraff")
+        textView.setAccessibilityLabel("Message graff")
         textView.applyTypography(size: fontSize)
 
         scroll.documentView = textView

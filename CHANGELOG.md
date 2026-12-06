@@ -6,6 +6,10 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Changed
+
+- **CodeGraff brand copy**: user-facing text spells the product CodeGraff, calls the agent graff, and calls the desktop app the CodeGraff app. Lone Harness product names are gone. Bundle ids, preference keys, CLI names, and install paths are unchanged.
+
 ## 1.14.9 — 3 December 2026
 
 ### Improved

@@ -1,10 +1,10 @@
-# Research with Codegraff
+# Research with graff
 
 ## Beside a page
 
-With Codegraff enabled, press **.** while reading a page to open and focus its side conversation. Periods in forms, page editors, the address field and the composer remain punctuation. You can also choose the **Ask** tab, then **Beside the page** in the conversation header. The context row identifies the page by title and domain. **×** excludes it from the next message; **+** includes it again. **Pin** keeps that page attached as you change tabs; **Unpin** follows the page in front again.
+With graff enabled, press **.** while reading a page to open and focus its side conversation. Periods in forms, page editors, the address field and the composer remain punctuation. You can also choose the **Ask** tab, then **Beside the page** in the conversation header. The context row identifies the page by title and domain. **×** excludes it from the next message; **+** includes it again. **Pin** keeps that page attached as you change tabs; **Unpin** follows the page in front again.
 
-Turn on **Settings › Agent › Ask about selected text** to add **Ask Codegraff about Selection** to the page's context menu. It prepares a draft with a removable selected-text preview and source link. Review or expand the preview, change the question, then send. Existing draft words are preserved. Password selections are excluded. Excerpts keep their original text and source when you switch tabs, navigate the source or queue a follow-up. Exclude the page context to send only the excerpt.
+Turn on **Settings › Agent › Ask about selected text** to add **Ask graff about Selection** to the page's context menu. It prepares a draft with a removable selected-text preview and source link. Review or expand the preview, change the question, then send. Existing draft words are preserved. Password selections are excluded. Excerpts keep their original text and source when you switch tabs, navigate the source or queue a follow-up. Exclude the page context to send only the excerpt.
 
 Start with “Summarize this page”, “Check a claim”, or “Find related sources”. A starter fills an editable draft. For a useful comparison, name the criteria: “Compare these proposals on cost, evidence, and implementation effort.”
 
@@ -16,7 +16,7 @@ Choose **Expand conversation** for a longer conversation. The expanded composer 
 
 The status row distinguishes **Working**, **Needs your answer**, **Needs your approval**, **Interrupted**, **Ready to continue**, and **Finished**. **Answer** focuses the input; permission buttons remain in the request below. **Continue** prepares a follow-up without sending it. **Follow up** focuses the input after a finished turn. A failed turn offers **Reconnect** rather than silently repeating actions.
 
-Expand **Agent pages** to see pages Codegraff currently has open. Choose a row to open a copy in your tabs, with the browser's sign-ins. Updates to this list never switch tabs or take keyboard focus. Sources that were only read and immediately closed remain in the activity and source links instead. Starting or switching conversations clears the previous conversation's open agent pages; reconnecting preserves them.
+Expand **Agent pages** to see pages graff currently has open. Choose a row to open a copy in your tabs, with the browser's sign-ins. Updates to this list never switch tabs or take keyboard focus. Sources that were only read and immediately closed remain in the activity and source links instead. Starting or switching conversations clears the previous conversation's open agent pages; reconnecting preserves them.
 
 While a run is working, sending a follow-up adds it to the queue. **Stop** pauses that queue. Sending another message or choosing **Send now** is a deliberate continuation.
 

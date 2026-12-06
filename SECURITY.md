@@ -9,5 +9,5 @@ do. We'll answer, fix it, and credit you in the changelog unless you'd rather
 we didn't.
 
 Bugs that aren't security problems go in an
-[issue](https://github.com/justrach/browse/issues). Problems in the Codegraff
-agent itself belong to [justrach/codegraff](https://github.com/justrach/codegraff).
+[issue](https://github.com/justrach/browse/issues). Problems in graff
+itself belong to [justrach/codegraff](https://github.com/justrach/codegraff).

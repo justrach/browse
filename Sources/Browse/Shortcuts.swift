@@ -176,7 +176,7 @@ enum CommandID: String, CaseIterable, Codable, Identifiable {
     case webInspector
     case jsConsole
     case inspectElement
-    // Codegraff
+    // graff
     case toggleAgent
     case expandAgent
     case fillFormWithAgent
@@ -218,7 +218,7 @@ struct BrowserCommand: Identifiable {
         case file = "File"
         case edit = "Edit"
         case view = "View"
-        case agent = "Codegraff"
+        case agent = "graff"
         case tabs = "Tabs"
         case bookmarks = "Bookmarks"
         case history = "History"
@@ -230,7 +230,7 @@ struct BrowserCommand: Identifiable {
     let title: String
     let defaultKey: KeyCombo?
     /// True for commands the browser keeps ahead of web pages (tab creation/closing,
-    /// tab switching, search tabs, Codegraff toggle, clear data).
+    /// tab switching, search tabs, graff toggle, clear data).
     let alwaysOurs: Bool
 
     init(_ id: CommandID, _ section: Section, _ title: String, _ defaultKey: KeyCombo?, alwaysOurs: Bool = false) {
@@ -273,10 +273,10 @@ struct BrowserCommand: Identifiable {
         BrowserCommand(.webInspector, .view, "Web Inspector", KeyCombo("i", command: true, option: true)),
         BrowserCommand(.jsConsole, .view, "JavaScript Console", KeyCombo("j", command: true, option: true)),
         BrowserCommand(.inspectElement, .view, "Inspect Element", KeyCombo("c", command: true, option: true)),
-        // Codegraff
+        // graff
         BrowserCommand(.toggleAgent, .agent, "Toggle Agent Sidebar", KeyCombo(";", command: true), alwaysOurs: true),
         BrowserCommand(.expandAgent, .agent, "Expand / Collapse Full-Screen Agent", KeyCombo(";", command: true, shift: true), alwaysOurs: true),
-        BrowserCommand(.fillFormWithAgent, .agent, "Fill In This Form with Codegraff", KeyCombo("f", command: true, option: true)),
+        BrowserCommand(.fillFormWithAgent, .agent, "Fill In This Form with graff", KeyCombo("f", command: true, option: true)),
         // Tabs
         BrowserCommand(.back, .tabs, "Back", KeyCombo("[", command: true)),
         BrowserCommand(.forward, .tabs, "Forward", KeyCombo("]", command: true)),

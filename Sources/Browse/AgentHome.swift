@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Codegraff's page, where the Ask tab opens before anything has been said:
+/// graff's page, where the Ask tab opens before anything has been said:
 /// a place to start a task and return to a conversation. It uses the same
 /// composer as the column, so model choices and multiline drafts stay put.
 ///
@@ -486,7 +486,7 @@ struct AgentHistoryButton: View {
     }
 }
 
-/// What is in the way of talking to Codegraff, if anything: it isn't on
+/// What is in the way of talking to graff, if anything: it isn't on
 /// this Mac, nobody is signed in, or it stopped. Nothing when all is well.
 struct AgentNotice: View {
     let browser: Browser
@@ -496,7 +496,7 @@ struct AgentNotice: View {
         VStack(alignment: .leading, spacing: 10) {
             switch agent.phase {
             case .missing:
-                words("graff isn't on this Mac", "browse runs the `graff` command Codegraff installs. Get it, or show browse where yours is in Settings › Agent.")
+                words("graff isn't on this Mac", "browse runs the `graff` command the CodeGraff app installs. Get it, or show browse where yours is in Settings › Agent.")
                 HStack(spacing: 6) {
                     Pill("Get graff", filled: true) { browser.open(Agent.download, foreground: true) }
                     Pill("Settings…") {

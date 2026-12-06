@@ -15,7 +15,7 @@ extension Agent {
             case .stopped: return "Ready to continue"
             case .interrupted: return "Interrupted"
             case .signedOut: return "Sign in to continue"
-            case .missing: return "Codegraff isn't installed"
+            case .missing: return "graff isn't installed"
             }
         }
     }
@@ -112,7 +112,7 @@ struct AgentTaskStateView: View {
         case .answer, .approval: return agent.asking?.title
         case .interrupted(let why): return why
         case .finished: return "Ask a follow-up or start a fresh chat."
-        case .missing: return "Install Codegraff or choose it in Settings › Agent."
+        case .missing: return "Install graff or choose it in Settings › Agent."
         case .signedOut: return "Approve this Mac on codegraff.com to continue."
         case .stopped:
             if agent.queue.isEmpty { return "Send a follow-up when you're ready." }

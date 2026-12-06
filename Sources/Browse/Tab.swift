@@ -1853,7 +1853,7 @@ final class PageView: WKWebView {
             selection = nil
             selectionURL = url
             let source = url
-            let ask = NSMenuItem(title: "Ask Codegraff about Selection", action: #selector(askSelection(_:)), keyEquivalent: "")
+            let ask = NSMenuItem(title: "Ask graff about Selection", action: #selector(askSelection(_:)), keyEquivalent: "")
             ask.target = self
             ask.isEnabled = false
             if canAskSelection?() == true {

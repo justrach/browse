@@ -137,7 +137,7 @@ struct BrowseApp: App {
                 Button("Tidy This Page") { browser.tidy() }
                     .shortcut(shortcuts.key(for: .tidyPage))
                     .disabled(browser.tidying || browser.active?.isBlank != false)
-                Button("Fill In This Form with Codegraff") {
+                Button("Fill In This Form with graff") {
                     if let tab = browser.active { browser.talk(about: tab, task: Browser.fillTask) }
                 }
                 .shortcut(shortcuts.key(for: .fillFormWithAgent))

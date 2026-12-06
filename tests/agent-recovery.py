@@ -414,14 +414,14 @@ def run_checks():
             time.sleep(0.3)
             assert len(log.read_text().splitlines()) == before
             assert ask("probe")["agent"]["draft"] == "Unsent words stay here"
-            # An explicit opening still enables Codegraff again.
+            # An explicit opening still enables graff again.
             ask("press", code=41, chars=";", mods=["cmd"])
             until(lambda: ask("probe")["agent"]["connected"])
             assert ask("probe")["agent"]["enabled"]
             ask("agent-context", draft="AFTER RE-ENABLE")
             ask("agent-context", action="send")
             until(lambda: ask("probe")["agent"]["taskState"] == "Finished")
-            checks.append("Disabling Codegraff closes both modes, preserves the draft and prevents sends; explicit opening enables it again")
+            checks.append("Disabling graff closes both modes, preserves the draft and prevents sends; explicit opening enables it again")
 
             before = len([r for r in map(json.loads, log.read_text().splitlines()) if r.get("method") == "session/prompt"])
             # Send and disable in one main-thread action, before the page's
@@ -434,7 +434,7 @@ def run_checks():
             time.sleep(0.3)
             after = len([r for r in map(json.loads, log.read_text().splitlines()) if r.get("method") == "session/prompt"])
             assert after == before, "A late page preparation revived a stopped prompt"
-            checks.append("Late page preparation cannot restart Codegraff or send into a later conversation after disabling it")
+            checks.append("Late page preparation cannot restart graff or send into a later conversation after disabling it")
             for check in checks:
                 print("PASS", check)
         finally:

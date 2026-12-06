@@ -1,6 +1,6 @@
 # Contributing
 
-browse is a Codegraff product. Contributions are welcome; a few things make a change easier to review.
+browse is a CodeGraff product. Contributions are welcome; a few things make a change easier to review.
 
 ## License
 
@@ -43,7 +43,7 @@ Fixes and things every browser is expected to do (Tab moving between a form's fi
 
 ## Review
 
-Open pull requests against this repository. Explain the behavior you changed, how you checked it, and any user-visible tradeoffs. Codegraff maintainers review contributions; ping a stale PR after a couple of weeks.
+Open pull requests against this repository. Explain the behavior you changed, how you checked it, and any user-visible tradeoffs. CodeGraff maintainers review contributions; ping a stale PR after a couple of weeks.
 
 ## Reporting a bug
 
