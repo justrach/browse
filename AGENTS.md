@@ -1,6 +1,6 @@
 # Repository instructions
 
-browse is a WebKit browser for the Mac with Codegraff built in.
+browse is a WebKit browser for the Mac with CodeGraff built in.
 The browser is this repository; the agent is `graff`, from
 [justrach/codegraff](https://github.com/justrach/codegraff). Read
 [CONTRIBUTING.md](CONTRIBUTING.md) for what gets merged, and
@@ -68,7 +68,7 @@ line below, even when Search can work around it.
 No assistant or model-vendor attribution: no `Co-Authored-By` for Claude or
 any other vendor's model, no "Generated with" lines, no session links, in
 commits or pull requests. Commits carry the owner's git identity. When graff
-makes the commit, `Co-Authored-By: Codegraff <blackfloofie@codegraff.com>` is
+   makes the commit, `Co-Authored-By: CodeGraff <blackfloofie@codegraff.com>` is
 allowed (and is the only allowed trailer). Omit it if the user says not to.
 
 ## Building, testing, releasing

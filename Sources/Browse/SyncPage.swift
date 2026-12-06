@@ -60,7 +60,7 @@ struct SyncPage: View {
                     "Sync history and bookmarks",
                     icloud.on
                         ? "Turn off Sync with iCloud above first"
-                        : "Between the Macs you sign in to Codegraff on. Sealed on this Mac first, with a key only your Macs have: Codegraff keeps them without being able to read them, addresses included"
+                        : "Between the Macs you sign in to CodeGraff on. Sealed on this Mac first, with a key only your Macs have: CodeGraff keeps them without being able to read them, addresses included"
                 ) {
                     Switch(on: Binding(
                         get: { prefs.sync },
@@ -73,7 +73,7 @@ struct SyncPage: View {
                     Rule()
                     Line(
                         "Passwords too",
-                        "Sealed the same way, so Codegraff can't read them. Anyone with the sync code and your Codegraff sign-in could — keep the code as you would a password"
+                        "Sealed the same way, so CodeGraff can't read them. Anyone with the sync code and your CodeGraff sign-in could; keep the code as you would a password"
                     ) {
                         Switch(on: Binding(
                             get: { prefs.syncPasswords },
@@ -98,7 +98,7 @@ struct SyncPage: View {
                 Card {
                     Line(
                         "Enter the sync code",
-                        "Another Mac already syncs to this Codegraff account. Its code is in Settings › Sync on that Mac"
+                        "Another Mac already syncs to this CodeGraff account. Its code is in Settings › Sync on that Mac"
                     ) { EmptyView() }
                     HStack(spacing: 8) {
                         TextField("ABCD-EFGH-…", text: $typed)
@@ -119,7 +119,7 @@ struct SyncPage: View {
 
             if prefs.sync, let code = sync.code {
                 Card {
-                    Line("Add another Mac", "Switch sync on there, then enter this code. Anyone with it and your Codegraff sign-in can read what's synced") {
+                    Line("Add another Mac", "Switch sync on there, then enter this code. Anyone with it and your CodeGraff sign-in can read what's synced") {
                         HStack(spacing: 6) {
                             Pill(shown ? "Hide" : "Show") { shown.toggle() }
                             Pill("Copy") {
@@ -139,7 +139,7 @@ struct SyncPage: View {
                     Rule()
                     Line(
                         "Delete what's synced",
-                        sure ? "Gone from Codegraff for good. Every Mac keeps its own history and bookmarks" : "From Codegraff's server, for every Mac. Each Mac keeps its own copy"
+                        sure ? "Gone from CodeGraff for good. Every Mac keeps its own history and bookmarks" : "From CodeGraff's server, for every Mac. Each Mac keeps its own copy"
                     ) {
                         if sure {
                             HStack(spacing: 6) {
@@ -148,7 +148,7 @@ struct SyncPage: View {
                                     sure = false
                                     Task {
                                         let problem = await sync.deleteEverywhere()
-                                        browser.announce(problem ?? "Synced data deleted from Codegraff")
+                                        browser.announce(problem ?? "Synced data deleted from CodeGraff")
                                     }
                                 }
                             }
@@ -164,7 +164,7 @@ struct SyncPage: View {
     private var status: (String, String) {
         switch sync.phase {
         case .off: return ("Starting", "In a moment")
-        case .signedOut: return ("Not signed in", "Sync goes through your Codegraff account — sign in above")
+        case .signedOut: return ("Not signed in", "Sync goes through your CodeGraff account. Sign in above")
         case .needsCode: return ("Waiting for the code", "Below")
         case .wrongCode: return ("That code doesn't fit", "This Mac's key isn't the one the other Macs use — enter theirs below")
         case .syncing: return ("Syncing…", "History, then bookmarks")

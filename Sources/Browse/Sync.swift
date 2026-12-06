@@ -129,7 +129,7 @@ final class Sync: ObservableObject {
     /// and everything pulled afresh.
     func join(_ typed: String) async -> String? {
         guard let master = Code.parse(typed) else { return "That isn't a sync code — it's 13 groups of four letters and digits" }
-        guard let login = Sync.login else { phase = .signedOut; return "Sign in to Codegraff first" }
+        guard let login = Sync.login else { phase = .signedOut; return "Sign in to CodeGraff first" }
         let keys = Keys(master)
         do {
             if let check = try await checkRecord(login), keys.open(check, as: "meta", id: Keys.checkID) == nil {
@@ -168,7 +168,7 @@ final class Sync: ObservableObject {
 
     /// What was synced, gone from Codegraff. The Macs keep their own.
     func deleteEverywhere() async -> String? {
-        guard let login = Sync.login else { return "Sign in to Codegraff first" }
+        guard let login = Sync.login else { return "Sign in to CodeGraff first" }
         do {
             _ = try await request("DELETE", "/v1/sync", login: login)
         } catch {
@@ -582,11 +582,11 @@ final class Sync: ObservableObject {
     }
 
     private func describe(_ error: Error) -> String {
-        guard let failure = error as? Failure else { return "Couldn't reach Codegraff" }
+        guard let failure = error as? Failure else { return "Couldn't reach CodeGraff" }
         switch failure.status {
-        case 401, 403: return "Codegraff didn't accept this Mac's sign-in — run graff login"
-        case 404: return "Codegraff's server doesn't sync yet"
-        case 413: return "More than Codegraff keeps for one account"
+        case 401, 403: return "CodeGraff didn't accept this Mac's sign-in. Run graff login"
+        case 404: return "CodeGraff's server doesn't sync yet"
+        case 413: return "More than CodeGraff keeps for one account"
         default: return failure.message
         }
     }

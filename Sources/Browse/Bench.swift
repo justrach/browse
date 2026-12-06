@@ -369,7 +369,7 @@ final class Bench {
                         ["about": item.candidate.about, "selector": item.candidate.selector,
                          "odds": item.odds, "hidden": item.hides]
                     }])
-                case .signedOut: answer(["error": "not signed in to Codegraff"])
+                case .signedOut: answer(["error": "not signed in to CodeGraff"])
                 case .unreadable: answer(["error": "the page couldn't be read (blank, no site, or already tidying)"])
                 case .unavailable(let why): answer(["error": "Jev is unavailable: \(why)"])
                 }
@@ -1015,7 +1015,7 @@ final class Bench {
             // it, and graff — which opening it wakes — left to finish coming
             // up first, so it doesn't change the column halfway through.
             guard Store.testing else { answer(["error": "stream only works on a --test run — it would write into your chats"]); return }
-            guard browser.agent.phase != .working else { answer(["error": "Codegraff is working — try again once it's done"]); return }
+            guard browser.agent.phase != .working else { answer(["error": "graff is working. Try again once it's done"]); return }
             if !browser.consulting {
                 browser.prefs.usesAgent = true
                 browser.consulting = true

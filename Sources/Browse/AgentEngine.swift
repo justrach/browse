@@ -171,7 +171,7 @@ final class AgentEngine {
     }
 
     /// Best-effort read-only seed from NanoHarness's `~/.harness/model-catalogs/`
-    /// on first cold start so users who already run Harness see instant models.
+    /// on first cold start so users who already run the CodeGraff app see instant models.
     private static func seedFromHarnessCache(backend: Agent.Backend) -> CachedCatalog? {
         let folderName: String
         switch backend {

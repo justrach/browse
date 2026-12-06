@@ -42,9 +42,9 @@ extension Agent {
 
     /// Where graff is. The place Settings names, if it names one; otherwise
     /// the newest of every copy on the Mac — the installer's, Homebrew's,
-    /// Harness's and the Codegraff app's, and any on the login shell's PATH —
-    /// as Harness chooses. That shell's PATH comes back too, for graff's own
-    /// commands.
+    /// the CodeGraff app's (and older Harness.app / Codegraff.app installs),
+    /// and any on the login shell's PATH. That shell's PATH comes back too,
+    /// for graff's own commands.
     /// Locate an ACP agent binary on this Mac (`graff`, `agy`, `opencode`,
     /// `gemini`, or `pi-acp`), plus the user's login shell PATH.
     nonisolated static func locate(backend: Backend = .graff, customGraff: String = "") async -> (program: URL, path: String?)? {
@@ -78,6 +78,8 @@ extension Agent {
                         "\(home)/.harness/bin/graff",
                         "/Applications/Harness.app/Contents/Resources/bin/graff",
                         "/Applications/Codegraff.app/Contents/Resources/graff",
+                        "/Applications/CodeGraff.app/Contents/Resources/graff",
+                        "/Applications/CodeGraff.app/Contents/Resources/bin/graff",
                     ]
                     if graffPlaces.contains(where: { files.isExecutableFile(atPath: $0) }) {
                         found.append(.graff)
@@ -109,6 +111,8 @@ extension Agent {
                 "\(home)/.harness/bin/graff",
                 "/Applications/Harness.app/Contents/Resources/bin/graff",
                 "/Applications/Codegraff.app/Contents/Resources/graff",
+                "/Applications/CodeGraff.app/Contents/Resources/graff",
+                "/Applications/CodeGraff.app/Contents/Resources/bin/graff",
             ]
             var seen = Set<String>()
             var best: (url: URL, version: [Int])?
@@ -219,6 +223,8 @@ extension Agent {
                 "\(home)/.harness/bin/graff",
                 "/Applications/Harness.app/Contents/Resources/bin/graff",
                 "/Applications/Codegraff.app/Contents/Resources/graff",
+                "/Applications/CodeGraff.app/Contents/Resources/graff",
+                "/Applications/CodeGraff.app/Contents/Resources/bin/graff",
             ]
             var seen = Set<String>()
             var best: (url: URL, version: [Int])?

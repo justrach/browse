@@ -1,6 +1,6 @@
 # browse demo
 
-The 67-second walkthrough opens with the measured RAM comparison, then shows search, keyboard shortcuts, reading progress, and Codegraff in the real macOS app. The README's animated preview links to the full MP4.
+The 67-second walkthrough opens with the measured RAM comparison, then shows search, keyboard shortcuts, reading progress, and graff in the real macOS app. The README's animated preview links to the full MP4.
 
 | Shortcut | Action |
 | --- | --- |
@@ -34,7 +34,7 @@ The two opening illustrations were made using the built-in ImageGen tool. They a
 | 0:31 | Switching tabs |
 | 0:37 | Page history |
 | 0:44 | Reading progress while scrolling |
-| 0:52 | Codegraff beside the page |
+| 0:52 | graff beside the page |
 | 0:59 | ⌘S quiet mode |
 
 ## Recording notes
@@ -44,7 +44,7 @@ The two opening illustrations were made using the built-in ImageGen tool. They a
 - The complete walkthrough and animated preview run at 1.5× speed. Voice pitch is preserved; subtitles and chapter times follow the faster playback.
 - Native ScreenCaptureKit window capture, up to 60 frames per second. The export is 1920 × 1080 at 60 fps, with H.264 video, AAC narration, and optional English subtitles.
 - Shortcuts ran through browse's keyboard handler. Page scrolling used WebKit's native smooth scrolling; the progress animation and sliding tab highlight are the app's own rendering.
-- The AI shot shows the real Codegraff composer with the current page attached and a draft question; it does not show a submitted request or claim a completed answer.
+- The AI shot shows the real graff composer with the current page attached and a draft question; it does not show a submitted request or claim a completed answer.
 - Animated keycaps and the enlarged tab strip are editorial overlays. The browser UI was not generated or recreated.
 - Narration: Gemini 3.8 Flash TTS, Sulafat voice. [Transcript](transcript.txt) and [subtitles](browse-demo.srt).
 - Public pages: [WebKit](https://en.wikipedia.org/wiki/WebKit), [Japan](https://en.wikipedia.org/wiki/Japan), and [Safari](https://en.wikipedia.org/wiki/Safari_(web_browser)). Wikipedia text is available under CC BY-SA 4.0; individual media licenses are on the linked Wikimedia Commons file pages.

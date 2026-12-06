@@ -49,7 +49,7 @@ final class AgentBrowserChat: ObservableObject {
         if !wanted { disconnect(); return }
         guard !on, prefs.usesAgent, let agent else { return }
         guard let key = CodegraffAccount.key() else {
-            status = "Sign in to Codegraff first"
+            status = "Sign in to CodeGraff first"
             return
         }
         self.key = key
@@ -181,7 +181,7 @@ final class AgentBrowserChat: ObservableObject {
         var value: [String: Any] = [
             "title": agent.title, "phase": agent.phase.words,
             "busy": agent.phase == .working, "queued": agent.queue.count,
-            "model": agent.model?.label ?? "Codegraff",
+            "model": agent.model?.label ?? "graff",
         ]
         if let ask = agent.asking {
             value["ask"] = ["id": ask.id.uuidString, "title": ask.title,
@@ -237,7 +237,7 @@ final class AgentBrowserChat: ObservableObject {
                         if acceptedMessages.count > 256 { acceptedMessages.removeFirst() }
                     }
                 } else {
-                    code = 409; result = ["error": "Codegraff cannot accept a message yet — check Browse"]
+                    code = 409; result = ["error": "graff cannot accept a message yet. Check Browse"]
                     events = [stamp(["type": "error", "message": result["error"] ?? "Message refused"])]
                 }
             case "answer":
@@ -319,16 +319,16 @@ struct AgentBrowserChatCard: View {
     @ObservedObject var chat: AgentBrowserChat
     var body: some View {
         Card {
-            Line("Continue in browser", "This conversation, from Chrome or your phone. Sign in to the same Codegraff account; keep Browse open and your Mac awake.") {
+            Line("Continue in browser", "This conversation, from Chrome or your phone. Sign in to the same CodeGraff account; keep Browse open and your Mac awake.") {
                 Switch(on: Binding(get: { chat.on }, set: { chat.switchOn($0) }))
             }
-            Text("Enabling access sends this conversation’s messages, activity and tool results through Codegraff’s relay. Browser messages run here with the same agent permissions. Unsent drafts stay on this Mac. Access ends when you turn it off, disable Codegraff or switch conversations.")
+            Text("Enabling access sends this conversation’s messages, activity and tool results through CodeGraff’s relay. Browser messages run here with the same agent permissions. Unsent drafts stay on this Mac. Access ends when you turn it off, disable graff or switch conversations.")
                 .font(.system(size: 11.5)).foregroundStyle(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 14).padding(.bottom, 12)
             if chat.on || chat.status != "Off" {
                 Rule()
-                Line(chat.status, chat.on ? "Your link requires your Codegraff sign-in. It grants no access by itself." : "Use the account controls above, then try again.") {
+                Line(chat.status, chat.on ? "Your link requires your CodeGraff sign-in. It grants no access by itself." : "Use the account controls above, then try again.") {
                     HStack(spacing: 6) {
                         Pill("Copy link") { chat.copyLink() }.disabled(!chat.connected)
                         Pill("Open in browser", filled: true) { chat.open() }.disabled(!chat.connected)

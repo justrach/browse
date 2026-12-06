@@ -1,6 +1,6 @@
 # Where your things go
 
-![Passwords, bookmarks, history and sign-ins are read once from another browser's folder into browse on the same Mac. With sync on, each is sealed before it goes to Codegraff's server, and your other Macs open it. The sync key goes from Mac to Mac as a code you type.](images/data-flow.svg)
+![Passwords, bookmarks, history and sign-ins are read once from another browser's folder into browse on the same Mac. With sync on, each is sealed before it goes to CodeGraff's server, and your other Macs open it. The sync key goes from Mac to Mac as a code you type.](images/data-flow.svg)
 
 ## Bringing things over
 
@@ -23,8 +23,8 @@ Sync is off until you switch it on in Settings › Sync. When it's on:
 
 - **Each thing is sealed on your Mac before it's sent.** Bookmarks, history and themes are sealed with AES-GCM. Passwords sync only behind their own switch, sealed the same way.
 - **The key is yours.** It's made on your first Mac and kept in its keychain. It never goes to the server. A new Mac gets it as a sync code you type.
-- **The server keeps what it can't open.** Codegraff's server stores the sealed boxes. Even their names are keyed hashes of the addresses, not the addresses.
+- **The server keeps what it can't open.** CodeGraff's server stores the sealed boxes. Even their names are keyed hashes of the addresses, not the addresses.
 - **Your other Macs open them** with the same key and merge them in.
-- **Delete what's synced**, in Settings › Sync, removes everything from Codegraff's server for every Mac. Each Mac keeps its own copy.
+- **Delete what's synced**, in Settings › Sync, removes everything from CodeGraff's server for every Mac. Each Mac keeps its own copy.
 
 The rest of what can leave your Mac is in the README, under [What leaves your Mac](../README.md#what-leaves-your-mac).

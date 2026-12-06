@@ -6,7 +6,7 @@
 
 <p align="center">
   More room for the web.<br>
-  A small browser for the Mac, with <a href="https://github.com/justrach/codegraff">Codegraff</a> close by when you want a hand.
+  A small browser for the Mac, with <a href="https://github.com/justrach/codegraff">graff</a> close by when you want a hand.
 </p>
 
 <p align="center">
@@ -26,17 +26,17 @@ The tabs and the page are the whole window. **⌘L** to go somewhere, **⌘K** t
 - Passwords in your Mac's keychain. Chrome extensions on macOS 15.4 or later.
 - Bookmarks, history and passwords come over from Chrome, Arc, Brave, Edge, Firefox and others in one step.
 
-## Codegraff, beside the page
+## graff, beside the page
 
-Open Codegraff with **⌘;**, or press **.** while reading to ask beside the page. You can also type a question in the address field and press **⌘↩**. Codegraff can fill in a form for you to check — it doesn't submit, pay or send anything unless you ask.
+Open graff with **⌘;**, or press **.** while reading to ask beside the page. You can also type a question in the address field and press **⌘↩**. graff can fill in a form for you to check. It doesn't submit, pay or send anything unless you ask.
 
-![Codegraff's column beside a form](docs/screenshots/column-rounded-light.png)
+![graff's column beside a form](docs/screenshots/column-rounded-light.png)
 
-It needs the [Codegraff app](https://github.com/justrach/codegraff) and a Codegraff account. You can switch it off in Settings › Agent.
+It needs [the CodeGraff app](https://github.com/justrach/codegraff) and a CodeGraff account. You can switch it off in Settings › Agent.
 
 ## What leaves your Mac
 
-Only what you ask for. A question, and the page you ask about, go to Codegraff. Google's suggestions, if you turn them on, see what you type in the address field. Sync, if you turn it on, sends your things sealed with a key only your Macs have. [Where your things go](docs/your-data.md) has the details.
+Only what you ask for. A question, and the page you ask about, go to CodeGraff. Google's suggestions, if you turn them on, see what you type in the address field. Sync, if you turn it on, sends your things sealed with a key only your Macs have. [Where your things go](docs/your-data.md) has the details.
 
 ## Build it
 

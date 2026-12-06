@@ -216,6 +216,10 @@ final class AgentTools: ObservableObject {
         let candidates = [
             URL(fileURLWithPath: "/Applications/Harness.app/Contents/MacOS/harness"),
             home.appendingPathComponent("Applications/Harness.app/Contents/MacOS/harness"),
+            URL(fileURLWithPath: "/Applications/Codegraff.app/Contents/MacOS/harness"),
+            URL(fileURLWithPath: "/Applications/CodeGraff.app/Contents/MacOS/harness"),
+            home.appendingPathComponent("Applications/Codegraff.app/Contents/MacOS/harness"),
+            home.appendingPathComponent("Applications/CodeGraff.app/Contents/MacOS/harness"),
             home.appendingPathComponent(".harness/bin/harness"),
         ]
         let found = candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
@@ -226,8 +230,8 @@ final class AgentTools: ObservableObject {
         return found
     }
 
-    /// Locate the local Harness CLI (`harness mcp`) so Browse's graff worker
-    /// can talk directly to the running NanoHarness engine on 127.0.0.1:27664.
+    /// Locate the local CodeGraff app CLI (`harness mcp`) so Browse's graff worker
+    /// can talk directly to the running engine on 127.0.0.1:27664.
     nonisolated static func harnessExecutable() -> URL? {
         guard !Store.testing else { return nil }
         let cache = harnessCache
@@ -244,8 +248,8 @@ final class AgentTools: ObservableObject {
     nonisolated static var harnessAvailable: Bool { harnessExecutable() != nil }
 
     /// The .mcp.json in graff's folder: this server, under the name graff
-    /// will show its tools by, plus the local Harness engine (`harness mcp`)
-    /// when Harness.app is installed. The same goes in `own`, which graff reads
+    /// will show its tools by, plus the local CodeGraff app engine (`harness mcp`)
+    /// when that app is installed. The same goes in `own`, which graff reads
     /// instead of the user's own MCP config when it runs lean.
     private func announce() -> Bool {
         guard let port else { return false }
@@ -867,7 +871,7 @@ final class AgentTools: ObservableObject {
         case "theme":
             var raw = arguments
             raw["id"] = UUID().uuidString
-            raw["author"] = "Codegraff"
+            raw["author"] = "CodeGraff"
             guard JSONSerialization.isValidJSONObject(raw),
                   let data = try? JSONSerialization.data(withJSONObject: raw),
                   let theme = try? JSONDecoder().decode(Theme.self, from: data)

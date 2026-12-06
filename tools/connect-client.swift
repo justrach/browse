@@ -1,4 +1,4 @@
-// A connected app, as small as one can be: the reference for Harness and
+// A connected app, as small as one can be: the reference for the CodeGraff app and
 // anything else that pairs with browse (Sources/Browse/Connect.swift,
 // justrach/browse#4), and the end-to-end check of the protocol.
 //

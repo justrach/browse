@@ -188,7 +188,7 @@ struct WelcomeResearchPreview: View {
     }
 }
 
-/// Setup checks the local `graff` installation and Harness MCP bridge without
+/// Setup checks the local `graff` installation and CodeGraff app MCP bridge without
 /// starting a conversation until you choose to.
 struct WelcomeAgentSetup: View {
     @ObservedObject var browser: Browser
@@ -220,7 +220,7 @@ struct WelcomeAgentSetup: View {
                                     .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(Palette.ink)
                                 if installed && AgentTools.harnessAvailable {
-                                    Text("Harness MCP")
+                                    Text("CodeGraff app MCP")
                                         .font(.system(size: 10, weight: .medium, design: .rounded))
                                         .lineLimit(1)
                                         .fixedSize()

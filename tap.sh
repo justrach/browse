@@ -1,5 +1,5 @@
 #!/bin/bash
-# Update a fork-owned Homebrew tap after publishing a Codegraff release.
+# Update a fork-owned Homebrew tap after publishing a CodeGraff release.
 # Required environment:
 #   CODEGRAFF_TAP_REPO   Git URL of a tap you control
 #   CODEGRAFF_CASK_PATH  Cask path within that tap (for example Casks/browse.rb)

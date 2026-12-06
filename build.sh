@@ -188,7 +188,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>$MINIMUM</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
-  <key>NSHumanReadableCopyright</key><string>A Codegraff product. AGPL-3.0; license notices in the app bundle.</string>
+  <key>NSHumanReadableCopyright</key><string>A CodeGraff product. AGPL-3.0; license notices in the app bundle.</string>
   <key>NSHighResolutionCapable</key><true/>
   <!-- Owning http and https is what sends a link clicked in Mail here.
        Appearing in Desktop & Dock → Default web browser also needs the
