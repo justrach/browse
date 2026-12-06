@@ -1,6 +1,6 @@
 # Connected apps
 
-Another app on the Mac — Harness first — can use browse as its browser for
+Another app on the Mac, the CodeGraff app first, can use browse as its browser for
 agent web tasks: the same tools graff has (`search`, `read_pages`, `open`,
 `fill`, `drive`…), with the user's own sign-ins, limited to what the user
 allowed, every request signed. The user switches it on in
@@ -36,7 +36,7 @@ It holds no secret. The server is on `127.0.0.1:<port>` only.
 ## Pairing
 
 1. `POST /pair`, unsigned:
-   `{"client_key": "<b64>", "name": "Harness", "nonce": "<hex>", "protocol": ["v1-p256-sig"]}`
+   `{"client_key": "<b64>", "name": "CodeGraff", "nonce": "<hex>", "protocol": ["v1-p256-sig"]}`
    → `200 {"protocol": "v1-p256-sig", "client_id": "<uuid>", "browse_key": "<b64>", "expires_in": 120}`.
    Errors: `403 connected_apps_off`, `409 pairing_in_progress`, `400 bad_request`.
 2. Both apps show the code: the first 4 bytes of

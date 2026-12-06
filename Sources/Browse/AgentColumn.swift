@@ -1,13 +1,13 @@
 import SwiftUI
 
-/// Codegraff, down the right of the window (see Agent.swift for what it is
+/// graff, down the right of the window (see Agent.swift for what it is
 /// talking to) — or the whole stage, the talk as a page of its own, when
 /// the door in its head or the Ask tab is pressed. The same ground, hairline
 /// and pills as the rest of the app: what was said, in order, a question
 /// when graff has one, and a field at the foot. The page you are on goes
 /// with what you type unless you take it off.
 ///
-/// On the stage, before anything has been said, it is Codegraff's page
+/// On the stage, before anything has been said, it is graff's page
 /// instead (see AgentHome.swift); after, each turn is what you asked, the
 /// work folded into one line, and the answer.
 struct AgentColumn: View {
@@ -266,7 +266,7 @@ struct AgentColumn: View {
                 }
                 .help(
                     (agent.entries.isEmpty ? status : "\(agent.title) — \(status)")
-                        + (AgentTools.harnessAvailable ? " · Harness connected" : "")
+                        + (AgentTools.harnessAvailable ? " · CodeGraff app connected" : "")
                 )
 
                 Spacer(minLength: 4)
@@ -288,7 +288,7 @@ struct AgentColumn: View {
                         }
                         if AgentTools.harnessAvailable {
                             Divider()
-                            Text("Harness engine connected")
+                            Text("CodeGraff app connected")
                         }
                         Divider()
                         Button("Continue in browser…") { showingBrowserChat = true }
@@ -942,7 +942,7 @@ private struct NanoModelPopover: View {
         return result
     }
 
-    /// NanoHarness-style Agent Backend selector (`Codegraff` | `Antigravity` |
+    /// NanoHarness-style Agent Backend selector (`graff` | `Antigravity` |
     /// `OpenCode` | `Gemini` | `Pi`) for all ACP CLIs discovered on this Mac.
     private var backendBar: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1861,7 +1861,7 @@ struct AgentPage: View {
             Rule()
             Line(
                 "Your other MCP servers",
-                "The tools your Codegraff, Claude, Cursor and Codex configs name, as well as the browser's. Each is a process of its own for every chat, so they are left out unless you want them. Takes effect with the next chat"
+                "The tools your graff, Claude, Cursor and Codex configs name, as well as the browser's. Each is a process of its own for every chat, so they are left out unless you want them. Takes effect with the next chat"
             ) {
                 Switch(on: Binding(
                     get: { prefs.agentAllTools },
@@ -1871,7 +1871,7 @@ struct AgentPage: View {
             Rule()
             Line(
                 "Quick steps with Jev",
-                "On a form or a search's filters, Jev picks each click and field in one quick call, through your Codegraff sign-in, and Codegraff says what gets typed. The page's words and controls go to Jev as they do to Codegraff's model"
+                "On a form or a search's filters, Jev picks each click and field in one quick call, through your CodeGraff sign-in, and graff says what gets typed. The page's words and controls go to Jev as they do to graff's model"
             ) {
                 Switch(on: Binding(
                     get: { prefs.agentJev },

@@ -57,7 +57,7 @@ enum Jev {
         // A test run's stand-in never gets the real sign-in.
         let testing = ProcessInfo.processInfo.environment["SEARCH_JEV_URL"] != nil
         guard let key = testing ? "test" : key() else {
-            return ("drive needs a Codegraff sign-in (`graff login`). Use form_fields, fill and click instead.", true)
+            return ("drive needs a CodeGraff sign-in (`graff login`). Use form_fields, fill and click instead.", true)
         }
         var history: [Step] = []
         var stalls = 0
@@ -279,9 +279,9 @@ enum Jev {
         switch status {
         case 200: break
         // The route isn't on the gateway until Codegraff turns Jev on there.
-        case 404: throw Refusal(why: "the Codegraff gateway doesn't serve Jev yet", pause: 600)
-        case 401, 403: throw Refusal(why: "the Codegraff sign-in was refused", pause: 600)
-        case 402: throw Refusal(why: "out of Codegraff credits", pause: 600)
+        case 404: throw Refusal(why: "the CodeGraff gateway doesn't serve Jev yet", pause: 600)
+        case 401, 403: throw Refusal(why: "the CodeGraff sign-in was refused", pause: 600)
+        case 402: throw Refusal(why: "out of CodeGraff credits", pause: 600)
         case 429: throw Refusal(why: "rate limited", pause: 60)
         default: throw Refusal(why: "the gateway answered \(status)", pause: 120)
         }

@@ -4,7 +4,7 @@ import Foundation
 import Security
 import SwiftUI
 
-// Connected apps: other apps on this Mac — Harness first — using the
+// Connected apps: other apps on this Mac, the CodeGraff app first, using the
 // browser's tools (AgentTools.swift) with the user's own sign-ins
 // (justrach/browse#4).
 //
@@ -615,7 +615,7 @@ struct ConnectCard: View {
         Card {
             Line(
                 "Connected apps",
-                "Let Antigravity, NanoHarness, Claude Code, Codex or Cursor drive browse with your sign-ins and passkeys — every request signed and scoped"
+                "Let Antigravity, the CodeGraff app, Claude Code, Codex or Cursor drive browse with your sign-ins and passkeys. Every request is signed and scoped"
             ) {
                 Switch(on: Binding(get: { connect.on }, set: { connect.switchOn($0) }))
             }
@@ -702,7 +702,7 @@ struct ConnectCard: View {
                 }
                 if connect.clients.isEmpty {
                     Rule()
-                    Line("None yet", "Copy a command above, or connect natively in NanoHarness › Settings › Accounts › browse") { EmptyView() }
+                    Line("None yet", "Copy a command above, or connect natively in the CodeGraff app › Settings › Accounts › browse") { EmptyView() }
                 }
             }
         }

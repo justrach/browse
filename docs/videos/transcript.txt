@@ -12,6 +12,6 @@ Within a tab, Command right bracket moves forward in page history. Command left 
 
 As you scroll, the tab shows how far you have read. Revisit a section, and the progress follows you back.
 
-Codegraff sits beside the page. Ask about what you are reading, explore a question, or get help with a form, without leaving your work.
+graff sits beside the page. Ask about what you are reading, explore a question, or get help with a form, without leaving your work.
 
 When it is time to focus, Command S lets the tabs step aside. More room for your research. Browse, for the Mac.

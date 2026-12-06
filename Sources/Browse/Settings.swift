@@ -340,7 +340,7 @@ struct SettingsPanel: View {
         SearchEntry(.extensions, "Load an unpacked extension", "Load a local manifest.json extension folder", keywords: "developer unpacked local folder"),
 
         // Agent
-        SearchEntry(.agent, "graff", "Built-in browser agent and local Harness MCP tools", keywords: "codegraff ai agent assistant mcp harness acp"),
+        SearchEntry(.agent, "graff", "Built-in browser agent and local CodeGraff app MCP tools", keywords: "codegraff ai agent assistant mcp harness acp graff"),
         SearchEntry(.agent, "Ask about selected text", "Right-click any selection to send it to graff", keywords: "selection passage context menu"),
         SearchEntry(.agent, "Task library", "Reusable prompt templates saved on this Mac", keywords: "prompts templates instructions"),
         SearchEntry(.agent, "Keep a draft per tab", "Remember unsent graff drafts independently for each tab", keywords: "drafts tabs composer"),
@@ -911,7 +911,7 @@ struct SettingsPanel: View {
                     Text("browse")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Palette.ink)
-                    Text("By Codegraff · WebKit on macOS")
+                    Text("By Standard Harness · WebKit on macOS")
                         .font(.system(size: 12))
                         .foregroundStyle(Palette.muted)
                     Text("Version \(Updater.version) · build \(String(Updater.build)) · AGPL-3.0")

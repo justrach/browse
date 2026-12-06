@@ -489,7 +489,7 @@ struct FormPill: View {
                         HStack(spacing: 7) {
                             Image(systemName: "sparkle")
                                 .font(.system(size: 11, weight: .semibold))
-                            Text("Fill in with Codegraff")
+                            Text("Fill in with graff")
                                 .font(.system(size: 12.5, weight: .medium))
                         }
                         .padding(.leading, 13)
@@ -498,7 +498,7 @@ struct FormPill: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Codegraff fills in this form on this tab alone, asks for what it doesn't know, and doesn't submit it  ⌥⌘F")
+                    .help("graff fills in this form on this tab alone, asks for what it doesn't know, and doesn't submit it  ⌥⌘F")
                     Button {
                         FormPill.dismissed.insert(host)
                         gone = true
@@ -518,7 +518,7 @@ struct FormPill: View {
                 .onHover { hovering = $0 }
                 .overlay(alignment: .topTrailing) {
                     if !hinted {
-                        Text("New: Codegraff fills this form in on this tab, asks for what it doesn't know, and leaves submitting to you.")
+                        Text("New: graff fills this form in on this tab, asks for what it doesn't know, and leaves submitting to you.")
                             .font(.system(size: 12))
                             .foregroundStyle(Palette.ink)
                             .fixedSize(horizontal: false, vertical: true)

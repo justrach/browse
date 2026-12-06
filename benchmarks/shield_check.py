@@ -19,7 +19,7 @@ engine, against what browse's WebKit rules do. Where they differ is a
 conversion bug — an ad let through, or a page's own file blocked.
 
 With --jev, Tidy This Page runs on each blocked load (the world needs a
-Codegraff sign-in), and what Jev took off is listed per site.
+CodeGraff sign-in), and what Jev took off is listed per site.
 
 Writes benchmarks/shield_check.json and prints the report as Markdown;
 screenshots go to --shots (default /tmp/shield-check).

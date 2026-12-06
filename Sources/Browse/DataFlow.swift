@@ -23,7 +23,7 @@ struct DataFlow: View {
                     Image(systemName: "lock.laptopcomputer")
                 }
             }
-            Text("Bringing things over never leaves this Mac. Sync, if you switch it on, seals each thing with a key only your Macs hold, so Codegraff's server keeps what it can't read.")
+            Text("Bringing things over never leaves this Mac. Sync, if you switch it on, seals each thing with a key only your Macs hold, so CodeGraff's server keeps what it can't read.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(Palette.muted)
                 .lineSpacing(2)

@@ -111,7 +111,7 @@ struct HiddenPanel: View {
                                         }
                                         Spacer()
                                         if browser.prefs.usesAgent {
-                                            Pill("Draft with Codegraff") {
+                                            Pill("Draft with graff") {
                                                 browser.restyleSiteWithAgent()
                                             }
                                         }

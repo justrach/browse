@@ -12,7 +12,7 @@ import SwiftUI
 //
 // A theme is a small JSON file, and that's all it is: the built-in ones live
 // here, the rest in Themes/ in the profile — made by hand, added from a
-// file, or made by Codegraff with its `theme` tool from a sentence. The ones
+// file, or made by CodeGraff with its `theme` tool from a sentence. The ones
 // that aren't built in sync between Macs with the bookmarks (Sync.swift).
 // Which one is in use is each Mac's own choice.
 
@@ -54,16 +54,16 @@ enum Themes {
 
     static let builtIn: [Theme] = [
         plain,
-        // The Codegraff app's default, Warm Graphite: cream and graphite,
+        // The CodeGraff app's default, Warm Graphite: cream and graphite,
         // with amber.
         Theme(
-            id: "codegraff", name: "Codegraff", author: "Codegraff",
+            id: "codegraff", name: "CodeGraff", author: "CodeGraff",
             light: .init(ground: "#faf8f3", ink: "#1a1813", muted: "#6b6557", faint: "#cbc3b4", hairline: "#dad3c5", wash: "#e7e1d5", hover: "#f0ece3", accent: "#c77d20", onAccent: "#faf8f3"),
             dark: .init(ground: "#16140f", ink: "#edeae2", muted: "#9a9384", faint: "#4a4336", hairline: "#332e25", wash: "#2a261e", hover: "#1f1c16", accent: "#e8a33d", onAccent: "#16140f")
         ),
         // codegraff.com: warm paper, ink, and coral.
         Theme(
-            id: "codegraff-paper", name: "Codegraff Paper", author: "Codegraff",
+            id: "codegraff-paper", name: "CodeGraff Paper", author: "CodeGraff",
             light: .init(ground: "#f7f1e7", ink: "#171717", muted: "#655e55", faint: "#d8c3a5", hairline: "#e7dac6", wash: "#ede3d3", hover: "#f2eadc", accent: "#d75a42", onAccent: "#fffdf8"),
             dark: .init(ground: "#100f0d", ink: "#f3ecdf", muted: "#aaa4a0", faint: "#4a4540", hairline: "#2b2823", wash: "#221f1b", hover: "#191714", accent: "#ef8069", onAccent: "#100f0d")
         ),
@@ -248,7 +248,7 @@ enum Themes {
     }
 }
 
-/// Settings › Themes: every theme as a card, the folder, and Codegraff to
+/// Settings › Themes: every theme as a card, the folder, and CodeGraff to
 /// make one from a sentence.
 struct ThemesPage: View {
     @ObservedObject var browser: Browser
@@ -273,7 +273,7 @@ struct ThemesPage: View {
             }
 
             Card {
-                Line("Make one with Codegraff", "Say what it should feel like — Codegraff picks the colours for light and dark, checks they read, and switches to it") { EmptyView() }
+                Line("Make one with CodeGraff", "Say what it should feel like. CodeGraff picks the colours for light and dark, checks they read, and switches to it") { EmptyView() }
                 HStack(spacing: 8) {
                     TextField("A calm, foggy harbour at dawn…", text: $wish)
                         .textFieldStyle(.plain)
