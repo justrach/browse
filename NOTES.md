@@ -1,3 +1,5 @@
+Compare selected tabs in graff, sort the results, and jump from a citation to the highlighted passage. Review duplicate or unused tabs before closing them, test MCP connections, and add Figma Desktop in one click. Browse also does less work when restoring sessions and switching tabs.
+
 Search now fits beside graff or moves above the chat in small windows. Open Instructions and Commands directly from an empty chat, see wrapped drafts as you type, and check whether a connected app is ready or paused.
 
 Pair CodeGraff directly from Connected apps, manage MCP tools, and keep a separate chat and draft for each tab. Browse now skips unnecessary form scans, does less work during agent activity, and lets idle tabs sleep while protecting drafts.

@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.16.0 — 14 December 2026
+
 ### Added
 
 - Choose pages in **Compare tabs**, review the draft, then sort the results or copy selected rows. Source links with a quoted passage open Find on that passage.
