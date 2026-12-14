@@ -1,3 +1,5 @@
+Sign-in forms no longer stay hidden while a script stalls. Links from other apps bring the page to the front even when Ask fills the window. If a page fails to load in Peek, a small window or another space, you can try again. This update also refreshes the ad and tracker lists and updates CodeGraff naming.
+
 Eliminate 120 Hz scroll stutters on heavy CSS-variable sites like obvious.ai by isolating unreferenced high-frequency root custom properties from full-DOM style cascades, move TLS certificate checks off the main thread while fast-pathing subresources, and skip unnecessary cover callbacks during trackpad scrolling.
 
 Unify the remaining AppKit, Core Animation, and 120 Hz DisplayLink animations — sidebar traffic lights, split-view snapping and dividers, Picture-in-Picture fades and corner flicks, status pulse dots, and extension popups and side panels — onto the same 235 ms ease-in-out curve.
