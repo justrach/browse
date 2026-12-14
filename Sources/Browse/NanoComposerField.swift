@@ -187,15 +187,12 @@ struct NanoComposerField: NSViewRepresentable {
 
         scroll.documentView = textView
         context.coordinator.textView = textView
-        context.coordinator.scrollView = scroll
 
         if !text.isEmpty {
             textView.string = text
             context.coordinator.lastRevision = revision
         }
-        DispatchQueue.main.async {
-            context.coordinator.recalculateHeight()
-        }
+        context.coordinator.scheduleMeasurement()
         return scroll
     }
 
@@ -216,7 +213,9 @@ struct NanoComposerField: NSViewRepresentable {
                 let end = (text as NSString).length
                 textView.setSelectedRange(NSRange(location: end, length: 0))
                 coordinator.suppressingChange = false
-                coordinator.recalculateHeight()
+                // A SwiftUI binding write inside updateNSView can be dropped.
+                // Measure the new draft after TextKit has laid out its lines.
+                coordinator.scheduleMeasurement()
             }
         }
 
@@ -230,24 +229,17 @@ struct NanoComposerField: NSViewRepresentable {
             }
         }
 
-        // Keep height accurate when container width changes (e.g. sidebar resize).
-        let width = scroll.contentSize.width
-        if abs(width - coordinator.lastWidth) > 0.5, width > 1 {
-            coordinator.lastWidth = width
-            DispatchQueue.main.async { coordinator.recalculateHeight() }
-        }
     }
 
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: NanoComposerField
         weak var textView: NanoTextView?
-        weak var scrollView: NSScrollView?
         var lastRevision = -1
         // Mounting a sidebar is not a focus request. A deliberate visit
         // increments the token, including the first visit from the keyboard.
         var answeredFocus = 0
-        var lastWidth: CGFloat = 0
+        private var measurementPending = false
         var suppressingChange = false
 
         init(parent: NanoComposerField) {
@@ -268,7 +260,17 @@ struct NanoComposerField: NSViewRepresentable {
             if parent.isFocused { parent.isFocused = false }
         }
 
-        func recalculateHeight() {
+        func scheduleMeasurement() {
+            guard !measurementPending else { return }
+            measurementPending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.measurementPending = false
+                self.recalculateHeight()
+            }
+        }
+
+        private func recalculateHeight() {
             guard let textView, let container = textView.textContainer, let layout = textView.layoutManager else { return }
             layout.ensureLayout(for: container)
             let used = layout.usedRect(for: container).height + textView.textContainerInset.height * 2 + 2
@@ -362,6 +364,16 @@ final class NanoTextView: NSTextView {
     weak var coordinator: NanoComposerField.Coordinator?
     private var appliedSize: CGFloat = 0
     private var appliedAppearance: NSAppearance.Name?
+
+    // AppKit resizes the text container after SwiftUI updates the scroll view.
+    // Height changes alone do not affect wrapping.
+    override func setFrameSize(_ newSize: NSSize) {
+        let oldWidth = frame.width
+        super.setFrameSize(newSize)
+        if newSize.width > 1, abs(oldWidth - newSize.width) > 0.5 {
+            coordinator?.scheduleMeasurement()
+        }
+    }
 
     func applyTypography(size: CGFloat, force: Bool = false) {
         let appearanceName = effectiveAppearance.name

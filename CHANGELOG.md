@@ -6,6 +6,12 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Improved
+
+- The new tab field fits beside graff or moves above it in small windows. The agent and page share rounded corners, and the New Tab button stays visible in the tab strip.
+- Open instructions and commands from an empty chat. Long lists scroll in short windows, and inserted drafts expand to show wrapped lines.
+- Connected apps setup starts with a choice of apps. Saved pairings show when access is paused or unavailable.
+
 ## 1.15.0 — 14 December 2026
 
 ### Added

@@ -36,33 +36,30 @@ struct AgentHome: View {
 
     var body: some View {
         GeometryReader { geo in
+            let compact = geo.size.height < 500 || geo.size.width < 510
             ScrollView {
                 VStack(spacing: 0) {
-                    Spacer(minLength: 32)
-                    BrandMark()
-                        .frame(width: 44, height: 44)
-                        .padding(.bottom, 20)
+                    Spacer(minLength: compact ? 12 : 32)
+                    if !compact {
+                        BrandMark()
+                            .frame(width: 44, height: 44)
+                            .accessibilityHidden(true)
+                            .padding(.bottom, 18)
+                    }
                     Text("What would you like to explore?")
-                        .font(.system(size: 27, weight: .medium))
+                        .font(.system(size: compact ? 19 : 26, weight: .semibold))
                         .foregroundStyle(Palette.ink)
                         .multilineTextAlignment(.center)
-                    Text("Research an idea, compare sources, or pick up where you left off.")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(Palette.muted)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, 8)
-                        .padding(.bottom, 24)
-                    Text("On a page, press . to ask beside it.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Palette.muted)
-                        .padding(.bottom, 14)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.bottom, compact ? 12 : 20)
                     switcher
-                        .padding(.bottom, 12)
+                        .padding(.bottom, 10)
                     if mode == .ask {
                         AgentComposer(browser: browser, agent: agent, full: true, switchToSearch: { mode = .search; focused = true }, typing: typing)
                             .frame(maxWidth: Metrics.chat)
-                        AgentStarters(agent: agent, focus: browser.focusAgent)
+                        AgentStarters(agent: agent, compact: geo.size.width < 510, focus: browser.focusAgent)
                             .frame(maxWidth: Metrics.chat)
+                            .padding(.horizontal, 12)
                     } else {
                         field
                             .frame(maxWidth: Metrics.chat)
@@ -72,12 +69,19 @@ struct AgentHome: View {
                             .frame(maxWidth: Self.measure - 120, alignment: .leading)
                             .padding(.top, 14)
                     }
-                    Spacer(minLength: 36)
-                    recent
-                        .frame(maxWidth: Self.measure)
-                        .padding(.bottom, 28)
+                    Spacer(minLength: compact ? 18 : 32)
+                    if !chats.all.isEmpty {
+                        recent
+                            .frame(maxWidth: Self.measure)
+                            .padding(.bottom, 28)
+                    } else if !compact {
+                        Text("Press . while reading to open graff beside the page.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.ink.opacity(0.65))
+                            .padding(.bottom, 24)
+                    }
                 }
-                .padding(.horizontal, 32)
+                .padding(.horizontal, compact ? 14 : 32)
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: geo.size.height)
             }
@@ -93,8 +97,8 @@ struct AgentHome: View {
 
     private var field: some View {
         HStack(spacing: 12) {
-            TextField("", text: $typed, prompt: Text("Search or type a URL")
-                .foregroundStyle(Palette.muted.opacity(0.8)))
+            TextField("", text: $typed, prompt: Text("Search or enter an address")
+                .foregroundStyle(Palette.ink.opacity(0.65)))
                 .textFieldStyle(.plain)
                 .font(.system(size: 16))
                 .foregroundStyle(Palette.ink)
@@ -137,7 +141,7 @@ struct AgentHome: View {
             segment("Ask", .ask)
         }
         .padding(3)
-        .background(Palette.ground.opacity(0.6), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .background(Palette.wash, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .fixedSize()
     }
 
@@ -148,19 +152,20 @@ struct AgentHome: View {
         } label: {
             Text(title)
                 .font(.system(size: 13, weight: mode == which ? .medium : .regular))
-                .foregroundStyle(mode == which ? Palette.ink : Palette.muted)
+                .foregroundStyle(mode == which ? Palette.ink : Palette.ink.opacity(0.68))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background {
                     if mode == which {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Palette.wash)
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 1))
+                            .fill(Palette.ground)
+                            .shadow(color: .black.opacity(0.09), radius: 2, y: 1)
                     }
                 }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(mode == which ? .isSelected : [])
     }
 
     private func go() {
@@ -182,29 +187,25 @@ struct AgentHome: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Chats")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Palette.ink)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Palette.wash, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .fixedSize()
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                // Past a row of them, a way to find one.
-                if !chats.all.isEmpty {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Palette.muted)
-                        TextField("", text: $looking, prompt: Text("Search chats").foregroundStyle(Palette.muted.opacity(0.8)))
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(Palette.ink)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(width: 220)
-                    .background(Palette.hover, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 1))
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.ink.opacity(0.65))
+                    TextField("", text: $looking, prompt: Text("Search chats").foregroundStyle(Palette.ink.opacity(0.65)))
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Palette.ink)
+                        .accessibilityLabel("Search chats")
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: 220)
+                .background(Palette.hover, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 if chats.all.count > 4, looking.isEmpty {
                     Button { everything.toggle() } label: {
                         HStack(spacing: 4) {
@@ -219,28 +220,21 @@ struct AgentHome: View {
                     .buttonStyle(.plain)
                 }
             }
-            if chats.all.isEmpty {
-                Text("What you ask graff is kept here, a card for each conversation, to pick up again.")
+            let found = chats.ordered.filter { $0.mentions(looking) }
+            let shown = everything || !looking.isEmpty ? found : Array(found.prefix(4))
+            if shown.isEmpty {
+                Text("No chat mentions “\(looking)”.")
                     .font(.system(size: 12.5))
                     .foregroundStyle(Palette.muted)
                     .padding(.vertical, 20)
-            } else {
-                let found = chats.ordered.filter { $0.mentions(looking) }
-                let shown = everything || !looking.isEmpty ? found : Array(found.prefix(4))
-                if shown.isEmpty {
-                    Text("No chat mentions “\(looking)”.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Palette.muted)
-                        .padding(.vertical, 20)
-                }
-                VStack(spacing: 4) {
-                    ForEach(shown) { chat in
-                        ChatRow(chat: chat) {
-                            agent.resume(chat)
-                            browser.focusAgent()
-                        }
-                        .contextMenu { ChatMenu(chat: chat, agent: agent) { renaming = chat } }
+            }
+            VStack(spacing: 4) {
+                ForEach(shown) { chat in
+                    ChatRow(chat: chat) {
+                        agent.resume(chat)
+                        browser.focusAgent()
                     }
+                    .contextMenu { ChatMenu(chat: chat, agent: agent) { renaming = chat } }
                 }
             }
         }
@@ -335,13 +329,13 @@ struct AgentStarters: View {
         ] : [
             ("Research a topic", "text.magnifyingglass", "Help me research a topic. Ask what I want to explore, then gather and compare sources."),
             ("Compare sources", "doc.on.doc", "Help me compare sources. Ask what I am comparing and which criteria matter."),
-            ("Explore an idea", "sparkles", "Help me explore an idea. Ask what I have in mind and what I want to understand.")
+            ("Explore an idea", "lightbulb", "Help me explore an idea. Ask what I have in mind and what I want to understand.")
         ]
     }
 
     var body: some View {
         if compact {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 1) {
                 ForEach(prompts, id: \.0) { title, icon, prompt in
                     CompactStarterRow(title: title, icon: icon, disabled: agent.asking?.isQuestion == true) {
                         agent.prepareDraft(prompt)
@@ -363,11 +357,10 @@ struct AgentStarters: View {
             Button { agent.prepareDraft(prompt); focus() } label: {
                 Label(title, systemImage: icon)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(Palette.muted)
+                    .foregroundStyle(Palette.ink.opacity(0.75))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
                     .background(Palette.hover, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.hairline, lineWidth: 1))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -382,49 +375,35 @@ private struct CompactStarterRow: View {
     let disabled: Bool
     let action: () -> Void
 
-    @Environment(\.colorScheme) private var scheme
     @State private var hovering = false
 
     var body: some View {
-        let dark = scheme == .dark
         Button(action: action) {
-            HStack(spacing: 9) {
+            HStack(spacing: 10) {
                 Image(systemName: icon)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(hovering ? Palette.ink.opacity(0.88) : Palette.muted)
-                    .frame(width: 16)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(hovering ? Palette.accent : Palette.ink.opacity(0.68))
+                    .frame(width: 18)
                 Text(title)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(hovering ? Palette.ink : Palette.ink.opacity(0.84))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Palette.ink.opacity(hovering ? 1 : 0.88))
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(Palette.muted.opacity(hovering ? 0.85 : 0.25))
+                Image(systemName: "arrow.down.left")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Palette.accent)
+                    .opacity(hovering ? 1 : 0)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9.5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(dark
-                        ? Color.white.opacity(hovering ? 0.08 : 0.038)
-                        : Color.white.opacity(hovering ? 0.98 : 0.72))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(
-                        dark
-                            ? Color.white.opacity(hovering ? 0.14 : 0.07)
-                            : Color.black.opacity(hovering ? 0.11 : 0.065),
-                        lineWidth: 0.75
-                    )
-            )
-            .shadow(color: .black.opacity(dark ? 0 : (hovering ? 0.05 : 0.025)), radius: hovering ? 5 : 2, y: 1)
-            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .padding(.horizontal, 9)
+            .frame(minHeight: 34)
+            .background(hovering ? Palette.hover : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
         }
         .buttonStyle(TactilePress())
         .disabled(disabled)
+        .accessibilityLabel(title)
+        .accessibilityHint("Inserts a draft you can edit before sending")
+        .help("Add to draft")
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
     }

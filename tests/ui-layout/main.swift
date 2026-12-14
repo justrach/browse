@@ -72,6 +72,27 @@ struct UILayoutChecks {
     static func main() {
         _ = NSApplication.shared
 
+        let floating = OmniboxLayout(window: 1352, sidebar: 232, docked: 0,
+                                     drawer: 390, split: (0, 0))
+        check(floating.leading == 232 && floating.trailing == 390 && floating.width == 730,
+              "The floating agent leaves the address field centered in the visible page")
+        let left = OmniboxLayout(window: 1200, sidebar: 200, docked: 0,
+                                 drawer: 390, split: (0, 500))
+        check(left.width == 500 && left.trailing == 500,
+              "The drawer and inactive pane can overlap without double-counting space")
+        let right = OmniboxLayout(window: 1500, sidebar: 200, docked: 300,
+                                  drawer: 0, split: (500, 0))
+        check(right.leading == 700 && right.width == 500,
+              "A docked panel leaves the field centered in the right split")
+        let obscured = OmniboxLayout(window: 1200, sidebar: 200, docked: 0,
+                                     drawer: 390, split: (500, 0))
+        check(obscured.leading == 200 && obscured.width == 610,
+              "An obscured split uses the visible page for address entry")
+        let narrow = OmniboxLayout(window: 640, sidebar: 232, docked: 0,
+                                   drawer: 390, split: (0, 0))
+        check(narrow.leading == 232 && narrow.trailing == 0 && narrow.width == 408,
+              "At minimum window width the address field fits above the chat")
+
         // 1. Quick (from real Plate.swift) must NEVER wrap into a vertical single-letter
         //    column when placed beside long text in a tight container.
         let quickRow = HStack(spacing: 8) {
@@ -133,14 +154,16 @@ struct UILayoutChecks {
             "Settings Memory profile row stays clean & uncrushed at 458pt (got \(Int(memSize.width))×\(Int(memSize.height))pt)"
         )
 
-        // 4. graff header at Metrics.agentMin (280pt) must stay strictly single-row (<=42pt).
-        let graffHeader = HStack(spacing: 6) {
+        // 4. Include conversation mode and all four actions in the compact header.
+        let graffHeader = HStack(spacing: 4) {
             Circle().frame(width: 17, height: 17)
             Text("graff")
                 .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                 .lineLimit(1)
                 .fixedSize()
-            Circle().frame(width: 13, height: 13)
+            Circle().frame(width: 5.5, height: 5.5)
+            Text("Shared").font(.system(size: 11.5, weight: .medium)).fixedSize()
+            Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
             Spacer(minLength: 4)
             HStack(spacing: 2) {
                 ForEach(0..<4, id: \.self) { _ in
@@ -149,8 +172,8 @@ struct UILayoutChecks {
             }
             .fixedSize()
         }
-        .padding(.horizontal, 14)
-        .frame(height: 40)
+        .padding(.horizontal, 9)
+        .frame(height: 42)
         let headerSize = measure(graffHeader, width: 280)
         check(
             headerSize.width <= 280 && headerSize.height <= 42,

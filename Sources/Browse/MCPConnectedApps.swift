@@ -11,13 +11,13 @@ struct MCPSettings: View {
         Card {
             Line("MCP tools", "Find browser tools or add servers.") {
                 Pill("Manage…") { page = .tools }
+                    .accessibilityLabel("Manage MCP tools")
             }
             Rule()
             Line("Connected apps", connect.startupProblem ?? "Use Browse from CodeGraff, Codex and other apps.") {
                 HStack(spacing: 10) {
-                    Pill(connect.clients.isEmpty ? "Set up…" : "Manage…") {
-                        page = connect.clients.isEmpty ? .setup(.codegraff) : .access
-                    }
+                    Pill(connect.clients.isEmpty ? "Set up…" : "Manage…") { page = .access }
+                        .accessibilityLabel(connect.clients.isEmpty ? "Set up connected apps" : "Manage connected apps")
                     Switch(on: Binding(get: { connect.on }, set: connect.switchOn))
                 }
             }
@@ -28,6 +28,35 @@ struct MCPSettings: View {
     }
 }
 
+/// A saved grant can outlive the listener. Ready means the app can
+/// connect, not that it is currently driving Browse.
+enum MCPPairingState: String {
+    case paused = "Paused"
+    case starting = "Starting"
+    case unavailable = "Unavailable"
+    case ready = "Ready"
+
+    var icon: some View {
+        let symbol: String
+        let tint: Color
+        switch self {
+        case .paused: (symbol, tint) = ("pause.circle", Palette.ink.opacity(0.76))
+        case .starting: (symbol, tint) = ("clock", Palette.ink.opacity(0.76))
+        case .unavailable: (symbol, tint) = ("exclamationmark.triangle", Palette.unsafe)
+        case .ready: (symbol, tint) = ("checkmark.circle.fill", Palette.safe)
+        }
+        return Image(systemName: symbol).foregroundStyle(tint)
+    }
+}
+
+extension Connect {
+    var pairingState: MCPPairingState {
+        if !on { return .paused }
+        if startupProblem != nil { return .unavailable }
+        return listeningPort == nil ? .starting : .ready
+    }
+}
+
 private struct MCPSharing: View {
     @ObservedObject private var connect = Connect.shared
 
@@ -35,6 +64,7 @@ private struct MCPSharing: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text("Allow connected apps").font(.system(size: 13, weight: .medium))
+                    .accessibilityHidden(true)
                 Spacer()
                 Toggle("Allow connected apps", isOn: Binding(get: { connect.on }, set: connect.switchOn))
                     .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Palette.accent)
@@ -43,12 +73,12 @@ private struct MCPSharing: View {
                 if !connect.on {
                     Text(connect.clients.isEmpty ? "Each app needs your approval." : "Access is paused for all paired apps.")
                 } else if let problem = connect.startupProblem {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(Palette.unsafe)
+                    connect.pairingState.icon.accessibilityHidden(true)
                     Text(problem).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("Retry") { connect.retry() }
                 } else if connect.listeningPort != nil {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.safe)
+                    connect.pairingState.icon.accessibilityHidden(true)
                     Text(connect.clients.isEmpty ? "Ready on this Mac" : "Ready on this Mac. Turning this off pauses all apps.")
                 } else {
                     ProgressView().controlSize(.small)
@@ -90,6 +120,7 @@ struct MCPAppSetup: View {
                         HStack {
                             Text(showSetup ? "Setup" : grants.count == 1 ? "Permissions" : "Saved pairings")
                                 .font(.system(size: 14, weight: .semibold))
+                                .accessibilityAddTraits(.isHeader)
                             Spacer()
                             if connect.listeningPort != nil {
                                 Button(showSetup ? "Show permissions" : "Set up again") { showSetup.toggle() }
@@ -97,7 +128,7 @@ struct MCPAppSetup: View {
                             }
                         }
                         if !showSetup {
-                            MCPGrants(clients: grants, inPreset: true)
+                            MCPGrants(clients: grants, state: connect.pairingState, inPreset: true)
                             if app == .codegraff && connect.listeningPort != nil {
                                 HStack(spacing: 12) {
                                     Text("Start a new run in CodeGraff to use Browse.")
@@ -130,6 +161,7 @@ struct MCPAppSetup: View {
         VStack(alignment: .leading, spacing: 12) {
             let name = app == .json ? "your app" : app.rawValue
             Text("Connect on this Mac").font(.system(size: 15, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
             Text("Let \(name) open pages with your sign-ins. You’ll compare a code and choose permissions before it gets access.")
                 .fixedSize(horizontal: false, vertical: true)
             if !connect.clients.isEmpty {
@@ -150,9 +182,10 @@ struct MCPAppSetup: View {
 private struct CodeGraffSetup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Pair in CodeGraff").font(.system(size: 14, weight: .semibold))
+            Text("1. Pair in CodeGraff").font(.system(size: 14, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             Text("Select this Mac and open **Settings › Accounts › browse**. Click **Connect** to request a pairing code.")
+                .foregroundStyle(Palette.ink.opacity(0.82))
                 .fixedSize(horizontal: false, vertical: true)
             OpenCodeGraff()
                 .buttonStyle(.borderedProminent)
@@ -202,7 +235,7 @@ private struct OpenCodeGraff: View {
 private struct MCPVerification: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("Confirm in Browse").font(.system(size: 14, weight: .semibold))
+            Text("2. Confirm in Browse").font(.system(size: 14, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             Text("Compare the six-digit codes in both apps. If they match, choose permissions and click **Connect** in Browse.")
                 .foregroundStyle(Palette.ink.opacity(0.8))
@@ -233,7 +266,7 @@ private struct MCPCommandSetup: View {
         let json = app == .json
         VStack(alignment: .leading, spacing: 9) {
             if let setup {
-                Text(pairingHelp ? "Show the code in Terminal" : json ? "JSON configuration" : "Add Browse to \(app.rawValue)")
+                Text(pairingHelp ? "1. Show the code in Terminal" : json ? "1. Copy the JSON configuration" : "1. Add Browse to \(app.rawValue)")
                     .font(.system(size: 14, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
                 Text(pairingHelp ? "Run this command in Terminal to see the pairing code for the same app." : instruction)
@@ -305,13 +338,15 @@ struct MCPAppAccess: View {
                 MCPSharing()
                 if connect.clients.isEmpty {
                     Text("Choose an app to pair").font(.system(size: 14, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
                     VStack(spacing: 0) {
                         ForEach(ConnectSetup.App.allCases, id: \.self) { app in
                             Button { setup(app) } label: {
                                 HStack(spacing: 12) {
-                                    MCPDestination.setup(app).icon.frame(width: 20)
+                                    MCPDestination.setup(app).icon.frame(width: 20).accessibilityHidden(true)
                                     MCPSetting(app.rawValue, app.method, padding: 9) {
                                         Image(systemName: "chevron.right").foregroundStyle(Palette.muted)
+                                            .accessibilityHidden(true)
                                     }
                                 }
                                 .padding(.horizontal, 9)
@@ -325,7 +360,7 @@ struct MCPAppAccess: View {
                         }
                     }
                 } else {
-                    MCPGrants(clients: connect.clients)
+                    MCPGrants(clients: connect.clients, state: connect.pairingState)
                 }
             }
         }
@@ -335,6 +370,7 @@ struct MCPAppAccess: View {
 
 private struct MCPGrants: View {
     let clients: [Connect.Client]
+    let state: MCPPairingState
     var inPreset = false
     @State private var revoking: Connect.Client?
     @State private var expanded: Set<String> = []
@@ -372,6 +408,7 @@ private struct MCPGrants: View {
                             set: { Connect.shared.set(scope, $0, for: client.id) }
                         ))
                         .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Palette.accent)
+                        .accessibilityHint(scope.detail)
                     }
                 }
             }
@@ -386,8 +423,12 @@ private struct MCPGrants: View {
                         Text("Paired \(client.created.formatted(date: .abbreviated, time: .standard))")
                             .font(.system(size: 12)).foregroundStyle(Palette.ink.opacity(0.72))
                     }
-                    Text(client.used.map { "Last used \($0.formatted(.relative(presentation: .named)))" } ?? "Paired · No activity yet")
-                        .font(.system(size: 12)).foregroundStyle(Palette.ink.opacity(0.72))
+                    HStack(spacing: 5) {
+                        state.icon.accessibilityHidden(true)
+                        let activity = client.used.map { "Last used \($0.formatted(.relative(presentation: .named)))" } ?? "No activity yet"
+                        Text("\(state.rawValue) · \(activity)")
+                    }
+                    .font(.system(size: 12)).foregroundStyle(Palette.ink.opacity(0.76))
                 }
                 Spacer()
                 Text("\(client.scopes.count) of \(Connect.Scope.allCases.count) allowed")

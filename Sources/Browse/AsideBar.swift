@@ -210,6 +210,7 @@ private struct AddressSummaryButton: View {
     let browser: Browser
     let isDark: Bool
     @Binding var hovering: Bool
+    @ObservedObject private var shortcuts = ShortcutStore.shared
     @ObservedObject private var shield = Shield.shared
     @State private var copyHover = false
     @State private var copied = false
@@ -222,6 +223,7 @@ private struct AddressSummaryButton: View {
     @State private var mediaMenuOpen = false
 
     var body: some View {
+        let addressKey = shortcuts.key(for: .openAddress)?.display
         let host: String = {
             guard let url = tab.address else { return "" }
             if let h = url.host(), !h.isEmpty {
@@ -277,10 +279,16 @@ private struct AddressSummaryButton: View {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(Palette.muted.opacity(0.8))
-                        Text("Search or enter website name")
+                        Text(browser.prefs.alwaysShowAddressBar ? "Search or enter an address" : "Search")
                             .font(.system(size: 12.5))
-                            .foregroundStyle(Palette.muted)
+                            .foregroundStyle(Palette.ink.opacity(0.72))
                             .lineLimit(1)
+                        if let addressKey {
+                            Text(addressKey)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Palette.ink.opacity(0.64))
+                                .fixedSize()
+                        }
                     } else {
                         Text(host)
                             .font(.system(size: 12.5, weight: .medium))
@@ -306,7 +314,7 @@ private struct AddressSummaryButton: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .chromeTooltip("Open or edit address   ⌘L", edge: .bottom)
+            .chromeTooltip("Open or edit address" + (addressKey.map { "   \($0)" } ?? ""), edge: .bottom)
 
             if !tab.isBlank && (tab.noisy || tab.muted) {
                 let multiAudio = browser.mediaEntries().count > 1

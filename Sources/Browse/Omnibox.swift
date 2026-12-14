@@ -1,32 +1,31 @@
 import SwiftUI
 import AppKit
 
-/// One field, in the middle, and the few places it thinks you mean. It takes
-/// addresses and only addresses: type something that isn't a place and it
-/// shivers and says so, rather than quietly handing your keystrokes to a
-/// search engine.
+/// A single field for addresses, searches and questions, with completions below.
 struct Omnibox: View {
     let browser: Browser
     /// Raised over a page by ⌘L, rather than standing on an empty tab.
     let over: Bool
+    let availableWidth: CGFloat
+    let stacked: Bool
 
     /// The field's own height — the 22 of text and 14 of air above and below it
     /// that `OmniboxFieldHost` lays out — so the list can sit below it without
     /// being stacked with it.
-    private static let fieldHeight: CGFloat = 22 + 14 * 2
+    static let fieldHeight: CGFloat = 22 + 14 * 2
 
     var body: some View {
         ZStack {
             if over {
                 // The page is still there, just out of the way.
-                Rectangle()
+                RoundedRectangle(cornerRadius: browser.prefs.sidebar || browser.shownSplit != nil ? Split.corner : 0,
+                                 style: .continuous)
                     .fill(Palette.ground.opacity(0.74))
-                    .ignoresSafeArea()
                     .onTapGesture { browser.dismiss() }
                     .transition(.opacity)
             }
 
-            OmniboxFieldHost(browser: browser, omnibox: browser.omnibox)
+            OmniboxFieldHost(browser: browser, omnibox: browser.omnibox, width: availableWidth - 48)
                 // Narrower over one half of a split than the page is wide.
                 .frame(maxWidth: Metrics.fieldWidth)
                 // The list hangs below the field rather than stacking with it,
@@ -41,7 +40,7 @@ struct Omnibox: View {
                 // Lifted a little above centre: dead centre reads as low,
                 // because the strip at the top isn't part of what the eye is
                 // measuring.
-                .padding(.bottom, 60)
+                .padding(.bottom, stacked ? 0 : 60)
         }
     }
 }
@@ -49,34 +48,50 @@ struct Omnibox: View {
 private struct OmniboxFieldHost: View {
     let browser: Browser
     let omnibox: OmniboxState
+    let width: CGFloat
 
     @State private var shake: CGFloat = 0
     @State private var refused = false
 
     var body: some View {
-        AddressField(
-            browser: browser,
-            completed: browser.completed,
-            typedCount: omnibox.typed.count,
-            focusRequest: omnibox.focusRequest,
-            openingNewTab: browser.openingNewTab
-        )
+        HStack(spacing: 10) {
+            Image(systemName: browser.openingNewTab ? "plus.square" : "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Palette.ink.opacity(0.65))
+                .frame(width: 20, height: 22)
+                .accessibilityHidden(true)
+                .onTapGesture { browser.askFocus() }
+            AddressField(
+                browser: browser,
+                completed: browser.completed,
+                typedCount: omnibox.typed.count,
+                focusRequest: omnibox.focusRequest,
+                openingNewTab: browser.openingNewTab,
+                compact: width < 300
+            )
+            .frame(maxWidth: .infinity)
+            if width >= 420, browser.prefs.usesAgent, !browser.consulting, omnibox.typed.isEmpty {
+                Button { browser.ask("") } label: {
+                    HStack(spacing: 6) {
+                        Text("Ask graff").font(.system(size: 12, weight: .medium))
+                        ShortcutBadge(keys: "⌘↩")
+                    }
+                    .foregroundStyle(Palette.ink.opacity(0.68))
+                    .fixedSize()
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open graff")
+                .help("Open graff, or type a question and press ⌘↩")
+            }
+        }
         .frame(height: 22)
-        .padding(.horizontal, 22)
+        .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .background {
-            ZStack {
-                // A slow, almost invisible breath under the field. It is
-                // the only thing on an empty tab, and a thing that never
-                // moves at all reads as a picture of an app rather than
-                // an app. Kept outside any SwiftUI `.shadow` so Core Animation
-                // owns the glow without an offscreen pass.
-                Breath()
-
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Palette.ground)
-                    .shadow(color: .black.opacity(0.06), radius: 24, y: 8)
-            }
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Palette.ground)
+                .shadow(color: .black.opacity(0.08), radius: 14, y: 5)
         }
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -278,76 +293,6 @@ private struct OmniboxRow: View {
         }
 }
 
-/// The breath under the field: a soft shape of ink, blurred, moved by Core
-/// Animation. Animated by SwiftUI, it was drawn again on the main thread
-/// every frame for as long as an empty tab was showing — 18% of a core with
-/// the window doing nothing (24 Sep 2026). As a layer's shadow, breathed by
-/// Core Animation, it is played in the render server and costs the app
-/// nothing; and it is a layer, not a second SwiftUI view to build before
-/// the first frame.
-private struct Breath: NSViewRepresentable {
-    /// As dark as the shape it replaces, 5% ink blurred by 26: a shadow of
-    /// the same radius comes out at 0.7 of the darkness at equal strength,
-    /// measured on pictures of both (24 Sep 2026), so 7%.
-    static let strength: Swift.Float = 0.07
-
-    func makeNSView(context: Context) -> NSView { Lung() }
-    func updateNSView(_ view: NSView, context: Context) {}
-
-    private final class Lung: NSView {
-        private let glow = CALayer()
-        private var breathed: CGSize = .zero
-
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            wantsLayer = true
-            glow.shadowOpacity = Breath.strength
-            glow.shadowOffset = .zero
-            glow.shadowRadius = 26
-            layer?.addSublayer(glow)
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError() }
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        /// The ink is the look's: light on a dark window, dark on a light one.
-        override func viewDidChangeEffectiveAppearance() {
-            super.viewDidChangeEffectiveAppearance()
-            effectiveAppearance.performAsCurrentDrawingAppearance { glow.shadowColor = Palette.NS.ink.cgColor }
-        }
-
-        override func layout() {
-            super.layout()
-            guard bounds.size != breathed, bounds.width > 0 else { return }
-            breathed = bounds.size
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            glow.bounds = bounds
-            glow.position = CGPoint(x: bounds.midX, y: bounds.midY)
-            glow.shadowPath = CGPath(roundedRect: bounds, cornerWidth: 26, cornerHeight: 26, transform: nil)
-            effectiveAppearance.performAsCurrentDrawingAppearance { glow.shadowColor = Palette.NS.ink.cgColor }
-            CATransaction.commit()
-            // From 0.97 to 1.03, from 0.65 to full, 2.6 s each way, for as
-            // long as the field is there.
-            let size = CABasicAnimation(keyPath: "transform.scale")
-            size.fromValue = 0.97
-            size.toValue = 1.03
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0.65
-            fade.toValue = 1.0
-            let both = CAAnimationGroup()
-            both.animations = [size, fade]
-            both.duration = 2.6
-            both.autoreverses = true
-            both.repeatCount = .infinity
-            both.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            glow.add(both, forKey: "breath")
-        }
-    }
-}
-
 /// NSTextField subclass that notifies its coordinator the instant AppKit
 /// attaches it to a window, eliminating the SwiftUI mount race where ⌘L
 /// requested focus before `field.window` existed.
@@ -374,6 +319,12 @@ struct AddressField: NSViewRepresentable {
     let typedCount: Int
     let focusRequest: Int
     let openingNewTab: Bool
+    let compact: Bool
+
+    private var prompt: String {
+        if compact { return openingNewTab ? "Open in new tab" : "Search or enter URL" }
+        return openingNewTab ? "Search or open in a new tab" : "Search or enter an address"
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(browser: browser) }
 
@@ -393,20 +344,20 @@ struct AddressField: NSViewRepresentable {
         field.cell?.wraps = false
         // SwiftUI picks its own colour for a placeholder, and on a pale ground
         // that colour was near-white.
-        let placeholderText = openingNewTab
-            ? "Open in a new tab, or ask graff"
-            : "Enter a web address, or ask graff"
-        context.coordinator.lastOpeningNewTab = openingNewTab
-        field.placeholderAttributedString = Self.placeholder(placeholderText)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        updatePrompt(field, context: context)
         return field
     }
 
-    private static func placeholder(_ text: String) -> NSAttributedString {
-        NSAttributedString(
-            string: text,
+    private func updatePrompt(_ field: NSTextField, context: Context) {
+        guard context.coordinator.lastPrompt != prompt else { return }
+        context.coordinator.lastPrompt = prompt
+        field.setAccessibilityLabel(prompt)
+        field.placeholderAttributedString = NSAttributedString(
+            string: prompt,
             attributes: [
                 .font: NSFont.systemFont(ofSize: 15.5),
-                .foregroundColor: NSColor(Palette.ink.opacity(0.3)),
+                .foregroundColor: Palette.NS.ink.withAlphaComponent(0.65),
             ]
         )
     }
@@ -414,13 +365,7 @@ struct AddressField: NSViewRepresentable {
     func updateNSView(_ field: NSTextField, context: Context) {
         let coordinator = context.coordinator
         coordinator.browser = browser
-
-        if coordinator.lastOpeningNewTab != openingNewTab {
-            coordinator.lastOpeningNewTab = openingNewTab
-            field.placeholderAttributedString = Self.placeholder(
-                openingNewTab ? "Open in a new tab, or ask graff" : "Enter a web address, or ask graff"
-            )
-        }
+        updatePrompt(field, context: context)
 
         let needsFocus = coordinator.answered != focusRequest
         if needsFocus {
@@ -455,7 +400,7 @@ struct AddressField: NSViewRepresentable {
         /// The last value pushed in from the browser side, so an update can
         /// tell a change worth applying from one it made itself.
         var synced = ""
-        var lastOpeningNewTab: Bool?
+        var lastPrompt: String?
 
         /// A backspace has to be allowed to actually take a letter off. Without
         /// this the field puts the same letter straight back as a completion
