@@ -92,6 +92,7 @@ final class AgentBrowserChat: ObservableObject {
         generation = UUID()
         work?.cancel(); work = nil
         on = false; connected = false; status = "Off"
+        agent?.retryTabSwitch()
         conversation = nil; sessionURL = nil; key = nil
         sent = [:]; state = Data()
         guard !oldDevice.isEmpty, let oldKey else { return }

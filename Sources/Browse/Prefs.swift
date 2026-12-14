@@ -359,7 +359,19 @@ final class Preferences: ObservableObject {
     /// other apps name, rather than only the browser's tools and its own.
     /// Off: each of those is a process, for every chat (see Agent.environment).
     @Published var agentAllTools: Bool {
-        didSet { store.set(agentAllTools, forKey: "agent.alltools") }
+        didSet {
+            store.set(agentAllTools, forKey: "agent.alltools")
+            if oldValue != agentAllTools { AgentEngine.shared.shutdownAll() }
+        }
+    }
+    /// Individual servers belong to this Mac. Never copy their paths into a
+    /// project's .mcp.json or into another app's configuration.
+    @Published var agentMCPServers: [AgentMCPServer] {
+        didSet {
+            guard oldValue != agentMCPServers else { return }
+            store.set(try? JSONEncoder().encode(agentMCPServers), forKey: "agent.mcpServers")
+            AgentEngine.shared.shutdownAll()
+        }
     }
     /// History and bookmarks sealed and kept in step across the Macs signed
     /// in to CodeGraff (see Sync.swift). Off unless switched on.
@@ -384,6 +396,9 @@ final class Preferences: ObservableObject {
     }
     @Published var agentDrafts: Bool {
         didSet { store.set(agentDrafts, forKey: "agent.drafts") }
+    }
+    @Published var agentTabChats: Bool {
+        didSet { store.set(agentTabChats, forKey: "agent.tabChats") }
     }
     /// Selected ACP agent backend (`graff`, `antigravity`, `opencode`, `gemini`, `pi`).
     @Published var agentBackend: String {
@@ -587,6 +602,8 @@ final class Preferences: ObservableObject {
         usesAgent = store.object(forKey: "agent") as? Bool ?? true
         shareStats = store.bool(forKey: "stats.share")
         agentAllTools = store.bool(forKey: "agent.alltools")
+        let savedServers = store.data(forKey: "agent.mcpServers") ?? Data()
+        agentMCPServers = AgentMCPServer.validated((try? JSONDecoder().decode([AgentMCPServer].self, from: savedServers)) ?? [])
         let chosenTheme = store.string(forKey: "theme") ?? Themes.plain.id
         theme = chosenTheme
         // Before anything is drawn, so nothing is drawn twice.
@@ -595,6 +612,7 @@ final class Preferences: ObservableObject {
         agentSelection = store.object(forKey: "agent.selection") as? Bool ?? false
         agentTasks = store.bool(forKey: "agent.tasks")
         agentDrafts = store.bool(forKey: "agent.drafts")
+        agentTabChats = store.bool(forKey: "agent.tabChats")
         sync = store.bool(forKey: "sync.on")
         syncPasswords = store.bool(forKey: "sync.passwords")
         agentBackend = store.string(forKey: "agent.backend") ?? "graff"

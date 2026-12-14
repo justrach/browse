@@ -6,6 +6,30 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Added
+
+- **MCP tools** in the agent menu checks the browser connection and groups the available tools by task. Search by action or tool name with ⌘F. Under **Servers**, add a URL or local command, or choose the Figma Desktop preset. Changes apply to new chats and reconnects.
+- **Connected apps** opens CodeGraff for direct pairing on this Mac, offers setup commands for Codex and Claude Code, and provides JSON for other clients. Review permissions or revoke a pairing from the app’s own page. The MCP helper skips a redundant pairing check on subsequent calls.
+- The agent sidebar can keep a conversation and draft per tab. Choose **Shared › Separate per tab** to turn it on. Pinned conversations stay in view, and active work finishes before the sidebar switches chats.
+- Type `$` to insert reusable instructions into a draft. With Task library enabled, select text on a webpage and choose a saved task to review the instructions and excerpt together.
+- The Sources menu on a reply reopens pages the agent visited. Open **Agent pages** to preview sites that are still open.
+
+### Fixed
+
+- Failed MCP startup now offers a retry. Concurrent requests share one pairing prompt, and switching off Connected apps blocks existing clients even when the sidebar stays open.
+- Per-tab drafts respect the saved preference on launch. Images, mentions, excerpts and the page toggle stay with their draft. Opening the sidebar in the background leaves keyboard focus on the page.
+- Inactive tabs can sleep again. Memory cleanup counts the tabs that actually went to sleep and leaves drafts, sign-ins and pages waiting for a retry open.
+- Links that launch browse now respect the Little Window preference. When several links arrive together at launch, the first keeps focus and the rest open in background tabs.
+- Sites can detect when passkeys are disabled and no extension can handle them. Switching away from a private tab keeps its identifier out of extension events when private access is off.
+- Search suggestions preserve plus signs in terms such as C++.
+
+### Improved
+
+- Ordinary clicks skip password field scans, and focusing a sign-in field reuses the same layout check. Browse starts watching for stylesheet changes only when a page needs it.
+- The agent sidebar reuses activity details between timer updates. Connected apps spend less time rechecking pairings and cleaning up old requests.
+- The rounded sidebar has a smaller completion message. The `@` picker puts matching pages ahead of groups, shows how many tabs each group adds and omits private tabs.
+- The address field keeps just the best matching searches while you type. Equally ranked results stay in a consistent order.
+
 ## 1.14.12 — 14 December 2026
 
 ### Fixed
@@ -427,8 +451,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ### Added
 
-- **Compact top address bar (Aside style)**: single-row top bar in sidebar and folded modes showing sidebar toggle (`⌘S`), navigation buttons, clickable `domain | page title` (`⌘L`), Passwords (`🔑`), Extensions (`🧩`), and a pinned top-right **`✦ Ask [⌘;]`** pill that adapts to page tint (toggleable in Settings › Tabs).
-- **Redesigned full-height Agent Sidebar & unified composer**: in sidebar/Aside-bar layouts, Codegraff spans full window height beside the page with a flush `52pt` draggable header, untruncated title, streamlined 4-icon controls, calm bottom-anchored empty state with full-width starter rows, and a single docked composer card unifying the slim page-context strip with the input and model picker.
+- **Compact top address bar**: single-row top bar in sidebar and folded modes showing sidebar toggle (`⌘S`), navigation buttons, clickable `domain | page title` (`⌘L`), Passwords (`🔑`), Extensions (`🧩`), and a pinned top-right **`✦ Ask [⌘;]`** pill that adapts to page tint (toggleable in Settings › Tabs).
+- **Redesigned full-height Agent Sidebar & unified composer**: with the sidebar or compact top bar, Codegraff spans full window height beside the page with a flush `52pt` draggable header, untruncated title, streamlined 4-icon controls, calm bottom-anchored empty state with full-width starter rows, and a single docked composer card unifying the slim page-context strip with the input and model picker.
 
 ### Performance
 

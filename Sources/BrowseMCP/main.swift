@@ -7,7 +7,7 @@ import Network
 //
 // Bridges any MCP coding agent (Antigravity, Claude Code, Codex, Cursor, etc.)
 // to a running browse.app using browse's signed Connected Apps protocol
-// (v1-p256-sig). On first tool use, browse pops up its 6-digit pairing dialog
+// (v1-p256-sig). On first tool discovery or use, browse opens a pairing dialog
 // where you choose scopes (including whether the agent may inspect/screenshot
 // your open tabs).
 //
@@ -44,7 +44,8 @@ struct BrowseMCP {
                 return try await bridge.listTools()
             } catch {
                 log("tools/list error: \(error.localizedDescription)")
-                return .init(tools: [])
+                // Clients cache a successful empty catalog, even after browse opens.
+                throw MCPError.serverError(code: -32010, message: error.localizedDescription)
             }
         }
 
@@ -157,6 +158,7 @@ private struct Config: Sendable {
 
 private enum BridgeError: LocalizedError {
     case notRunning
+    case pairingRemoved
     case pairingFailed(String)
     case httpError(Int, String)
     case untrustedResponse
@@ -165,7 +167,9 @@ private enum BridgeError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notRunning:
-            return "browse isn't accepting connected apps right now. Open browse and turn on Settings › Agent › Connected apps."
+            return "Open browse, turn on Settings › Agent › Connected apps, then reconnect your MCP client."
+        case .pairingRemoved:
+            return "This pairing is no longer valid. Run browse-mcp with --pair-only and the same --name to request access again."
         case .pairingFailed(let msg):
             return "Could not pair with browse: \(msg)"
         case .httpError(let code, let msg):
@@ -187,6 +191,7 @@ private struct Endpoint {
 private struct ClientState: Codable {
     var key: String
     var clientID: String?
+    var pendingNonce: String?
 }
 
 private actor BrowseBridge {
@@ -194,28 +199,48 @@ private actor BrowseBridge {
     private var state: ClientState
     private var privateKey: P256.Signing.PrivateKey
     private var rpcID = 0
+    private var pairing: Task<Void, Error>?
+    private var verifiedClientID: String?
 
     init(config: Config) {
         self.config = config
-        if let data = try? Data(contentsOf: config.clientStateFile),
-           let loaded = try? JSONDecoder().decode(ClientState.self, from: data),
-           let raw = Data(base64Encoded: loaded.key),
-           let key = try? P256.Signing.PrivateKey(rawRepresentation: raw) {
+        if let (loaded, key) = Self.savedClient(at: config.clientStateFile) {
             self.state = loaded
             self.privateKey = key
         } else {
             let key = P256.Signing.PrivateKey()
             self.privateKey = key
             self.state = ClientState(key: key.rawRepresentation.base64EncodedString(), clientID: nil)
-            Self.persist(self.state, to: config.clientStateFile)
         }
     }
 
-    private static func persist(_ state: ClientState, to file: URL) {
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(state) {
-            try? data.write(to: file, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    private static func savedClient(at file: URL) -> (ClientState, P256.Signing.PrivateKey)? {
+        guard let data = try? Data(contentsOf: file),
+              let loaded = try? JSONDecoder().decode(ClientState.self, from: data),
+              let raw = Data(base64Encoded: loaded.key),
+              let key = try? P256.Signing.PrivateKey(rawRepresentation: raw) else { return nil }
+        return (loaded, key)
+    }
+
+    @discardableResult
+    private func restoreClient(approvedOnly: Bool = false, excluding rejected: String? = nil) -> Bool {
+        guard let (saved, key) = Self.savedClient(at: config.clientStateFile),
+              rejected == nil || saved.clientID != rejected,
+              !approvedOnly || saved.pendingNonce == nil,
+              state.clientID == nil || (saved.clientID != nil && saved.clientID != state.clientID) else { return false }
+        state = saved
+        privateKey = key
+        return true
+    }
+
+    private func saveClient() throws {
+        let file = config.clientStateFile
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(state).write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        } catch {
+            throw BridgeError.pairingFailed("could not save the client key. Check write access to browse’s Application Support folder and retry.")
         }
     }
 
@@ -231,21 +256,84 @@ private actor BrowseBridge {
     }
 
     func ensurePaired() async throws {
-        let endpoint = try discover()
-        if state.clientID != nil {
-            let (status, trusted) = try await signedPOST("/pair/status", body: Data("{}".utf8), endpoint: endpoint)
-            if trusted, status.status == 200,
-               let dict = status.json, dict["status"] as? String == "paired" {
-                return
-            }
-            // Revoked or expired — pair cleanly again.
-            state.clientID = nil
-            Self.persist(state, to: config.clientStateFile)
-        }
-        try await pair(endpoint: endpoint)
+        // Every /mcp request still checks the current grant and scopes in
+        // Browse. Once verified, skip the extra key read and status round trip.
+        if let verifiedClientID, verifiedClientID == state.clientID { return }
+        // MCP can dispatch tools/list and resources/read at the same time.
+        // Let them share one confirmation and, importantly, one refusal.
+        if let pairing { return try await pairing.value }
+        let task = Task { try await self.checkPairing() }
+        pairing = task
+        defer { pairing = nil }
+        try await task.value
     }
 
-    private func pair(endpoint: Endpoint) async throws {
+    private func checkPairing() async throws {
+        // The client can start just before browse publishes its listening port.
+        for _ in 0..<5 {
+            if FileManager.default.fileExists(atPath: config.connectFile.path) { break }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        let endpoint = try discover()
+        // A foreground --pair-only may have paired this name since we started.
+        if state.clientID == nil { restoreClient() }
+        var waiting = false
+        var rejected: String?
+        for _ in 0..<250 {
+            if state.clientID == nil {
+                try await beginPairing(endpoint: endpoint, excluding: rejected)
+            }
+            let (reply, trusted) = try await signedPOST("/pair/status", body: Data("{}".utf8), endpoint: endpoint)
+            guard trusted else { throw BridgeError.untrustedResponse }
+            let phase = (reply.status == 200 ? reply.json?["status"] : reply.json?["error"]) as? String
+            switch (reply.status, phase) {
+            case (200, "paired"):
+                if state.pendingNonce != nil {
+                    state.pendingNonce = nil
+                    try saveClient()
+                }
+                verifiedClientID = state.clientID
+                return
+            case (200, "pending"):
+                // A restarted client can still show and confirm the original code.
+                if !waiting, let nonce = state.pendingNonce {
+                    showCode(nonce: nonce, endpoint: endpoint)
+                }
+                waiting = true
+                try await Task.sleep(for: .milliseconds(500))
+            case (401, "connected_apps_off"):
+                throw BridgeError.notRunning
+            case (200, "declined"), (200, "expired"), (401, "unknown_client"):
+                // Another process may have obtained a fresh grant for this
+                // name while we were polling an earlier one.
+                if phase == "unknown_client", restoreClient() {
+                    waiting = false
+                    continue
+                }
+                let wasPending = waiting || state.pendingNonce != nil
+                if !wasPending, phase != "declined" {
+                    // Keep the old id on disk until a deliberate pairing
+                    // succeeds. A revoked grant is not a first launch.
+                    guard config.pairOnly else { throw BridgeError.pairingRemoved }
+                    rejected = state.clientID
+                    state.clientID = nil
+                    continue
+                }
+                state.clientID = nil
+                state.pendingNonce = nil
+                try saveClient()
+                if phase == "declined" {
+                    throw BridgeError.pairingFailed("the connection was declined. Reconnect your MCP client to request access again.")
+                }
+                throw BridgeError.pairingFailed("the request expired. Reconnect your MCP client and verify the code in browse.")
+            default:
+                throw BridgeError.pairingFailed("browse could not verify this client. Reconnect with the same --name and try again.")
+            }
+        }
+        throw BridgeError.pairingFailed("timed out. Run browse-mcp with --pair-only and the same --name, then verify the code in browse.")
+    }
+
+    private func beginPairing(endpoint: Endpoint, excluding rejected: String?) async throws {
         let nonce = Self.randomHex(bytes: 16)
         let payload: [String: Any] = [
             "client_key": privateKey.publicKey.x963Representation.base64EncodedString(),
@@ -260,46 +348,46 @@ private actor BrowseBridge {
               let clientID = dict["client_id"] as? String,
               dict["browse_key"] as? String == endpoint.browseKey.base64EncodedString()
         else {
-            throw BridgeError.pairingFailed(String(data: reply.body, encoding: .utf8) ?? "status \(reply.status)")
+            switch reply.status {
+            case 403: throw BridgeError.notRunning
+            case 409:
+                // Two processes may have started before either saved the ID.
+                // Only resume a request for this name, via signed /pair/status.
+                for _ in 0..<5 {
+                    try await Task.sleep(for: .milliseconds(100))
+                    restoreClient(excluding: rejected)
+                    if state.clientID != nil { return }
+                }
+                throw BridgeError.pairingFailed("another request is open. Finish or dismiss it in browse, then reconnect your MCP client.")
+            case 400: throw BridgeError.pairingFailed("use a --name between 1 and 64 characters and try again.")
+            default: throw BridgeError.pairingFailed("unexpected reply. Restart browse and reconnect your MCP client.")
+            }
         }
 
+        state.clientID = clientID
+        state.pendingNonce = nonce
+        try saveClient()
+    }
+
+    private func showCode(nonce: String, endpoint: Endpoint) {
         let nonceBytes = Self.hexBytes(nonce)
         let digest = Array(SHA256.hash(data: endpoint.browseKey + privateKey.publicKey.x963Representation + nonceBytes))
         let number = (UInt32(digest[0]) << 24 | UInt32(digest[1]) << 16 | UInt32(digest[2]) << 8 | UInt32(digest[3])) % 1_000_000
         let code = String(format: "%06u", number)
         log("Pairing with browse — verify code \(code) in browse's window and click Connect.")
-
-        state.clientID = clientID
-        Self.persist(state, to: config.clientStateFile)
-
-        for _ in 0..<125 {
-            let (status, trusted) = try await signedPOST("/pair/status", body: Data("{}".utf8), endpoint: endpoint)
-            guard trusted else { throw BridgeError.untrustedResponse }
-            let phase = status.json?["status"] as? String ?? "unknown"
-            if phase == "paired" {
-                log("Paired with browse.")
-                return
-            }
-            if phase != "pending" {
-                state.clientID = nil
-                Self.persist(state, to: config.clientStateFile)
-                throw BridgeError.pairingFailed(phase)
-            }
-            try await Task.sleep(nanoseconds: 1_000_000_000)
-        }
-        state.clientID = nil
-        Self.persist(state, to: config.clientStateFile)
-        throw BridgeError.pairingFailed("timed out waiting for confirmation in browse")
     }
 
     func listTools() async throws -> ListTools.Result {
         let result = try await forwardRPC(method: "tools/list", params: [:])
         guard let rawTools = result["tools"] as? [[String: Any]] else {
-            return .init(tools: [])
+            throw BridgeError.badResponse("missing tool list. Reconnect your MCP client.")
         }
         let tools: [Tool] = rawTools.compactMap { item in
             guard let name = item["name"] as? String else { return nil }
-            let description = item["description"] as? String ?? ""
+            var description = item["description"] as? String ?? ""
+            if name == "open_tab" {
+                description += " Requires permission to use the user's tabs. Use open for your own page."
+            }
             let schema = Self.toMCPValue(item["inputSchema"] ?? ["type": "object"])
             return Tool(
                 name: name,
@@ -389,6 +477,8 @@ private actor BrowseBridge {
 
     private func forwardRPC(method: String, params: [String: Any], retried: Bool = false) async throws -> [String: Any] {
         try await ensurePaired()
+        // A cancelled call must not run when a shared pairing completes later.
+        try Task.checkCancellation()
         let endpoint = try discover()
         rpcID += 1
         let message: [String: Any] = [
@@ -400,22 +490,35 @@ private actor BrowseBridge {
         let body = try JSONSerialization.data(withJSONObject: message)
         let reply: HTTPReply
         let trusted: Bool
+        let requestedID = state.clientID
         do {
-            (reply, trusted) = try await signedPOST("/mcp", body: body, endpoint: endpoint)
+            (reply, trusted) = try await signedPOST("/mcp", body: body, endpoint: endpoint,
+                                                    timeout: method == "tools/list" ? 10 : nil)
         } catch {
-            // If browse restarted on a new port, re-read connect.json and retry once.
-            if !retried {
+            // Re-read discovery after a restart. Never replay a tool call
+            // after a lost response: it may already have acted on the page.
+            if method == "tools/list", !retried {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 return try await forwardRPC(method: method, params: params, retried: true)
             }
+            if method == "tools/call" {
+                throw BridgeError.badResponse("The connection was lost. Check the page before trying the action again.")
+            }
             throw BridgeError.notRunning
         }
-        if reply.status == 401, !retried {
-            state.clientID = nil
-            Self.persist(state, to: config.clientStateFile)
-            return try await forwardRPC(method: method, params: params, retried: true)
-        }
         guard trusted else { throw BridgeError.untrustedResponse }
+        if reply.status == 401, let refusal = reply.json?["error"] as? String {
+            if refusal == "connected_apps_off" { throw BridgeError.notRunning }
+            if refusal == "unknown_client" {
+                if verifiedClientID == requestedID { verifiedClientID = nil }
+                // A separate --pair-only process may already have replaced
+                // this grant. Never overwrite its file or repeat an action.
+                guard method == "tools/list", !retried,
+                      state.clientID != requestedID || restoreClient(approvedOnly: true)
+                else { throw BridgeError.pairingRemoved }
+                return try await forwardRPC(method: method, params: params, retried: true)
+            }
+        }
         if reply.status == 403, let dict = reply.json, let err = dict["error"] as? String {
             throw BridgeError.httpError(403, Self.explainRefusal(err, dict))
         }
@@ -440,7 +543,8 @@ private actor BrowseBridge {
             let setting: String
             switch scope {
             case "act-user-tabs": setting = "“Read and act in your tabs”"
-            case "act-own-pages": setting = "“Open pages of its own and act in them”"
+            case "read": setting = "“Read the web and list tab titles and URLs”"
+            case "act-own-pages": setting = "“Act in its own pages with your sign-ins”"
             case "run-js": setting = "“Run scripts in its pages”"
             default: setting = "the required scope (\(scope))"
             }
@@ -463,7 +567,7 @@ private actor BrowseBridge {
         var json: [String: Any]? { (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] }
     }
 
-    private func signedPOST(_ path: String, body: Data, endpoint: Endpoint) async throws -> (HTTPReply, Bool) {
+    private func signedPOST(_ path: String, body: Data, endpoint: Endpoint, timeout: TimeInterval? = 5) async throws -> (HTTPReply, Bool) {
         let clientID = state.clientID ?? ""
         let stamp = Int64(Date().timeIntervalSince1970 * 1000)
         let nonce = Self.randomHex(bytes: 16)
@@ -476,7 +580,7 @@ private actor BrowseBridge {
             "X-Nonce": nonce,
             "X-Signature": signature,
         ]
-        let reply = try await rawPOST(path, body: body, headers: headers, endpoint: endpoint)
+        let reply = try await rawPOST(path, body: body, headers: headers, endpoint: endpoint, timeout: timeout)
         let expected = "\(Self.hex(SHA256.hash(data: reply.body)))|\(nonce)"
         let trusted = reply.headers["x-signature"]
             .flatMap { Data(base64Encoded: $0) }
@@ -490,8 +594,8 @@ private actor BrowseBridge {
     /// Fresh TCP loopback HTTP/1.1 POST per request — AgentTools closes each
     /// connection after replying, which makes URLSession's keep-alive pool drop
     /// follow-up requests with "The network connection was lost".
-    private func rawPOST(_ path: String, body: Data, headers: [String: String], endpoint: Endpoint) async throws -> HTTPReply {
-        guard let port = NWEndpoint.Port(rawValue: UInt16(endpoint.port)) else {
+    private func rawPOST(_ path: String, body: Data, headers: [String: String], endpoint: Endpoint, timeout: TimeInterval? = 5) async throws -> HTTPReply {
+        guard let number = UInt16(exactly: endpoint.port), number > 0, let port = NWEndpoint.Port(rawValue: number) else {
             throw BridgeError.notRunning
         }
         var head = "POST \(path) HTTP/1.1\r\nHost: 127.0.0.1:\(endpoint.port)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n"
@@ -502,9 +606,12 @@ private actor BrowseBridge {
             let conn = NWConnection(host: .ipv4(.loopback), port: port, using: .tcp)
             var finished = false
             var collected = Data()
+            var deadline: DispatchWorkItem?
             func finish(_ result: Result<Data, Error>) {
                 guard !finished else { return }
                 finished = true
+                deadline?.cancel()
+                deadline = nil
                 conn.cancel()
                 done.resume(with: result)
             }
@@ -529,11 +636,19 @@ private actor BrowseBridge {
                         if let err { finish(.failure(err)); return }
                         receiveMore()
                     })
-                case .failed(let err):
-                    finish(.failure(err))
+                case .waiting, .failed:
+                    // A stale connect.json can point to a port that no longer listens.
+                    finish(.failure(BridgeError.notRunning))
                 default:
                     break
                 }
+            }
+            // Bound pairing, listing and shutdown at a stale endpoint.
+            // Tool calls can span several page loads and user confirmations.
+            if let timeout {
+                let work = DispatchWorkItem { finish(.failure(BridgeError.notRunning)) }
+                deadline = work
+                Self.netQueue.asyncAfter(deadline: .now() + timeout, execute: work)
             }
             conn.start(queue: Self.netQueue)
         }

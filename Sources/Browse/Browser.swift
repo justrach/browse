@@ -111,7 +111,7 @@ final class Browser: NSObject, ObservableObject {
             pageSelection = nil
             let nextHue = (prefs.sideTint || prefs.tintedTitleBar) ? active?.hue : nil
             if activeHue != nextHue { activeHue = nextHue }
-            if prefs.agentDrafts, agentLoaded { agent.moveDraft(to: active) }
+            if agentLoaded { agent.moveDraft(to: active) }
             if fieldShowing || summoning { guess() }
             // Another tab picked, opened or come to the front while the talk
             // fills the stage is a page wanted: the stage goes back to it.
@@ -263,7 +263,9 @@ final class Browser: NSObject, ObservableObject {
     lazy var agent: Agent = {
         agentLoaded = true
         AgentTools.shared.browser = self
-        return Agent(prefs: prefs)
+        let agent = Agent(prefs: prefs)
+        agent.configureTabs(drafts: prefs.agentDrafts, chats: prefs.agentTabChats, page: active)
+        return agent
     }()
     /// Its column, down the right — only when asked for by the door in the
     /// talk's head. Codegraff fills the stage otherwise.
@@ -431,6 +433,11 @@ final class Browser: NSObject, ObservableObject {
         if !consulting { takeStage() }
         else { focusAgent() }
         guard !text.isEmpty else { return }
+        if agent.waitingForTab {
+            agent.prepareDraft(text)
+            announce("Finish the other chat before sending")
+            return
+        }
         agent.draft = text
         // Still busy with the last one: the words wait in its field.
         guard agent.canSend else { return }
@@ -444,6 +451,10 @@ final class Browser: NSObject, ObservableObject {
     func talk(about tab: Tab, task: String? = nil) {
         if !prefs.usesAgent { prefs.usesAgent = true }
         if activeID != tab.id { select(tab) }
+        guard !agent.waitingForTab else {
+            announce("Finish the other chat before starting work on this page")
+            return
+        }
         prepareActivePagesForLiveResize()
         withAnimation(Motion.panelSlide) {
             consulting = true
@@ -565,7 +576,7 @@ final class Browser: NSObject, ObservableObject {
     /// the Codegraff column so the user can ask about or compare the whole group.
     func askAgentAboutGroup(_ groupID: UUID) {
         if !prefs.usesAgent { prefs.usesAgent = true }
-        let members = tabs.filter { $0.userGroupID == groupID && !$0.isBlank }
+        let members = tabs.filter { $0.userGroupID == groupID && AgentMention.eligible($0) }
         guard !members.isEmpty else {
             announce("Group has no open pages to attach")
             return
@@ -2389,11 +2400,11 @@ final class Browser: NSObject, ObservableObject {
                 if agentLoaded { agent.shutDown() }
             }
             .store(in: &bag)
-        prefs.$agentDrafts
+        prefs.$agentDrafts.combineLatest(prefs.$agentTabChats)
             .dropFirst()
-            .sink { [weak self] on in
+            .sink { [weak self] drafts, chats in
                 guard let self else { return }
-                if agentLoaded { agent.separateDrafts(on, page: active) }
+                if agentLoaded { agent.configureTabs(drafts: drafts, chats: chats, page: active) }
             }
             .store(in: &bag)
         // Spaces turned off: back to the first, whose tabs are the ones there
@@ -2851,7 +2862,7 @@ final class Browser: NSObject, ObservableObject {
                 adopt(fresh)
                 tabs = [fresh]
                 activeID = fresh.id
-                if prefs.agentDrafts, agentLoaded { agent.forgetDraft(tab.id) }
+                if agentLoaded { agent.forgetDraft(tab.id) }
                 typed = ""
             }
             return
@@ -2874,7 +2885,7 @@ final class Browser: NSObject, ObservableObject {
             // instead of sitting there blank until a manual reload.
             select(partner ?? tabs[min(index, tabs.count - 1)])
         }
-        if prefs.agentDrafts, agentLoaded { agent.forgetDraft(tab.id) }
+        if agentLoaded { agent.forgetDraft(tab.id) }
         rememberSession()
     }
 
@@ -3089,6 +3100,7 @@ final class Browser: NSObject, ObservableObject {
         fresh.go(to: url)
         if wasActive { activeID = fresh.id }
         tab.close()
+        if agentLoaded { agent.forgetDraft(tab.id) }
         rememberSession()
     }
 
@@ -3750,8 +3762,9 @@ final class Browser: NSObject, ObservableObject {
         for s in exactHostSites { add(siteAction(s)) }
 
         // Dia-style inline `/skill` or direct "Ask graff" inside ⌘K when Agent is on.
-        if prefs.usesAgent, directURL == nil {
-            if let matchedSkill = DiaSkill.expand(q, customTasks: agent.tasks.all) {
+        if prefs.usesAgent, directURL == nil, q.hasPrefix("/") {
+            let custom = prefs.agentTasks ? AgentTasks.shared.all : []
+            if let matchedSkill = DiaSkill.expand(q, customTasks: custom) {
                 actions.insert(SwitcherAction(
                     id: "ask-skill:\(q)",
                     kind: .ask,
@@ -3760,9 +3773,9 @@ final class Browser: NSObject, ObservableObject {
                     url: URL(fileURLWithPath: "/"),
                     prompt: q
                 ), at: 0)
-            } else if q.hasPrefix("/") {
+            } else {
                 let needle = String(q.dropFirst()).lowercased()
-                let skills = DiaSkill.all(customTasks: agent.tasks.all).filter {
+                let skills = DiaSkill.all(customTasks: custom).filter {
                     needle.isEmpty || $0.slug.hasPrefix(needle) || $0.slug.contains(needle)
                 }
                 for skill in skills.prefix(3) where actions.count < limit {
@@ -4053,6 +4066,7 @@ final class Browser: NSObject, ObservableObject {
             if var row = parked[space.id] {
                 row.tabs.removeAll { $0.id == item.tab.id }
                 item.tab.close()
+                if agentLoaded { agent.forgetDraft(item.tab.id) }
                 parked[space.id] = row
             }
         } else {

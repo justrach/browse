@@ -519,9 +519,8 @@ struct ContentView: View {
                     .transition(.opacity)
             }
 
-            // Codegraff sits cleanly down the right edge (flush hairline column
-            // in classic top-tab mode, matching 10pt squircle card beside AsideBar
-            // or Full Screen, or elevated overlay drawer on narrow windows).
+            // The rounded column docks beside the page or floats over a
+            // narrow window as a drawer.
             // Kept warm after first open so repeated ⌘; toggles glide on a pure
             // GPU `.offset` without rebuilding `NanoTextView` or re-laying out
             // the transcript.
@@ -1460,6 +1459,10 @@ struct ContentView: View {
     private static var lastAgentToggleTimestamp: TimeInterval = -1
 
     private func take(_ event: NSEvent) -> Bool {
+        // Let the active sheet handle its own Find, Escape and Return.
+        // Otherwise searching MCP tools opens Find on the page underneath.
+        if let panel = AgentMCPPanel.host, let target = event.window,
+           target === panel || target.sheetParent === panel { return false }
         // While recording a custom shortcut in Settings › Shortcuts, let the recorder have every key.
         if ShortcutStore.shared.recording { return false }
         // A small window's keys are its own (see Little.swift).
@@ -1919,6 +1922,7 @@ private struct PaneTransientOverlays: View {
             .overlay(alignment: .topLeading) {
                 if let selection, selection.tabID == tab.id {
                     SelectionBar(
+                        browser: browser,
                         selection: selection,
                         viewport: tab.built?.bounds.size ?? .zero,
                         usesAgent: browser.prefs.usesAgent,

@@ -32,6 +32,9 @@ enum GoogleSuggestions {
             URLQueryItem(name: "client", value: "firefox"),
             URLQueryItem(name: "q", value: typed.trimmingCharacters(in: .whitespacesAndNewlines)),
         ]
+        // URLComponents leaves "+" untouched, but a form decoder reads it
+        // as a space. Otherwise a query like C++ comes back as a stale echo.
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = parts.url else { return nil }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
         request.httpShouldHandleCookies = false
@@ -40,11 +43,12 @@ enum GoogleSuggestions {
     }
 
     static func decode(_ data: Data, for typed: String) -> [String] {
+        let query = Searched.plain(typed)
         guard data.count <= maximumBytes,
               let payload = (try? JSONSerialization.jsonObject(with: data)) as? [Any],
               payload.count >= 2,
               let echoed = payload[0] as? String,
-              Searched.plain(echoed) == Searched.plain(typed),
+              Searched.plain(echoed) == query,
               let choices = payload[1] as? [String]
         else { return [] }
         var seen = Set<String>()
@@ -53,7 +57,7 @@ enum GoogleSuggestions {
             let text = choice.trimmingCharacters(in: .whitespacesAndNewlines)
             let key = Searched.plain(text)
             guard !key.isEmpty, text.count <= 120,
-                  key != Searched.plain(typed), seen.insert(key).inserted
+                  key != query, seen.insert(key).inserted
             else { continue }
             found.append(text)
             if found.count == maximumRows { break }

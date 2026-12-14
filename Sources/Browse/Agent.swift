@@ -712,7 +712,9 @@ final class Agent: ObservableObject {
         }
     }
 
-    @Published private(set) var phase: Phase = .asleep
+    @Published private(set) var phase: Phase = .asleep {
+        didSet { if phase != .working && phase != .starting { retryTabSwitch() } }
+    }
     @Published private(set) var entries: [Entry] = []
     @Published private(set) var asking: Ask?
     @Published private(set) var models: [Model] = []
@@ -739,30 +741,44 @@ final class Agent: ObservableObject {
         get { composer.text }
         set {
             composer.setProgrammatic(newValue)
-            let nonEmpty = !newValue.isEmpty
+            let nonEmpty = !newValue.isEmpty || !pendingImages.isEmpty
             if hasDraft != nonEmpty { hasDraft = nonEmpty }
         }
     }
     /// Called by the native AppKit editor on every keystroke.
     func syncDraftFromEditor(_ text: String) {
         composer.updateFromEditor(text)
-        let nonEmpty = !text.isEmpty
+        let nonEmpty = !text.isEmpty || !pendingImages.isEmpty
         if hasDraft != nonEmpty { hasDraft = nonEmpty }
     }
     @Published var passage: AgentPassage?
-    lazy var tasks = AgentTasks()
+    lazy var tasks = AgentTasks.shared
     lazy var browserChat = AgentBrowserChat(agent: self, prefs: prefs)
     /// Unsent words and excerpts stay in memory, including on private tabs.
     /// They are never added to history or written to a draft file.
     private struct Draft {
-        var text: String
+        var text = ""
         var passage: AgentPassage?
-        var withPage: Bool
+        var withPage = true
+        var images: [PastedImage] = []
+        var tabs: [Tab] = []
+        var history: [HistoryMention] = []
+        var isEmpty: Bool {
+            text.isEmpty && passage == nil && images.isEmpty && tabs.isEmpty && history.isEmpty
+        }
     }
     private var drafts: [UUID: Draft] = [:]
-    private var generalDraft = Draft(text: "", withPage: true)
-    private var draftTab: UUID?
+    private var generalDraft = Draft()
+    private(set) var draftTab: UUID?
     private var separatesDrafts = false
+
+    // Only the currently displayed chat owns an ACP connection. Tab associations
+    // last for this window, and use the existing chat store for completed turns.
+    private var separatesChats = false
+    private var tabChats: [UUID: UUID] = [:]
+    private(set) var chatTab: UUID?
+    @Published private(set) var waitingForTab = false
+    private var readingPrompts = 0
     /// A stopped conversation must not be revived by a page read or a
     /// graff lookup that finishes after shutdown (or a later restart).
     private var generation = UUID()
@@ -783,6 +799,10 @@ final class Agent: ObservableObject {
     @Published private(set) var availableBackends: [Backend] = [.graff]
     private var modelConfigID: String?
     private var pipe: AcpPipe?
+    private var launchOptions: AgentEngine.Launch?
+    var needsMCPReconnect: Bool {
+        started && launchOptions != AgentEngine.Launch(prefs, backend: backend)
+    }
     private var program: URL?
     private var session: String?
     /// A session to pick up again when graff comes back — after a change
@@ -837,7 +857,9 @@ final class Agent: ObservableObject {
         var history: [HistoryMention] = []
         var images: [PastedImage] = []
     }
-    @Published private(set) var queue: [Queued] = []
+    @Published private(set) var queue: [Queued] = [] {
+        didSet { if queue.isEmpty { retryTabSwitch() } }
+    }
 
     /// Images pasted, dropped, or picked into the composer for the next prompt.
     @Published private(set) var pendingImages: [PastedImage] = []
@@ -857,7 +879,10 @@ final class Agent: ObservableObject {
     }
 
     func clearImages() {
-        if !pendingImages.isEmpty { pendingImages.removeAll() }
+        if !pendingImages.isEmpty {
+            pendingImages.removeAll()
+            if composer.text.isEmpty { hasDraft = false }
+        }
     }
 
     /// A recently visited history item explicitly `@`-mentioned in the composer
@@ -918,39 +943,128 @@ final class Agent: ObservableObject {
     }
 
     func pin(_ tab: Tab?) {
+        if let tab {
+            guard !waitingForTab else { return }
+            if pinned !== tab { pinned = nil }
+            moveDraft(to: tab)
+            guard !waitingForTab else { return }
+        }
         pinned = tab
-        if separatesDrafts, let tab { draftTab = tab.id }
         if tab == nil { moveDraft(to: AgentTools.shared.browser?.active) }
     }
 
     /// Starters and saved tasks leave any words already typed intact.
     func prepareDraft(_ text: String) {
-        guard asking?.isQuestion != true else { return }
+        guard asking?.isQuestion != true || waitingForTab, composer.editingQueueID == nil else { return }
         draft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? text : draft + "\n\n" + text
     }
 
-    func separateDrafts(_ on: Bool, page: Tab?) {
-        separatesDrafts = on
-        drafts = [:]
-        generalDraft = Draft(text: "", withPage: true)
-        draftTab = (pinned ?? page)?.id
+    func configureTabs(drafts: Bool, chats: Bool, page: Tab?) {
+        let owner = (pinned ?? page)?.id
+        if separatesChats != chats {
+            separatesChats = chats
+            chatTab = chats ? owner : nil
+            tabChats.removeAll()
+            waitingForTab = false
+        }
+        if separatesDrafts != (drafts || chats) {
+            separatesDrafts = drafts || chats
+            if separatesDrafts {
+                // A previously parked draft may already belong to this tab.
+                // Keep the shared text available on the tab it came from.
+                if let owner, let saved = self.drafts.removeValue(forKey: owner), !saved.isEmpty {
+                    if let draftTab, draftTab != owner, !currentDraft.isEmpty {
+                        self.drafts[draftTab] = currentDraft
+                    }
+                    restoreDraft(saved)
+                }
+                draftTab = owner
+            }
+        }
+    }
+
+    private var currentDraft: Draft {
+        Draft(text: draft, passage: passage, withPage: withPage, images: pendingImages,
+              tabs: mentionedTabs, history: mentionedHistory)
+    }
+
+    private func restoreDraft(_ next: Draft) {
+        pendingImages = next.images
+        mentionedTabs = next.tabs
+        mentionedHistory = next.history
+        passage = next.passage
+        withPage = next.withPage
+        draft = next.text
     }
 
     func moveDraft(to tab: Tab?) {
-        guard separatesDrafts, pinned == nil, asking?.isQuestion != true, draftTab != tab?.id else { return }
-        let before = Draft(text: draft, passage: passage, withPage: withPage)
-        if let draftTab { drafts[draftTab] = before } else { generalDraft = before }
-        let next = tab.flatMap { drafts[$0.id] } ?? (tab == nil ? generalDraft : Draft(text: "", withPage: true))
+        guard separatesDrafts, pinned == nil else { return }
+        if separatesChats { followChat(to: tab?.id) }
+        // An answer belongs to the conversation. A shared chat keeps its
+        // answer field across tabs, while separate chats restore it on return.
+        guard separatesChats || asking?.isQuestion != true, composer.editingQueueID == nil, draftTab != tab?.id else { return }
+        if let draftTab { drafts[draftTab] = currentDraft } else { generalDraft = currentDraft }
         draftTab = tab?.id
-        draft = next.text
-        passage = next.passage
-        withPage = next.withPage
+        if let draftTab {
+            restoreDraft(drafts.removeValue(forKey: draftTab) ?? Draft())
+        } else {
+            restoreDraft(generalDraft)
+            generalDraft = Draft()
+        }
+    }
+
+    private func followChat(to target: UUID?) {
+        guard target != chatTab else {
+            if waitingForTab { waitingForTab = false }
+            return
+        }
+        // Never tear down a pending turn, an interactive request, a queue
+        // or a shared browser chat. Recheck the latest tab once it settles.
+        guard !prompting, readingPrompts == 0, phase != .working,
+              phase != .starting, asking == nil, queue.isEmpty, composer.editingQueueID == nil,
+              !browserChat.on else {
+            if !waitingForTab { waitingForTab = true }
+            return
+        }
+        if waitingForTab { waitingForTab = false }
+        if let chatTab { tabChats[chatTab] = chatID }
+        chatTab = target
+        let next = target.flatMap { tabChats.removeValue(forKey: $0) }
+        guard chatID != next || !entries.isEmpty else { return }
+        // A tab switch can happen many times in a second. Show the transcript
+        // locally and let the next send wake the session, as after idle sleep.
+        let chat = next.flatMap { id in chats.all.first { $0.id == id } }
+        loadConversation(chat)
+    }
+
+    func retryTabSwitch() {
+        guard waitingForTab else { return }
+        // Wait until the rest of the ACP callback (including sendQueued) ran.
+        Task { @MainActor [weak self] in
+            guard let self, self.waitingForTab, let browser = AgentTools.shared.browser else { return }
+            self.moveDraft(to: browser.active)
+        }
     }
 
     func forgetDraft(_ id: UUID) {
         if pinned?.id == id { pin(nil) }
-        unmentionTab(id)
+        if chatTab == id { chatTab = nil }
+        tabChats[id] = nil
+        if draftTab == id {
+            draftTab = nil
+            if separatesDrafts {
+                savedDraftBeforeQueueEdit = nil
+                composer.editingQueueID = nil
+                restoreDraft(Draft())
+                moveDraft(to: AgentTools.shared.browser?.active)
+            }
+        }
+        if mentionedTabs.contains(where: { $0.id == id }) { unmentionTab(id) }
         drafts[id] = nil
+        generalDraft.tabs.removeAll { $0.id == id }
+        for key in drafts.keys where drafts[key]?.tabs.contains(where: { $0.id == id }) == true {
+            drafts[key]?.tabs.removeAll { $0.id == id }
+        }
     }
     /// Stopped by hand or reconnected: the queue waits for the next thing sent
     /// or an explicit resume — a stop means stop.
@@ -1059,7 +1173,8 @@ final class Agent: ObservableObject {
         held = nil
         fail(Failure(code: -1, message: "Switched backend"))
 
-        guard let livePipe = pipe, livePipe.isRunning, let liveSession = session, !prompting, phase == .ready else {
+        guard let launchOptions, launchOptions.canPrewarm, !needsMCPReconnect,
+              let livePipe = pipe, livePipe.isRunning, let liveSession = session, !prompting, phase == .ready else {
             let dying = pipe
             pipe = nil
             dying?.stop()
@@ -1068,8 +1183,9 @@ final class Agent: ObservableObject {
             phase = .asleep
             return
         }
-        let worker = AgentEngine.WarmWorker(backend: backend, pipe: livePipe, program: program ?? URL(fileURLWithPath: "/usr/bin/env"))
+        let worker = AgentEngine.WarmWorker(backend: backend, pipe: livePipe, program: program ?? URL(fileURLWithPath: "/usr/bin/env"), launch: launchOptions)
         worker.session = liveSession
+        worker.conversation = chatID
         worker.models = models
         worker.model = model
         worker.effort = effort
@@ -1090,6 +1206,7 @@ final class Agent: ObservableObject {
 
     /// Attaches an already-warm worker from `AgentEngine` in 0 ms!
     private func attach(warm worker: AgentEngine.WarmWorker) {
+        self.launchOptions = worker.launch
         self.program = worker.program
         self.pipe = worker.pipe
         self.session = worker.session
@@ -1167,13 +1284,13 @@ final class Agent: ObservableObject {
     }
 
     var canSend: Bool {
-        guard prefs.usesAgent else { return false }
+        guard prefs.usesAgent, !waitingForTab else { return false }
         guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingImages.isEmpty else { return false }
         if asking?.isQuestion == true { return true }
         switch phase {
-        case .ready, .asleep, .working: return true
+        case .ready, .working: return true
         // One message can wait for graff to be up, not a queue of them.
-        case .starting: return held == nil
+        case .asleep, .starting: return readingPrompts == 0 && held == nil
         default: return false
         }
     }
@@ -1258,6 +1375,7 @@ final class Agent: ObservableObject {
     /// new process, with the visible transcript as fallback if it was lost.
     /// Nothing queued is replayed until the person sends another message.
     func reconnect() {
+        if phase == .missing { AgentEngine.shared.invalidateBinaries() }
         let carried = session ?? chats.all.first(where: { $0.id == chatID })?.session
         keep()
         queueHeld = true
@@ -1292,6 +1410,7 @@ final class Agent: ObservableObject {
     /// already-warm pipe (~10 ms vs ~1.4 s cold start); `graff` starts fresh
     /// using cached binary/PATH resolution.
     func startOver() {
+        guard !waitingForTab else { return }
         keep()
         AgentTools.shared.dropPages()
         entries = []
@@ -1312,7 +1431,7 @@ final class Agent: ObservableObject {
         stumble = nil
         lost = nil
         resuming = nil
-        if backend.supportsMultiSession, let livePipe = pipe, livePipe.isRunning, !prompting, phase == .ready {
+        if backend.supportsMultiSession, !needsMCPReconnect, let livePipe = pipe, livePipe.isRunning, !prompting, phase == .ready {
             // Keep the warm process alive and just open a fresh session!
             flushFlow()
             asking = nil
@@ -1331,15 +1450,22 @@ final class Agent: ObservableObject {
     /// where it was left: its session loaded again, or — if graff has lost
     /// it — what was said, sent ahead of the next message.
     func resume(_ chat: Chat) {
-        guard chat.id != chatID else { return }
+        guard chat.id != chatID, !waitingForTab else { return }
+        pinned = nil
+        moveDraft(to: AgentTools.shared.browser?.active)
+        passage = nil
+        tabChats = tabChats.filter { $0.value != chat.id }
+        loadConversation(chat)
+        start()
+    }
+
+    private func loadConversation(_ chat: Chat?) {
         keep()
         AgentTools.shared.dropPages()
         shutDown()
-        entries = chat.entries
-        chatID = chat.id
-        pinned = nil
-        passage = nil
-        outcome = chat.failed.map(Outcome.interrupted)
+        entries = chat?.entries ?? []
+        chatID = chat?.id
+        outcome = chat?.failed.map(Outcome.interrupted)
         queue = []
         queueHeld = false
         composer.editingQueueID = nil
@@ -1347,11 +1473,9 @@ final class Agent: ObservableObject {
         writeMode = false
         named = nil
         context = nil
-        stumble = nil
-        lost = chat.session == nil ? Agent.transcript(chat.entries) : nil
-        resuming = chat.session
-        start()
-        moveDraft(to: AgentTools.shared.browser?.active)
+        stumble = chat?.failed
+        lost = chat.flatMap { $0.session == nil ? Agent.transcript($0.entries) : nil }
+        resuming = chat?.session
     }
 
     /// The conversation on screen, saved with the others.
@@ -1515,7 +1639,7 @@ final class Agent: ObservableObject {
 
         // 0 ms fast path: attach an already-warm worker from AgentEngine's pool
         // when we aren't resuming a specific older session ID.
-        if resuming == nil, let warm = AgentEngine.shared.checkout(activeBackend) {
+        if resuming == nil, let warm = AgentEngine.shared.checkout(activeBackend, for: chatID, prefs: prefs) {
             attach(warm: warm)
             return
         }
@@ -1527,7 +1651,7 @@ final class Agent: ObservableObject {
             let generation = self.generation
             pending.waiters.append { [weak self] ok in
                 guard let self, self.generation == generation, self.backend == activeBackend, self.phase == .starting, self.pipe == nil else { return }
-                if ok, let warm = AgentEngine.shared.checkout(activeBackend) {
+                if ok, let warm = AgentEngine.shared.checkout(activeBackend, for: self.chatID, prefs: self.prefs) {
                     self.attach(warm: warm)
                 } else {
                     self.startCold(activeBackend: activeBackend, generation: generation)
@@ -1566,11 +1690,13 @@ final class Agent: ObservableObject {
 
     private func launch(_ program: URL, path: String?, backend activeBackend: Backend) {
         self.program = program
+        let options = AgentEngine.Launch(prefs, backend: activeBackend)
+        launchOptions = options
         var arguments = activeBackend.acpArguments
         if activeBackend == .graff, !prefs.agentModel.isEmpty {
             arguments += ["--model", prefs.agentModel]
         }
-        let pipe = AcpPipe(program: program, arguments: arguments, environment: Agent.environment(for: program, path: path, lean: !prefs.agentAllTools), folder: Agent.folder)
+        let pipe = AcpPipe(program: program, arguments: arguments, environment: Agent.environment(for: program, path: path, lean: !options.imports), folder: Agent.folder)
         pipe.onMessage = { [weak self, weak pipe] message in
             guard let self, let pipe, self.pipe === pipe else { return }
             self.take(message)
@@ -1603,7 +1729,8 @@ final class Agent: ObservableObject {
     /// there is one, a new one otherwise. The first request that needs
     /// someone signed in — a graff with nobody signed in says so here.
     private func open() {
-        let params: [String: Any] = ["cwd": Agent.folder.path, "mcpServers": AgentTools.shared.acpServers]
+        let extra = launchOptions?.servers.map(\.acp) ?? []
+        let params: [String: Any] = ["cwd": Agent.folder.path, "mcpServers": AgentTools.shared.acpServers + extra]
         if let carried = resuming {
             resuming = nil
             replaying = true
@@ -2048,7 +2175,10 @@ final class Agent: ObservableObject {
             commitQueueEdit()
             return
         }
-        guard prefs.usesAgent else { return }
+        guard prefs.usesAgent, !waitingForTab else { return }
+        if phase == .asleep || phase == .starting {
+            guard readingPrompts == 0, held == nil else { return }
+        }
         let tab = pinned ?? tab
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let images = pendingImages
@@ -2091,7 +2221,8 @@ final class Agent: ObservableObject {
     /// currently has typed in the composer.
     func resend(_ text: String, page tab: Tab?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, prefs.usesAgent, phase != .working, !prompting else { return }
+        guard !trimmed.isEmpty, prefs.usesAgent, !waitingForTab, phase != .working,
+              !prompting, held == nil, readingPrompts == 0 else { return }
         submit(trimmed, page: pinned ?? tab)
     }
 
@@ -2105,6 +2236,7 @@ final class Agent: ObservableObject {
             commitQueueEdit()
             return
         }
+        guard !waitingForTab else { return }
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty && pendingImages.isEmpty {
             if let newest = queue.last { sendNow(newest.id) }
@@ -2142,7 +2274,7 @@ final class Agent: ObservableObject {
         images: [PastedImage] = []
     ) {
         let generation = self.generation
-        let skillExpansion = DiaSkill.expand(text, customTasks: tasks.all)
+        let skillExpansion = DiaSkill.expand(text, customTasks: prefs.agentTasks ? tasks.all : [])
         let wireText = skillExpansion?.prompt ?? text
         let pageTitle = tab.flatMap { tab -> String? in
             guard !tab.isBlank else { return nil }
@@ -2162,7 +2294,12 @@ final class Agent: ObservableObject {
         outcome = nil
         keep()
         if phase == .ready { phase = .working }
+        readingPrompts += 1
         Task {
+            defer {
+                readingPrompts -= 1
+                retryTabSwitch()
+            }
             var page: (address: String, title: String, text: String, tab: String)?
             if let tab { page = await Agent.read(tab) }
             var extras: [(address: String, title: String, text: String, tab: String)] = []
@@ -2299,6 +2436,7 @@ final class Agent: ObservableObject {
         composer.editingQueueID = nil
         draft = savedDraftBeforeQueueEdit ?? ""
         savedDraftBeforeQueueEdit = nil
+        moveDraft(to: AgentTools.shared.browser?.active)
     }
 
     func cancelQueueEdit() {
@@ -2306,6 +2444,7 @@ final class Agent: ObservableObject {
         composer.editingQueueID = nil
         draft = savedDraftBeforeQueueEdit ?? ""
         savedDraftBeforeQueueEdit = nil
+        moveDraft(to: AgentTools.shared.browser?.active)
     }
 
     func unqueue(_ id: Queued.ID) {
@@ -2683,8 +2822,8 @@ final class Agent: ObservableObject {
         var text = """
         You are graff (CodeGraff), running inside browse, the web browser the user is using right now; \
         they are talking to you from beside the page, or from a page of its own. The `browse` MCP \
-        tools (mcp__browse__*) are already loaded: call them directly, with no searching for or \
-        loading of tools first. When a page comes with the question, answer from it; when you \
+        tools (mcp__browse__*) can be called directly when available. If unavailable, say so \
+        when the task needs them. When a page comes with the question, answer from it; when you \
         know the answer well, say it. Go to the web for what is current, specific or checkable, \
         or when asked for sources: `search`, then `read_pages` with many \
         links at once — they load in parallel in pages the user doesn't see — and `open` a page to \
@@ -2698,7 +2837,7 @@ final class Agent: ObservableObject {
         as markdown links.
         """
         if AgentTools.harnessAvailable {
-            text += " The local CodeGraff app MCP server (`harness`, mcp__harness__*) is also connected. Use it when the user asks to inspect or coordinate with CodeGraff app chats, projects, devices, rooms, or bots."
+            text += " The local CodeGraff app was detected. If its MCP tools (`harness`, mcp__harness__*) are available, use them when the user asks to inspect or coordinate with CodeGraff app chats, projects, devices, rooms, or bots."
         }
         return text
     }

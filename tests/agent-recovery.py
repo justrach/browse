@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import socket
 import subprocess
@@ -19,6 +20,7 @@ APP = ROOT / "build/browse.app"
 def mock_agent():
     log = Path(os.environ["BROWSE_AGENT_TEST_LOG"])
     question = None
+    session = None
     for line in sys.stdin:
         request = json.loads(line)
         with log.open("a") as output:
@@ -28,7 +30,7 @@ def mock_agent():
 
         def update(value):
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
-                "sessionId": "recovery-test", "update": value}}), flush=True)
+                "sessionId": session, "update": value}}), flush=True)
 
         if method in ("session/new", "session/load"):
             if login := os.environ.get("BROWSE_AGENT_REQUIRE_LOGIN"):
@@ -36,7 +38,8 @@ def mock_agent():
                     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {
                         "code": -32001, "message": "Authentication required — graff login"}}), flush=True)
                     continue
-            result = {"sessionId": "recovery-test", "configOptions": [{
+            session = request["params"].get("sessionId", "test-" + uuid.uuid4().hex)
+            result = {"sessionId": session, "configOptions": [{
                 "id": "thought_level", "category": "thought_level", "type": "select",
                 "currentValue": "medium", "options": [{"value": "medium", "name": "Medium"}]}]}
         elif method == "graff/models":
@@ -58,6 +61,11 @@ def mock_agent():
                 sys.exit(2)
             if words == "FORGET":
                 log.with_suffix(".forget").touch()
+            if words == "WAIT FOR TAB":
+                log.with_suffix(".waiting").touch()
+                deadline = time.monotonic() + 10
+                while not log.with_suffix(".release").exists() and time.monotonic() < deadline:
+                    time.sleep(0.025)
             if words == "STALL":
                 update({"sessionUpdate": "tool_call", "toolCallId": "waiting-" + uuid.uuid4().hex[:8],
                         "title": "Waiting for researcher", "kind": "other", "status": "in_progress"})
@@ -120,8 +128,20 @@ def run_checks():
         page = scratch / "page.html"
         page.write_text("<html><title>Focus check</title><input autofocus><p id='passage'>A claim to check against the original evidence.</p><p>Unselected background.</p><input id='password' type='password' value='fake-test-password'></html>")
         subprocess.run(["defaults", "write", suite, "bench", "-bool", "true"], check=True)
+        subprocess.run(["defaults", "write", suite, "agent.drafts", "-bool", "true"], check=True)
         subprocess.run(["defaults", "write", suite, "welcomed", "-bool", "true"], check=True)
         subprocess.run(["defaults", "write", suite, "agent.path", "-string", str(program)], check=True)
+        # These descriptors only ever reach the offline mock ACP process.
+        servers_fixture = [
+            {"id": str(uuid.uuid4()), "name": name, "transport": kind, "endpoint": endpoint,
+             "arguments": args, "enabled": False}
+            for name, kind, endpoint, args in [
+                ("design", "http", "https://design.example.test/mcp", []),
+                ("project", "stdio", "/example path/server", ["--workspace", "team notes"]),
+            ]
+        ]
+        subprocess.run(["defaults", "write", suite, "agent.mcpServers", "-data",
+                        json.dumps(servers_fixture).encode().hex()], check=True)
         try:
             subprocess.run(["open", "-g", "-j", "-n", "--env", f"SEARCH_PROBE={world}",
                             "--env", f"BROWSE_AGENT_TEST_LOG={log}", str(APP)], check=True)
@@ -137,7 +157,7 @@ def run_checks():
             time.sleep(0.5)
             requests = [json.loads(line) for line in log.read_text().splitlines()]
             servers = next(r["params"]["mcpServers"] for r in requests if r.get("method") == "session/new")
-            assert len(servers) == 1 and servers[0]["type"] == "http" and servers[0]["name"] == "browse", servers
+            assert len(servers) == 1 and servers[0]["type"] == "http" and servers[0]["name"] == "browse"
             assert servers[0]["url"].startswith("http://127.0.0.1:")
             assert servers[0]["headers"][0]["name"] == "Authorization"
             # Prove the ACP descriptor can reach the actual browser tools;
@@ -149,6 +169,8 @@ def run_checks():
             with urllib.request.urlopen(req, timeout=10) as response:
                 listed = json.load(response)
             assert any(t["name"] == "read_pages" for t in listed["result"]["tools"])
+            diagnostic = ask("agent-context", action="check-mcp")
+            assert not diagnostic["failed"] and diagnostic["tools"] == sorted(t["name"] for t in listed["result"]["tools"])
             checks.append("ACP advertises the authenticated browser server and its descriptor lists real page-reading tools")
             assert ask("probe")["keys"] == tab[:8].lower(), "Appearance stole page focus"
             ask("acp", ask="Background turn")
@@ -158,6 +180,45 @@ def run_checks():
             assert ask("probe")["keys"] == tab[:8].lower(), "Streaming stole page focus"
             ask("acp", done=True)
             checks.append("Agent appearance and streaming preserve page keyboard focus")
+
+            # Launch with a saved preference. Never toggle it before this check.
+            source = ask("open", url=page.as_uri())["id"]
+            opened.append(source)
+            ask("wait", id=source, seconds=10)
+            third = ask("open", url=page.as_uri())["id"]
+            opened.append(third)
+            ask("wait", id=third, seconds=10)
+            ask("select", id=third)
+            ask("agent-context", action="attachments", id=source, withPage=False, draft="")
+            state = ask("probe")["agent"]
+            assert state["hasDraft"] and state["images"] == state["mentionedTabs"] == state["mentionedHistory"] == 1, state
+            ask("select", id=tab)
+            state = ask("probe")["agent"]
+            assert not state["hasDraft"] and state["withPage"], state
+            assert state["images"] == state["mentionedTabs"] == state["mentionedHistory"] == 0, state
+            ask("select", id=third)
+            state = ask("probe")["agent"]
+            assert state["hasDraft"] and not state["withPage"] and state["mentionedTabs"] == 1, state
+            ask("select", id=tab)
+            ask("close", id=source)
+            opened.remove(source)
+            ask("select", id=third)
+            state = ask("probe")["agent"]
+            assert state["mentionedTabs"] == 0 and state["images"] == state["mentionedHistory"] == 1, state
+            assert '"session/prompt"' not in log.read_text()
+            ask("select", id=tab)
+            ask("agent-context", drafts=False)
+            ask("select", id=third)
+            assert ask("probe")["agent"]["images"] == 0
+            ask("agent-context", drafts=True)
+            assert ask("probe")["agent"]["images"] == 1
+            ask("select", id=tab)
+            ask("agent-context", drafts=False)
+            ask("close", id=third)
+            opened.remove(third)
+            ask("eval", id=tab, js="document.querySelector('input').focus()")
+            ask("key", id=tab, text="x")
+            checks.append("Saved draft mode isolates images, tab and history mentions, and removes closed references without sending")
 
             # A printable shortcut must never take punctuation from an editor.
             ask("ui", agent=False)
@@ -173,6 +234,14 @@ def run_checks():
             assert state["agent"]["shown"] and not state["agent"]["full"], state
             # Hidden windows defer SwiftUI layout until the bench renders them.
             ask("picture", path=str(scratch / "period-open.png"), page=False)
+            before = log.read_text().count('"session/prompt"')
+            ask("agent-context", draft="Check these notes. $summ")
+            ask("picture", path=str(scratch / "insert-skill.png"), page=False)
+            ask("press", code=36, chars="\r")
+            until(lambda: ask("probe")["agent"]["draft"].startswith("Check these notes. Summarize"))
+            assert log.read_text().count('"session/prompt"') == before
+            ask("agent-context", draft="")
+            checks.append("Return inserts a skill after existing text without sending a message")
             ask("ui", agent=False)
             ask("press", code=37, chars="l", mods=["cmd"])
             ask("picture", path=str(scratch / "address-focus.png"), page=False)
@@ -192,7 +261,8 @@ def run_checks():
             assert state["pendingTools"] == 0 and state["queue"] == 1, state
             records = [json.loads(line) for line in log.read_text().splitlines()]
             load = next(row for row in records if row.get("method") == "session/load")
-            assert load["params"]["sessionId"] == "recovery-test"
+            initial = next(row for row in records if row.get("method") == "session/prompt")
+            assert load["params"]["sessionId"] == initial["params"]["sessionId"]
             assert sum(row.get("method") == "session/new" for row in records) == 1
             time.sleep(0.3)
             assert sum('"session/prompt"' in line for line in log.read_text().splitlines()) == 1
@@ -382,7 +452,9 @@ def run_checks():
             ask("select", id=tab)
             assert ask("probe")["agent"]["draft"] == "Page two question"
             checks.append("Pinned chat keeps its draft; unpin restores the current tab and disabling preserves current words")
-            ask("agent-context", drafts=True, draft="Tab one follow-up")
+            ask("agent-context", drafts=True)
+            assert ask("probe")["agent"]["draft"].startswith("Page one question")
+            ask("agent-context", draft="Tab one follow-up")
             ask("select", id=other_tab)
             ask("agent-context", draft="Tab two follow-up")
             ask("select", id=tab)
@@ -403,6 +475,93 @@ def run_checks():
             until(lambda: ask("probe")["agent"]["phase"] == "")
             assert ask("probe")["agent"]["draft"] == "Tab two follow-up"
             checks.append("Starting a new chat releases the old pin and restores the current tab draft")
+
+            # Per-tab conversation mode restores chats locally. Starting a
+            # follow-up loads the matching ACP session, even after rapid switches.
+            ask("agent-context", tabChats=True, draft="TAB TWO")
+            ask("agent-context", action="send")
+            until(lambda: ask("probe")["agent"]["taskState"] == "Finished")
+            two = ask("probe")["agent"]["chatID"]
+            ask("select", id=tab)
+            assert not ask("probe")["agent"]["chatID"]
+            ask("agent-context", draft="TAB ONE")
+            ask("agent-context", action="send")
+            until(lambda: ask("probe")["agent"]["taskState"] == "Finished")
+            one = ask("probe")["agent"]["chatID"]
+            assert one and two and one != two
+            ask("agent-context", draft="One draft")
+            before = log.read_text().count('"session/prompt"')
+            for destination, chat in [(other_tab, two), (tab, one), (other_tab, two)]:
+                ask("select", id=destination)
+                state = ask("probe")["agent"]
+                assert state["chatID"] == chat and not state["waitingForTab"], state
+                assert state["draft"] == ("One draft" if chat == one else ""), state
+            assert log.read_text().count('"session/prompt"') == before
+            ask("agent-context", draft="TAB TWO AGAIN")
+            ask("agent-context", action="send")
+            until(lambda: '"TAB TWO AGAIN"' in log.read_text() and ask("probe")["agent"]["taskState"] == "Finished")
+            sessions = {r["params"]["prompt"][-1].get("text"): r["params"]["sessionId"]
+                        for r in map(json.loads, log.read_text().splitlines()) if r.get("method") == "session/prompt"}
+            assert sessions["TAB TWO AGAIN"] == sessions["TAB TWO"] != sessions["TAB ONE"]
+            checks.append("Separate tab chats restore their own transcript, draft and ACP session, with no prompt on switch")
+            ask("agent-context", draft="WAIT FOR TAB")
+            ask("agent-context", action="send")
+            until(lambda: log.with_suffix(".waiting").exists())
+            ask("select", id=tab)
+            assert ask("probe")["agent"]["waitingForTab"]
+            blocked = tool("read", {"page": "active"})
+            assert "switched tabs" in json.dumps(blocked), blocked
+            log.with_suffix(".release").touch()
+            until(lambda: ask("probe")["agent"]["chatID"] == one)
+            assert ask("probe")["agent"]["draft"] == "One draft"
+            checks.append("A running turn finishes on its original tab before automatic switching, and cannot follow the active page")
+            ask("select", id=other_tab)
+            ask("agent-context", action="pin", on=True)
+            ask("select", id=tab)
+            assert ask("probe")["agent"]["chatID"] == two
+            ask("agent-context", action="pin", on=False)
+            assert ask("probe")["agent"]["chatID"] == one
+            ask("agent-context", draft="QUESTION")
+            ask("agent-context", action="send")
+            until(lambda: ask("probe")["agent"]["taskState"] == "Needs your answer")
+            ask("agent-context", draft="Answer on the original tab")
+            ask("select", id=other_tab)
+            state = ask("probe")["agent"]
+            assert state["chatID"] == one and state["waitingForTab"] and not state["draft"], state
+            ask("select", id=tab)
+            assert ask("probe")["agent"]["draft"] == "Answer on the original tab"
+            ask("agent-context", action="send")
+            until(lambda: ask("probe")["agent"]["taskState"] == "Finished")
+            ask("agent-context", draft="STALL")
+            ask("agent-context", action="send")
+            until(lambda: ask("probe")["agent"]["pendingTools"] == 1)
+            ask("agent-context", draft="Queued on tab one")
+            ask("agent-context", action="send")
+            ask("agent-context", draft="Original draft")
+            ask("agent-context", action="editQueue")
+            ask("select", id=other_tab)
+            state = ask("probe")["agent"]
+            assert state["waitingForTab"] and state["draft"] == "Queued on tab one", state
+            ask("agent-context", action="cancelEdit")
+            assert ask("probe")["agent"]["draft"] == ""
+            ask("agent-context", draft="Do not queue here")
+            ask("agent-context", action="send")
+            state = ask("probe")["agent"]
+            assert state["draft"] == "Do not queue here" and state["queue"] == 1 and state["chatID"] == one, state
+            ask("select", id=tab)
+            assert ask("probe")["agent"]["draft"] == "Original draft"
+            ask("ui", reconnect=True)
+            until(lambda: ask("probe")["agent"]["phase"] == "")
+            ask("ui", ask="CONTINUE TAB ONE")
+            until(lambda: '"Queued on tab one"' in log.read_text() and ask("probe")["agent"]["taskState"] == "Finished")
+            assert '"Do not queue here"' not in log.read_text()
+            ask("select", id=other_tab)
+            state = ask("probe")["agent"]
+            assert state["chatID"] == two and state["draft"] == "Do not queue here", state
+            ask("agent-context", tabChats=False)
+            ask("select", id=tab)
+            assert ask("probe")["agent"]["chatID"] == two
+            checks.append("Pins, questions, queue edits and live work survive tab changes, and Shared carries the current chat")
 
             ask("agent-context", drafts=False, draft="Unsent words stay here")
             ask("ui", agentfull=True, agentenabled=False)
@@ -435,6 +594,34 @@ def run_checks():
             after = len([r for r in map(json.loads, log.read_text().splitlines()) if r.get("method") == "session/prompt"])
             assert after == before, "A late page preparation revived a stopped prompt"
             checks.append("Late page preparation cannot restart graff or send into a later conversation after disabling it")
+            def sessions():
+                return [r for r in map(json.loads, log.read_text().splitlines())
+                        if r.get("method") in ("session/new", "session/load")]
+
+            before = len(sessions())
+            for name in ("design", "project"):
+                assert ask("agent-context", action="toggle-mcp", server=name, on=True)["pending"]
+            assert len(sessions()) == before, "Changing servers interrupted the live conversation"
+            ask("ui", reconnect=True)
+            until(lambda: len(sessions()) > before and ask("probe")["agent"]["phase"] == "")
+            session = sessions()[-1]
+            assert session["method"] == "session/load"
+            expected = [
+                {"type": "http", "name": "design", "url": "https://design.example.test/mcp", "headers": []},
+                {"name": "project", "command": "/example path/server", "args": ["--workspace", "team notes"], "env": []},
+            ]
+            assert session["params"]["mcpServers"][1:] == expected
+            assert not ask("agent-context", action="toggle-mcp", server="project", on=True)["pending"]
+            assert ask("agent-context", action="toggle-mcp", server="project", on=False)["pending"]
+            before = len(sessions())
+            ask("ui", chat="none")
+            until(lambda: len(sessions()) > before and ask("probe")["agent"]["phase"] == "")
+            session = sessions()[-1]
+            assert session["method"] == "session/new"
+            assert session["params"]["mcpServers"][1:] == expected[:1]
+            for filename in ["Agent/mcp.json", "Agent/.mcp.json"]:
+                assert set(json.loads((profile / filename).read_text())["mcpServers"]) == {"browse"}
+            checks.append("Optional MCP servers reach restored and new chats individually, without changing shared configuration")
             for check in checks:
                 print("PASS", check)
         finally:
@@ -449,6 +636,8 @@ def run_checks():
                 if executable == str(APP / "Contents/MacOS/Browse"):
                     os.kill(int(pid), signal.SIGTERM)
             subprocess.run(["defaults", "delete", suite], capture_output=True)
+            time.sleep(0.3)
+            shutil.rmtree(profile, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,16 @@ expect(searches.matching("C++", limit: 5, now: now) == ["C++ Templates"],
 expect(searches.matching("concurrency swift", limit: 5, now: now).contains("Swift Concurrency"),
        "BM25 should match words in a different order")
 
+let ties = Searched(["swift blue", "swift aqua", "swift sun", "swift gold", "swift teal", "swift amber"].map {
+    (words: $0, count: 1, last: now)
+})
+expect(ties.matching("sw", limit: 4, now: now) == ["swift sun", "swift aqua", "swift blue", "swift gold"],
+       "the best four matches should prefer shorter rows and break exact ties consistently")
+expect(ties.recent(limit: 3) == ["swift amber", "swift aqua", "swift blue"],
+       "recent searches should still sort equal dates and counts by words")
+expect(ties.matching("sw", limit: 0, now: now).isEmpty && ties.recent(limit: 0).isEmpty,
+       "a field without room for suggestions should return no rows")
+
 let pages = Searched.Pages(["https://www.google.com/search?q=%s"])
 expect(pages.words(in: URL(string: "https://www.google.com/search?q=C%2B%2B+Templates")!) == "C++ Templates",
        "history should recover encoded plus signs and form spaces")
@@ -44,6 +54,9 @@ expect(request?.httpShouldHandleCookies == false, "Google requests must not send
 expect(URLComponents(url: request!.url!, resolvingAgainstBaseURL: false)?
     .queryItems?.first(where: { $0.name == "q" })?.value == "C++ templates",
        "query text should survive URL encoding")
+let suggestionPages = Searched.Pages(["https://suggestqueries.google.com/complete/search?client=firefox&q=%s"])
+expect(request?.url.flatMap(suggestionPages.words(in:)) == "C++ templates",
+       "a form decoder must receive both plus signs in Google suggestions")
 
 let good = Data(#"["swift",["swift","Swift Concurrency","swift concurrency","Swift actor","Swift code","Swift language"]]"#.utf8)
 expect(GoogleSuggestions.decode(good, for: "swift") ==

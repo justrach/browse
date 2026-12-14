@@ -71,76 +71,14 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
         set { Store.settings.set(newValue, forKey: "passkeys") }
     }
 
-    /// Only the passkey object goes. navigator.credentials itself stays: sites
-    /// use it for stored passwords too, and that half still works.
-    ///
-    /// Unless an extension answers passkey requests itself — a password
-    /// manager with your passkeys in it, as 1Password is. It puts its own get
-    /// and create on navigator.credentials, and reaches for the passkey object
-    /// from its own script as it does; from then on sites see the object, and
-    /// the extension is the one they ask. Whatever it leaves to the browser is
-    /// refused at once, as if you had said no, where WebKit would try and fail.
-    static let withoutPasskeys = """
-    (function () {
-      var real = window.PublicKeyCredential;
-      if (!real) return;
-      var claimed = false;
-      function answered() {
-        if (claimed) return true;
-        try {
-          if (navigator.credentials && Object.getOwnPropertyDescriptor(navigator.credentials, 'get')) claimed = true;
-          else if ((new Error().stack || '').indexOf('-extension://') >= 0) claimed = true;
-        } catch (e) {}
-        return claimed;
-      }
-      try {
-        Object.defineProperty(window, 'PublicKeyCredential', {
-          configurable: true,
-          get: function () { return answered() ? real : undefined; },
-          set: function (value) { real = value; }
-        });
-      } catch (e) {
-        try { delete window.PublicKeyCredential; } catch (ignored) {}
-        return;
-      }
-      var proto = CredentialsContainer.prototype;
-      ['get', 'create'].forEach(function (name) {
-        var native = proto[name];
-        try {
-          Object.defineProperty(proto, name, {
-            configurable: true, writable: true,
-            value: function (options) {
-              if (!options || !options.publicKey) return native.apply(this, arguments);
-              var signal = options.signal;
-              // Under the name field: nothing to offer, so it waits, as it
-              // would while nobody picks one, until the page lets it go.
-              if (name === 'get' && options.mediation === 'conditional') {
-                return new Promise(function (resolve, reject) {
-                  if (!signal) return;
-                  var aborted = function () { return signal.reason || new DOMException('The operation was aborted.', 'AbortError'); };
-                  if (signal.aborted) return reject(aborted());
-                  signal.addEventListener('abort', function () { reject(aborted()); }, { once: true });
-                });
-              }
-              return Promise.reject(new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError'));
-            }
-          });
-        } catch (e) {}
-      });
-    })();
-    """
-
     static let script = """
     (function () {
       if (window.__officeForms) return;
 
-      // Live HTMLCollection for O(1) check before touching querySelectorAll or
-      // layout APIs — keeps DOM-heavy pages (X/Twitter, Speedometer) fast.
+      // The collection stays current when the page adds or removes fields.
       var liveInputs = document.getElementsByTagName('input');
 
-      // O(liveInputs.length) check — on SPAs like X/Twitter there are 1–2 inputs
-      // inside a 15,000-node DOM, so scanning liveInputs avoids walking the entire
-      // document tree with querySelectorAll on every click or timeline mutation.
+      // Only check types here. The next turn may change which fields are visible.
       function hasPasswordInput() {
         for (var i = 0; i < liveInputs.length; i++) {
           if (liveInputs[i].type === 'password') return true;
@@ -243,8 +181,7 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
       // What is in the boxes when they are sent. Said every time — a click
       // on "show password" says it too — because the browser only listens
       // once the page has moved on, and keeps the last thing it heard.
-      function offer() {
-        var both = pair();
+      function offer(both) {
         if (!both || !both.pass.value) return;
         window.webkit.messageHandlers.officeForms.postMessage({
           kind: 'submit',
@@ -253,24 +190,31 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
         });
       }
 
-      document.addEventListener('submit', offer, true);
+      function offerCurrent() { offer(pair()); }
+      document.addEventListener('submit', offerCurrent, true);
       document.addEventListener('keydown', function (e) {
         if (e.key !== 'Enter') return;
+        var el = document.activeElement;
+        if (!el || (el.tagName || '').toLowerCase() !== 'input') return;
         var both = pair();
-        if (both && (document.activeElement === both.pass || document.activeElement === both.user)) offer();
+        if (both && (el === both.pass || el === both.user)) offer(both);
       }, true);
       // Plenty of sign-in buttons aren't in a form and never fire submit.
       var clickTimer = null;
       document.addEventListener('click', function (e) {
         var el = e.target;
         if (!el || !el.closest) return;
+        // Most clicks cannot submit a password or reveal a sign-in form.
+        // Check the target before reading the page's live input collection.
+        var action = el.closest('button, input[type="submit"], [role="button"], a, [role="link"]');
+        if (!action) return;
+        var submit = action.closest('button, input[type="submit"], [role="button"]');
+        if (!submit && (told || clickTimer)) return;
         if (hasPasswordInput()) {
-          if (el.closest('button, input[type="submit"], [role="button"]')) {
-            setTimeout(offer, 0);
-          }
+          if (submit) setTimeout(offerCurrent, 0);
           return;
         }
-        if (!told && !clickTimer && el.closest('button, a, [role="button"], [role="link"]')) {
+        if (!told && !clickTimer && action.closest('button, a, [role="button"], [role="link"]')) {
           clickTimer = setTimeout(function () { clickTimer = null; tell(); }, 600);
         }
       }, true);
@@ -296,11 +240,13 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
         observing = false;
         observer.disconnect();
       }
-      function tell() {
-        if (told || !pair()) return;
+      function announceForm() {
         told = true;
         watchSettled();
         window.webkit.messageHandlers.officeForms.postMessage({ kind: 'form' });
+      }
+      function tell() {
+        if (!told && pair()) announceForm();
       }
       if (document.readyState === 'complete') { tell(); }
       else { window.addEventListener('load', tell); }
@@ -360,8 +306,8 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
       function caret(scrolled) {
         var el = document.activeElement;
         var isInput = !!(el && (el.tagName || '').toLowerCase() === 'input');
-        if (!told && isInput && hasPasswordInput()) tell();
         var both = isInput ? pair() : null;
+        if (!told && both) announceForm();
         var rect = null;
         var passwords = !!(both && (el === both.user || el === both.pass));
         if (passwords || (isInput && forPasskeys(el))) {

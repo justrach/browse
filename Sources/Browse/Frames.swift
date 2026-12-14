@@ -49,6 +49,7 @@ enum Frames {
       const isolated = new Set();
       const watched = new Set();
       let styleEl = null;
+      let sheetMo = null;
       let sheetSig = '';
       let cachedCssText = null;
       let hasUnreadable = false;
@@ -138,8 +139,33 @@ enum Frames {
         return false;
       }
 
+      // Most pages never need isolation. Until one does, let them change
+      // the body and load resources without waking a stylesheet watcher.
+      function linkLoaded(e) {
+        if (e.target && e.target.tagName === 'LINK') revalidate();
+      }
+
+      function watchSheets() {
+        if (!sheetMo) {
+          sheetMo = new MutationObserver(() => {
+            if (currentSheetSig() !== sheetSig) revalidate();
+          });
+          document.addEventListener('load', linkLoaded, true);
+        }
+        sheetMo.observe(document.head || document.documentElement, { childList: true });
+        if (document.body) sheetMo.observe(document.body, { childList: true });
+      }
+
+      function unwatchSheets() {
+        if (!sheetMo) return;
+        sheetMo.disconnect();
+        sheetMo = null;
+        document.removeEventListener('load', linkLoaded, true);
+      }
+
       function rebuildStyle() {
         if (isolated.size === 0) {
+          unwatchSheets();
           if (styleEl && styleEl.parentNode) styleEl.remove();
           styleEl = null;
           sheetSig = currentSheetSig();
@@ -159,8 +185,10 @@ enum Frames {
             (document.head || document.documentElement).appendChild(styleEl);
           }
           sheetSig = currentSheetSig();
+          if (!sheetMo) watchSheets();
         } catch {
           isolated.clear();
+          unwatchSheets();
           if (styleEl && styleEl.parentNode) styleEl.remove();
           styleEl = null;
         }
@@ -218,11 +246,16 @@ enum Frames {
         const root = document.documentElement;
         if (!root) return;
         const mo = new MutationObserver((records) => {
-          for (let i = 0; i < records.length; i++) inspectTarget(records[i].target);
-        });
-        const sheetMo = new MutationObserver(() => {
-          if (isolated.size === 0) return;
-          if (currentSheetSig() !== sheetSig) revalidate();
+          // Each record sees the final inline style. Only html and body
+          // are observed, so at most two distinct targets need inspection.
+          let first;
+          for (let i = 0; i < records.length; i++) {
+            const target = records[i].target;
+            if (target === first) continue;
+            inspectTarget(target);
+            if (first) break;
+            first = target;
+          }
         });
         function watch(el) {
           if (!el || watched.has(el)) return;
@@ -231,23 +264,15 @@ enum Frames {
           mo.observe(el, { attributes: true, attributeFilter: ['style'] });
         }
         watch(root);
-        if (document.head) sheetMo.observe(document.head, { childList: true });
-        else sheetMo.observe(root, { childList: true });
         if (document.body) {
           watch(document.body);
-          sheetMo.observe(document.body, { childList: true });
         } else {
           document.addEventListener('DOMContentLoaded', () => {
-            if (document.head) sheetMo.observe(document.head, { childList: true });
-            if (document.body) {
-              watch(document.body);
-              sheetMo.observe(document.body, { childList: true });
-            }
+            watch(document.body);
+            // Isolation can start before the parser creates head or body.
+            if (sheetMo) watchSheets();
           }, { once: true });
         }
-        document.addEventListener('load', (e) => {
-          if (isolated.size && e.target && e.target.tagName === 'LINK') revalidate();
-        }, true);
         window.addEventListener('load', revalidate, { once: true });
       }
 

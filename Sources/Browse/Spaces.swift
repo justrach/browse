@@ -389,6 +389,7 @@ extension Browser {
             showRow(remaining, active: nextActive)
         }
 
+        if !sharedStore, agentLoaded { agent.forgetDraft(tab.id) }
         writeSession()
         writeParkedSession(space: targetID, row: destination)
         announce("Moved to \(targetSpace.name)")
@@ -426,7 +427,10 @@ extension Browser {
     func deleteSpace(_ id: UUID) {
         guard id != Space.firstID, let at = spaces.firstIndex(where: { $0.id == id }) else { return }
         if spaceID == id { switchSpace(to: Space.firstID) }
-        for tab in parked.removeValue(forKey: id)?.tabs ?? [] { tab.close() }
+        for tab in parked.removeValue(forKey: id)?.tabs ?? [] {
+            tab.close()
+            if agentLoaded { agent.forgetDraft(tab.id) }
+        }
         let shared = spaces[at].sharesSignIns == true
         spaces.remove(at: at)
         Spaces.write(spaces)
@@ -440,7 +444,12 @@ extension Browser {
     /// case they are turned on again.
     func leaveSpaces() {
         enter(Space.firstID)
-        for (_, row) in parked { for tab in row.tabs { tab.close() } }
+        for row in parked.values {
+            for tab in row.tabs {
+                tab.close()
+                if agentLoaded { agent.forgetDraft(tab.id) }
+            }
+        }
         parked = [:]
     }
 }

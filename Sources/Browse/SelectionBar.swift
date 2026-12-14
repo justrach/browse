@@ -2,20 +2,8 @@ import AppKit
 import SwiftUI
 import WebKit
 
-/// Dia-style floating selection action pill that appears quietly above
-/// highlighted webpage text (Ask, Explain, Rewrite when inside an editable
-/// field, Copy). Runs passively in `Web.world` on `mouseup`/`keyup` only —
-/// zero `MutationObserver` and zero work during 120 Hz scrolling.
-struct PageSelection: Equatable {
-    let tabID: Tab.ID
-    let text: String
-    /// Selection bounding box in web view points (top-left origin).
-    let rect: CGRect
-    /// True when the selection lives inside an editable field (`textarea`,
-    /// `input`, or `contenteditable`), unlocking the one-click Rewrite action.
-    let editable: Bool
-}
-
+/// Measure in `Web.world` after mouseup or keyup. Listen for scrolling
+/// only for as long as there's a selection to dismiss.
 final class SelectionRelay: NSObject, WKScriptMessageHandler {
     static let name = "officeSelect"
     @MainActor static var on = true
@@ -42,7 +30,7 @@ final class SelectionRelay: NSObject, WKScriptMessageHandler {
             let zoom = tab.built?.pageZoom ?? 1
             let rect = CGRect(x: x * zoom, y: y * zoom, width: w * zoom, height: h * zoom)
             let editable = body["editable"] as? Bool ?? false
-            tab.onSelection?(tab, PageSelection(tabID: tab.id, text: text, rect: rect, editable: editable))
+            tab.onSelection?(tab, PageSelection(tabID: tab.id, source: tab.committed, text: text, rect: rect, editable: editable))
         }
     }
 
@@ -143,6 +131,7 @@ final class SelectionRelay: NSObject, WKScriptMessageHandler {
 
 /// Floating frosted pill anchored cleanly above the current text selection.
 struct SelectionBar: View {
+    let browser: Browser
     let selection: PageSelection
     let viewport: CGSize
     var usesAgent: Bool = true
@@ -153,13 +142,18 @@ struct SelectionBar: View {
     let onCopy: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @State private var hoveringTasks = false
 
     var body: some View {
-        let baseWidth: CGFloat = !usesAgent ? 44 : (selection.editable ? 268 : 200)
-        let pillWidth: CGFloat = baseWidth + (onTranslate != nil ? 34 : 0)
-        let pillHeight: CGFloat = 32
+        let tasks = usesAgent ? browser.selectionTasks(for: selection) : []
         let viewW = viewport.width > 0 ? viewport.width : 900
         let viewH = viewport.height > 0 ? viewport.height : 600
+        let baseWidth: CGFloat = !usesAgent ? 44 : (selection.editable ? 268 : 200)
+        let extraWidth: CGFloat = (onTranslate != nil ? 34 : 0) + (tasks.isEmpty ? 0 : 34)
+        // Leave room for Copy in a narrow split even with both optional actions.
+        let compact = !tasks.isEmpty && baseWidth + extraWidth + 24 > viewW
+        let pillWidth: CGFloat = (compact ? (selection.editable ? 164 : 130) : baseWidth) + extraWidth
+        let pillHeight: CGFloat = 32
         let leftX = selection.rect.midX - pillWidth / 2
         let clampedX = min(max(12, leftX), max(12, viewW - pillWidth - 12))
         let aboveY = selection.rect.minY - pillHeight - 10
@@ -170,10 +164,14 @@ struct SelectionBar: View {
             if usesAgent {
                 pillButton(icon: "sparkles", label: "Ask", accent: true, action: onAsk)
                 pillDivider
-                pillButton(icon: "lightbulb", label: "Explain", action: onExplain)
+                pillButton(icon: "lightbulb", label: compact ? nil : "Explain", help: "Explain", action: onExplain)
                 if selection.editable {
                     pillDivider
-                    pillButton(icon: "wand.and.stars", label: "Rewrite", action: onRewrite)
+                    pillButton(icon: "wand.and.stars", label: compact ? nil : "Rewrite", help: "Rewrite", action: onRewrite)
+                }
+                if !tasks.isEmpty {
+                    pillDivider
+                    taskMenu(tasks)
                 }
                 pillDivider
             }
@@ -196,6 +194,29 @@ struct SelectionBar: View {
         .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.14), radius: 14, y: 5)
         .offset(x: clampedX, y: chosenY)
         .transition(.opacity.combined(with: .scale(scale: 0.94)))
+    }
+
+    private func taskMenu(_ tasks: [AgentTask]) -> some View {
+        Menu {
+            Section("Draft with Selection") {
+                ForEach(tasks) { task in
+                    Button(task.title) { browser.draftTask(task, for: selection) }
+                }
+            }
+        } label: {
+            Image(systemName: "checklist")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Palette.ink.opacity(0.82))
+                .frame(width: 28, height: 24)
+                .background(Capsule().fill(hoveringTasks ? Palette.hover : .clear))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .onHover { hoveringTasks = $0 }
+        .accessibilityLabel("Draft with a saved task")
+        .help("Add a saved task and this selection to a draft for review")
     }
 
     private var pillDivider: some View {
@@ -236,6 +257,7 @@ struct SelectionBar: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(TactilePress())
+            .accessibilityLabel(help ?? label ?? "")
             .onHover { hovering = $0 }
             .animation(Motion.quick, value: hovering)
             .help(help ?? label ?? "")

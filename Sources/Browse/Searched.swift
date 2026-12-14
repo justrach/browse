@@ -51,19 +51,34 @@ struct Searched {
         average = past.isEmpty ? 1 : max(1, Double(past.reduce(0) { $0 + $1.terms.count }) / Double(past.count))
     }
 
+    // The field shows four matches or five recent searches. Keep just those
+    // rows in order while scanning, even when a single letter matches thousands.
+    private static func offer<T>(_ item: T, to rows: inout [T], limit: Int, before: (T, T) -> Bool) {
+        if rows.count == limit, let last = rows.last {
+            guard before(item, last) else { return }
+            rows.removeLast()
+        }
+        rows.insert(item, at: rows.firstIndex { before(item, $0) } ?? rows.endIndex)
+    }
+
     /// Most recent searches for a blank field.
     func recent(limit: Int) -> [String] {
-        Array(past.sorted {
-            if $0.last != $1.last { return $0.last > $1.last }
-            if $0.count != $1.count { return $0.count > $1.count }
-            return $0.words < $1.words
-        }.prefix(limit).map(\.display))
+        guard limit > 0 else { return [] }
+        var rows: [Past] = []
+        for one in past {
+            Self.offer(one, to: &rows, limit: limit) {
+                if $0.last != $1.last { return $0.last > $1.last }
+                if $0.count != $1.count { return $0.count > $1.count }
+                return $0.words < $1.words
+            }
+        }
+        return rows.map(\.display)
     }
 
     /// Best first, never the very words typed — the field's own search row is that one.
     func matching(_ typed: String, limit: Int, now: Date = Date()) -> [String] {
         let asked = Searched.plain(typed)
-        guard !asked.isEmpty, !past.isEmpty else { return [] }
+        guard limit > 0, !asked.isEmpty, !past.isEmpty else { return [] }
         var whole = Searched.terms(asked)
         guard !whole.isEmpty else { return [] }
         // Still being typed: the last word is whatever it may yet become.
@@ -99,12 +114,14 @@ struct Searched {
             if one.words.hasPrefix(asked) { score += 2 }
             let days = max(0, now.timeIntervalSince(one.last) / 86_400)
             score *= 1 + log1p(Double(one.count) * exp(-days / 30))
-            scored.append((one.display, score))
+            Self.offer((words: one.display, score: score), to: &scored, limit: limit) {
+                if $0.score != $1.score { return $0.score > $1.score }
+                if $0.words.count != $1.words.count { return $0.words.count < $1.words.count }
+                // Exact ties should stay put when history rebuilds its dictionary.
+                return $0.words < $1.words
+            }
         }
-        return scored
-            .sorted { $0.score == $1.score ? $0.words.count < $1.words.count : $0.score > $1.score }
-            .prefix(limit)
-            .map(\.words)
+        return scored.map(\.words)
     }
 
     /// Lower case, one space between words.

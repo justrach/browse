@@ -244,7 +244,9 @@ struct NanoComposerField: NSViewRepresentable {
         weak var textView: NanoTextView?
         weak var scrollView: NSScrollView?
         var lastRevision = -1
-        var answeredFocus = -1
+        // Mounting a sidebar is not a focus request. A deliberate visit
+        // increments the token, including the first visit from the keyboard.
+        var answeredFocus = 0
         var lastWidth: CGFloat = 0
         var suppressingChange = false
 

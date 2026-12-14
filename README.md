@@ -34,6 +34,8 @@ Open graff with **⌘;**, or press **.** while reading to ask beside the page. Y
 
 It needs [the CodeGraff app](https://github.com/justrach/codegraff) and a CodeGraff account. You can switch it off in Settings › Agent.
 
+Open **… › MCP tools** in the sidebar to check the built-in browser tools or add a server to graff. Choose **CodeGraff** to pair directly on this Mac. See [Connected apps](docs/connected-apps.md) for setup and permissions for CodeGraff, Codex, Claude Code and other MCP clients.
+
 ## What leaves your Mac
 
 Only what you ask for. A question, and the page you ask about, go to CodeGraff. Google's suggestions, if you turn them on, see what you type in the address field. Sync, if you turn it on, sends your things sealed with a key only your Macs have. [Where your things go](docs/your-data.md) has the details.

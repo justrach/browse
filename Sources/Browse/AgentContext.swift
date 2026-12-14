@@ -58,10 +58,11 @@ struct AgentPageContext: View {
                         .font(.system(size: 10.5))
                         .foregroundStyle(Palette.muted.opacity(0.8))
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .truncationMode(.middle)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .clipped()
 
             HStack(spacing: 2) {
                 if included {
@@ -73,10 +74,10 @@ struct AgentPageContext: View {
                         label: pinned ? "Unpin page context" : "Pin page context"
                     ) {
                         withAnimation(Motion.snappy) {
-                            agent.pin(pinned ? nil : tab)
-                            if !pinned { agent.withPage = true }
+                            togglePin()
                         }
                     }
+                    .disabled(agent.waitingForTab)
                 }
                 actionButton(
                     icon: included ? "xmark" : "plus",
@@ -86,8 +87,7 @@ struct AgentPageContext: View {
                     label: included ? "Exclude page context" : "Include page context"
                 ) {
                     withAnimation(Motion.snappy) {
-                        if pinned { agent.pin(nil) }
-                        agent.withPage = !included
+                        togglePage()
                     }
                 }
             }
@@ -101,6 +101,22 @@ struct AgentPageContext: View {
         .animation(Motion.snappy, value: included)
         .animation(Motion.snappy, value: pinned)
         .help(title + "\n" + (tab.address?.absoluteString ?? ""))
+    }
+
+    private func togglePin() {
+        if pinned {
+            agent.pin(nil)
+        } else if !agent.waitingForTab {
+            agent.pin(tab)
+            agent.withPage = true
+        }
+    }
+
+    private func togglePage() {
+        let wasPinned = pinned
+        let include = !included
+        if wasPinned { agent.pin(nil) }
+        agent.withPage = include
     }
 
     private func actionButton(
@@ -164,8 +180,7 @@ struct AgentPageContext: View {
             HStack(spacing: 2) {
                 Button {
                     withAnimation(Motion.snappy) {
-                        agent.pin(pinned ? nil : tab)
-                        if !pinned { agent.withPage = true }
+                        togglePin()
                     }
                 } label: {
                     Image(systemName: pinned ? "pin.fill" : "pin")
@@ -179,14 +194,14 @@ struct AgentPageContext: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(TactilePress())
+                .disabled(agent.waitingForTab)
                 .onHover { hoverPin = $0 }
                 .help(pinned ? "Unpin: follow the page in front" : "Pin this page to the conversation")
                 .accessibilityLabel(pinned ? "Unpin page context" : "Pin page context")
 
                 Button {
                     withAnimation(Motion.snappy) {
-                        if pinned { agent.pin(nil) }
-                        agent.withPage = !included
+                        togglePage()
                     }
                 } label: {
                     Image(systemName: included ? "xmark" : "plus")

@@ -11,6 +11,7 @@ struct AgentComposer: View {
     @ObservedObject var browser: Browser
     @ObservedObject var agent: Agent
     @ObservedObject private var composer: ComposerBuffer
+    @ObservedObject private var tasks = AgentTasks.shared
     var full = false
     var switchToSearch: (() -> Void)? = nil
     var onShowGuide: (() -> Void)? = nil
@@ -82,18 +83,23 @@ struct AgentComposer: View {
     }
 
     private var slashMatches: [NanoSlashCommand] {
+        guard composer.editingQueueID == nil, agent.asking?.isQuestion != true, !slashDismissed else { return [] }
+        if let token = DiaSkill.insertion(in: composer.text) {
+            return DiaSkill.suggestions(for: token.query, customTasks: browser.prefs.agentTasks ? tasks.all : []).map {
+                NanoSlashCommand(id: $0.id, name: $0.title, description: $0.isCustom ? "Saved" : "",
+                                 icon: $0.icon, action: .skill($0))
+            }
+        }
         guard let query = slashQuery else { return [] }
         let all = NanoSlashCommand.catalog(
             agentCommands: agent.commands,
-            customTasks: agent.tasks.all,
+            customTasks: browser.prefs.agentTasks ? tasks.all : [],
             working: agent.phase == .working,
             full: full
         )
         let needle = query.lowercased()
-        guard !needle.isEmpty else { return all }
-        return all.filter {
-            $0.name.lowercased().hasPrefix(needle) || $0.name.lowercased().contains(needle)
-        }
+        let matches = needle.isEmpty ? all : all.filter { $0.name.lowercased().contains(needle) }
+        return Array(matches.prefix(7))
     }
 
     private var slashMenuOpen: Bool { !slashMatches.isEmpty }
@@ -119,111 +125,29 @@ struct AgentComposer: View {
         return (String(after), at)
     }
 
-    private var mentionMatches: [Tab] {
+    private var mentionCandidates: [AgentMention] {
         guard let token = mentionToken else { return [] }
-        let already = Set(agent.mentionedTabs.map(\.id))
-        let autoContextID = (!full && agent.withPage) ? contextTab?.id : nil
-        let open = browser.tabs.filter { !$0.isBlank && !already.contains($0.id) }
-        // Put non-active tabs first when the active page is already auto-attached.
-        let ordered = open.sorted { a, b in
-            let aAuto = a.id == autoContextID
-            let bAuto = b.id == autoContextID
-            if aAuto != bAuto { return !aAuto }
-            return false
+        var attached = Set(agent.mentionedTabs.map(\.id))
+        if let page = agent.pinned ?? (agent.withPage ? contextTab : nil) {
+            attached.insert(page.id)
         }
-        let needle = token.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !needle.isEmpty else { return ordered }
-        return ordered.filter { tab in
-            let title = tab.label.lowercased()
-            let host = (tab.address?.host() ?? "").lowercased()
-            let url = (tab.address?.absoluteString ?? "").lowercased()
-            return title.contains(needle) || host.contains(needle) || url.contains(needle)
-        }
+        return AgentMention.choices(
+            for: token.query, tabs: browser.tabs, groups: browser.tabGroups, history: browser.history,
+            attached: attached, attachedHistory: Set(agent.mentionedHistory.map(\.id))
+        )
     }
 
-    /// Unified `@` mention candidate: an open tab, a tab group, or a recently
-    /// visited history item (Dia-style `@tab`, `@group`, `@history`).
-    private enum MentionCandidate: Identifiable {
-        case tab(Tab)
-        case group(TabGroup, [Tab])
-        case history(History.Trace)
-
-        var id: String {
-            switch self {
-            case .tab(let t): return "tab-\(t.id.uuidString)"
-            case .group(let g, _): return "group-\(g.id.uuidString)"
-            case .history(let h): return "hist-\(h.url.absoluteString)"
-            }
-        }
-    }
-
-    private var mentionCandidates: [MentionCandidate] {
-        guard let token = mentionToken else { return [] }
-        let rawNeedle = token.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let historyOnly = rawNeedle == "history" || rawNeedle.hasPrefix("history:")
-        let needle: String = {
-            if rawNeedle == "history" { return "" }
-            if rawNeedle.hasPrefix("history:") { return String(rawNeedle.dropFirst("history:".count)).trimmingCharacters(in: .whitespaces) }
-            return rawNeedle
-        }()
-
-        var out: [MentionCandidate] = []
-        var openURLs = Set<String>()
-        let already = Set(agent.mentionedTabs.map(\.id))
-        if !historyOnly {
-            if !browser.tabGroups.isEmpty {
-                var groupAdded = 0
-                for group in browser.tabGroups {
-                    let members = browser.tabs.filter { $0.userGroupID == group.id && !$0.isBlank && !already.contains($0.id) }
-                    guard !members.isEmpty else { continue }
-                    let matchesName = needle.isEmpty || group.name.localizedCaseInsensitiveContains(needle)
-                    let matchesMember = !needle.isEmpty && members.contains {
-                        $0.label.localizedCaseInsensitiveContains(needle)
-                        || ($0.address?.host()?.localizedCaseInsensitiveContains(needle) ?? false)
-                    }
-                    guard matchesName || matchesMember else { continue }
-                    out.append(.group(group, members))
-                    groupAdded += 1
-                    if groupAdded >= 3 { break }
-                }
-            }
-            for tab in mentionMatches.prefix(5) {
-                if let url = tab.address?.absoluteString { openURLs.insert(url) }
-                out.append(.tab(tab))
-            }
-        } else {
-            for tab in browser.tabs where !tab.isBlank {
-                if let url = tab.address?.absoluteString { openURLs.insert(url) }
-            }
-        }
-        let alreadyHist = Set(agent.mentionedHistory.map(\.id))
-        let traces: [History.Trace] = needle.isEmpty
-            ? browser.history.recent()
-            : Array(browser.history.everything(matching: needle).prefix(8))
-        let histCap = historyOnly ? 7 : max(2, 7 - out.count)
-        for trace in traces where !openURLs.contains(trace.url.absoluteString) && !alreadyHist.contains(trace.url.absoluteString) {
-            out.append(.history(trace))
-            if out.count >= (historyOnly ? histCap : 7) { break }
-        }
-        return out
-    }
-
-    private var mentionMenuOpen: Bool { !mentionCandidates.isEmpty }
-
-    private var anyCompletionOpen: Bool { slashMenuOpen || mentionMenuOpen }
-
-    private func acceptMentionCandidate(_ candidate: MentionCandidate? = nil) {
-        let items = mentionCandidates
-        guard let chosen = candidate ?? (items.indices.contains(mentionSelection) ? items[mentionSelection] : items.first) else { return }
-        if let token = mentionToken {
-            let prefix = String(composer.text[..<token.start])
-            agent.draft = prefix
-        }
+    private func acceptMentionCandidate(_ chosen: AgentMention) {
+        guard let token = mentionToken else { return }
+        let remaining = browser.tabs.filter { AgentMention.eligible($0) }
+        if case .tab(let tab) = chosen, !remaining.contains(where: { $0 === tab }) { return }
+        agent.draft = String(composer.text[..<token.start])
         switch chosen {
         case .tab(let tab):
             agent.mentionTab(tab)
         case .group(_, let members):
-            for tab in members { agent.mentionTab(tab) }
+            let live = Set(remaining.map(\.id))
+            for tab in members where live.contains(tab.id) { agent.mentionTab(tab) }
         case .history(let trace):
             agent.mentionHistory(title: trace.title, url: trace.url)
         }
@@ -245,9 +169,8 @@ struct AgentComposer: View {
         localFocusToken &+= 1
     }
 
-    private func acceptSlashCommand(_ command: NanoSlashCommand? = nil) {
-        let matches = slashMatches
-        guard let chosen = command ?? (matches.indices.contains(slashSelection) ? matches[slashSelection] : matches.first) else { return }
+    private func acceptSlashCommand(_ chosen: NanoSlashCommand) {
+        guard slashMatches.contains(chosen) else { return }
         slashDismissed = false
         slashSelection = 0
         switch chosen.action {
@@ -287,6 +210,12 @@ struct AgentComposer: View {
             agent.draft = ""
             onShowGuide?()
         case .skill(let skill):
+            if let token = DiaSkill.insertion(in: composer.text) {
+                agent.draft = token.prefix + skill.prompt
+                slashDismissed = true
+                localFocusToken &+= 1
+                return
+            }
             // Run immediately when the draft is just the `/skill` token so Dia
             // skills feel effortless (`/` → `/summarize` → ↩).
             agent.draft = "/\(skill.slug)"
@@ -345,8 +274,12 @@ struct AgentComposer: View {
         let dark = scheme == .dark
         let activeSlashMatches = slashMatches
         let isSlashOpen = !activeSlashMatches.isEmpty
+        let selectedCommand = min(slashSelection, max(0, activeSlashMatches.count - 1))
         let activeMentionCandidates = isSlashOpen ? [] : mentionCandidates
         let isMentionOpen = !activeMentionCandidates.isEmpty
+        // Keyboard and pointer use the same rows, even if a tab closes
+        // and the old selection is past the end of the updated list.
+        let selectedMention = min(mentionSelection, max(0, activeMentionCandidates.count - 1))
         let isAnyCompletionOpen = isSlashOpen || isMentionOpen
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -357,6 +290,7 @@ struct AgentComposer: View {
                         .foregroundStyle(Palette.muted)
                 }
                 .buttonStyle(.plain)
+                .disabled(agent.waitingForTab)
                 .help("Attach \(tab.label) to this conversation")
             }
             if let passage = agent.passage {
@@ -373,7 +307,7 @@ struct AgentComposer: View {
                 slashMenu(matches: activeSlashMatches)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if isMentionOpen {
-                mentionMenu(items: activeMentionCandidates)
+                mentionMenu(items: activeMentionCandidates, selected: selectedMention)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             // What was typed while it worked, in the order it will go.
@@ -426,26 +360,24 @@ struct AgentComposer: View {
                             onSubmit: send,
                             onCommandReturn: commandReturn,
                             onSlashMove: { delta in
-                                if slashMenuOpen {
-                                    let count = slashMatches.count
-                                    guard count > 0 else { return }
-                                    slashSelection = (slashSelection + delta + count) % count
-                                } else if mentionMenuOpen {
-                                    let count = mentionCandidates.count
-                                    guard count > 0 else { return }
-                                    mentionSelection = (mentionSelection + delta + count) % count
+                                if isSlashOpen {
+                                    let count = activeSlashMatches.count
+                                    slashSelection = (selectedCommand + delta + count) % count
+                                } else if isMentionOpen {
+                                    let count = activeMentionCandidates.count
+                                    mentionSelection = (selectedMention + delta + count) % count
                                 }
                             },
                             onSlashAccept: {
-                                if slashMenuOpen {
-                                    acceptSlashCommand()
-                                } else if mentionMenuOpen {
-                                    acceptMentionCandidate()
+                                if isSlashOpen {
+                                    acceptSlashCommand(activeSlashMatches[selectedCommand])
+                                } else if isMentionOpen {
+                                    acceptMentionCandidate(activeMentionCandidates[selectedMention])
                                 }
                             },
                             onSlashDismiss: {
-                                if slashMenuOpen { slashDismissed = true }
-                                if mentionMenuOpen { mentionDismissed = true }
+                                if isSlashOpen { slashDismissed = true }
+                                if isMentionOpen { mentionDismissed = true }
                             },
                             onRecall: stepRecall,
                             onEscape: handleEscape,
@@ -502,8 +434,8 @@ struct AgentComposer: View {
                                 .buttonStyle(TactilePress())
                                 .onHover { mentionHover = $0 }
                                 .animation(Motion.quick, value: mentionHover)
-                                .help("Mention another open tab   @")
-                                .accessibilityLabel("Mention open tab")
+                                .help("Add tabs, groups or recent pages   @")
+                                .accessibilityLabel("Add tabs, groups or recent pages")
                             }
                             Button(action: openWriteMode) {
                                 Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -560,8 +492,16 @@ struct AgentComposer: View {
     }
 
     private func slashMenu(matches: [NanoSlashCommand]) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(Array(matches.prefix(7).enumerated()), id: \.element.id) { index, cmd in
+        let inserting = DiaSkill.insertion(in: composer.text) != nil
+        return VStack(alignment: .leading, spacing: 2) {
+            if inserting {
+                Text("Insert instructions")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Palette.muted)
+                    .padding(.horizontal, 9)
+                    .padding(.top, 4)
+            }
+            ForEach(Array(matches.enumerated()), id: \.element.id) { index, cmd in
                 let lit = index == min(slashSelection, max(0, matches.count - 1))
                 Button { acceptSlashCommand(cmd) } label: {
                     HStack(spacing: 8) {
@@ -569,9 +509,11 @@ struct AgentComposer: View {
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(lit ? Palette.accent : Palette.muted)
                             .frame(width: 16)
-                        Text("/\(cmd.name)")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        Text(verbatim: inserting ? cmd.name : "/\(cmd.name)")
+                            .font(.system(size: 12, weight: .medium, design: inserting ? .default : .monospaced))
                             .foregroundStyle(Palette.ink)
+                            .lineLimit(1)
+                            .layoutPriority(1)
                         Text(cmd.description)
                             .font(.system(size: 11.5))
                             .foregroundStyle(Palette.muted)
@@ -588,6 +530,7 @@ struct AgentComposer: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(lit ? .isSelected : [])
                 .onHover { over in if over { slashSelection = index } }
             }
         }
@@ -600,17 +543,16 @@ struct AgentComposer: View {
         .shadow(color: .black.opacity(0.14), radius: 14, y: 4)
     }
 
-    /// Dia-style floating tab & history mention picker triggered by `@` (or `@history`).
-    private func mentionMenu(items: [MentionCandidate]) -> some View {
+    private func mentionMenu(items: [AgentMention], selected: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Mention an open tab or recent page (@history)")
+            Text("Add tabs, groups or @history")
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(Palette.muted.opacity(0.75))
                 .padding(.horizontal, 9)
                 .padding(.top, 4)
                 .padding(.bottom, 2)
             ForEach(Array(items.enumerated()), id: \.element.id) { index, candidate in
-                let lit = index == min(mentionSelection, max(0, items.count - 1))
+                let lit = index == selected
                 Button { acceptMentionCandidate(candidate) } label: {
                     HStack(spacing: 8) {
                         switch candidate {
@@ -643,10 +585,11 @@ struct AgentComposer: View {
                                 .foregroundStyle(Palette.ink)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                            Text("\(members.count) \(members.count == 1 ? "tab" : "tabs")")
-                                .font(.system(size: 11))
+                            Spacer(minLength: 0)
+                            Text("Add \(members.count) \(members.count == 1 ? "tab" : "tabs")")
+                                .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(Palette.muted)
-                                .lineLimit(1)
+                                .fixedSize()
                         case .history(let trace):
                             let host = (trace.url.host() ?? "").replacingOccurrences(of: "www.", with: "")
                             Image(systemName: "clock")
@@ -658,7 +601,7 @@ struct AgentComposer: View {
                                 .foregroundStyle(Palette.ink)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                            if !host.isEmpty {
+                            if !host.isEmpty, !trace.title.isEmpty, trace.title != host {
                                 Text(host)
                                     .font(.system(size: 11))
                                     .foregroundStyle(Palette.muted)
@@ -666,8 +609,8 @@ struct AgentComposer: View {
                                     .truncationMode(.tail)
                             }
                         }
-                        Spacer(minLength: 4)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
                     .background(
@@ -677,6 +620,8 @@ struct AgentComposer: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(lit ? .isSelected : [])
+                .accessibilityLabel(mentionLabel(candidate))
                 .onHover { over in if over { mentionSelection = index } }
             }
         }
@@ -687,6 +632,14 @@ struct AgentComposer: View {
                 .strokeBorder(Palette.hairline, lineWidth: 0.75)
         )
         .shadow(color: .black.opacity(0.14), radius: 14, y: 4)
+    }
+
+    private func mentionLabel(_ candidate: AgentMention) -> String {
+        switch candidate {
+        case .tab(let tab): return "Tab, \(tab.label)"
+        case .group(let group, let members): return "Group, \(group.name), add \(members.count) tabs"
+        case .history(let trace): return "History, " + (trace.title.isEmpty ? trace.url.host() ?? "" : trace.title)
+        }
     }
 
     /// Pasted / dropped / picked image thumbnails docked neatly inside the composer card.
@@ -747,6 +700,16 @@ struct AgentComposer: View {
     }
 
     private func handleImageDrop(_ providers: [NSItemProvider]) -> Bool {
+        let destination = agent.draftTab
+        // Loading a drop can outlast a tab switch. Never attach its bytes
+        // to the next tab's draft.
+        let deliver: @MainActor ([Agent.PastedImage]) -> Void = { images in
+            guard agent.draftTab == destination else {
+                browser.announce("The tab changed. Drop the image again to attach it here.")
+                return
+            }
+            agent.attachImages(images)
+        }
         var matched = false
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
@@ -761,7 +724,7 @@ struct AgentComposer: View {
                     guard let url else { return }
                     let encoded = Agent.PastedImage.fromFileURLs([url])
                     if !encoded.isEmpty {
-                        DispatchQueue.main.async { agent.attachImages(encoded) }
+                        DispatchQueue.main.async { deliver(encoded) }
                     }
                 }
             } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
@@ -770,7 +733,7 @@ struct AgentComposer: View {
                     guard let data, let nsImg = NSImage(data: data),
                           let encoded = Agent.PastedImage.encode(nsImg, label: "Dropped image")
                     else { return }
-                    DispatchQueue.main.async { agent.attachImages([encoded]) }
+                    DispatchQueue.main.async { deliver([encoded]) }
                 }
             }
         }
@@ -876,6 +839,7 @@ struct AgentComposer: View {
 
     private var prompt: String {
         if composer.editingQueueID != nil { return "Edit queued message…" }
+        if agent.waitingForTab { return "Draft for this tab…" }
         if agent.asking?.isQuestion == true { return "Answer graff" }
         if agent.phase == .working { return full ? "Queue a follow-up (⌘↩ to interrupt)…" : "Queue a follow-up…" }
         return !full && agent.withPage && browser.active?.isBlank == false ? "Ask about this page, or @ a tab…" : "Ask anything, or @ a tab…"

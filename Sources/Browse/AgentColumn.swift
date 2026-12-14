@@ -33,6 +33,7 @@ struct AgentColumn: View {
     @State private var showingGuide = false
     @State private var showingTasks = false
     @State private var showingBrowserChat = false
+    @State private var showingMCP = false
     @State private var menuHover = false
     @State private var scrolledUp = false
 
@@ -46,13 +47,12 @@ struct AgentColumn: View {
 
     var body: some View {
         let card = RoundedRectangle(cornerRadius: Split.corner, style: .continuous)
-        let floatingCard = (fullHeight || overlayDrawer) && !full
         let darkRim = darkCanvas || scheme == .dark
         // When docked beside the framed page card, the page already owns the
         // 6pt center gutter (`Split.gap`), so leadingGap is 0 — keeping the
         // gap between both cards identically 6.0pt on every frame of slide/drag.
-        let leadingGap: CGFloat = overlayDrawer ? Split.gap : 0
-        let trailingGap: CGFloat = floatingCard ? Split.gap : 0
+        let leadingGap: CGFloat = full || fullHeight ? 0 : Split.gap
+        let trailingGap: CGFloat = full ? 0 : Split.gap
         let cardWidth: CGFloat? = full ? nil : max(200, prefs.agentWidth - leadingGap - trailingGap)
         VStack(spacing: 0) {
             if agent.writeMode {
@@ -76,9 +76,9 @@ struct AgentColumn: View {
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         .frame(width: cardWidth)
         .background(Palette.ground)
-        .clipShape(RoundedRectangle(cornerRadius: floatingCard ? Split.corner : 0, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: full ? 0 : Split.corner, style: .continuous))
         .overlay {
-            if floatingCard {
+            if !full {
                 ZStack {
                     card.strokeBorder(
                         darkRim ? Color.white.opacity(0.095) : Color.black.opacity(0.075),
@@ -91,10 +91,11 @@ struct AgentColumn: View {
                         settling: false
                     )
                 }
+                .allowsHitTesting(false)
             }
         }
         .background {
-            if floatingCard {
+            if !full {
                 // O(1) GPU CALayer.shadowPath + opaque occlusion backing
                 // instead of SwiftUI .shadow(...) offscreen blur over the
                 // entire chat transcript on every 120 Hz slide frame.
@@ -108,23 +109,14 @@ struct AgentColumn: View {
                 .allowsHitTesting(false)
             }
         }
-        .padding(.top, 0)
+        .padding(.top, full || fullHeight ? 0 : Split.gap)
         .padding(.trailing, trailingGap)
-        .padding(.bottom, floatingCard ? Split.gap : 0)
+        .padding(.bottom, full ? 0 : Split.gap)
         .padding(.leading, leadingGap)
         .frame(width: full ? nil : prefs.agentWidth)
         .frame(maxWidth: full ? .infinity : nil, maxHeight: .infinity)
         .overlay(alignment: .leading) {
-            if !full {
-                ZStack(alignment: .leading) {
-                    if !floatingCard {
-                        Rectangle()
-                            .fill(Palette.hairline)
-                            .frame(width: 1)
-                    }
-                    edge
-                }
-            }
+            if !full { edge }
         }
         .animation(Motion.settle, value: agent.asking?.id)
         // A link in what graff said opens here, as a tab, not in whichever
@@ -150,6 +142,9 @@ struct AgentColumn: View {
         }
         .sheet(isPresented: $showingTasks) {
             AgentTaskLibrary(agent: agent, tasks: agent.tasks, focus: browser.focusAgent)
+        }
+        .sheet(isPresented: $showingMCP) {
+            AgentMCPPanel(agent: agent, prefs: prefs)
         }
         .sheet(isPresented: $showingBrowserChat) {
             VStack(alignment: .leading, spacing: 16) {
@@ -197,7 +192,26 @@ struct AgentColumn: View {
                         },
                         onReportProblem: { browser.reportAgentProblem(kind: .stalled) }
                     )
+                    AgentMCPWarning { showingMCP = true }
                     AgentPagesView()
+                    if agent.waitingForTab {
+                        HStack(spacing: 8) {
+                            Text(agent.browserChat.on ? "Browser chat is connected" : "Waiting for the other chat")
+                                .foregroundStyle(Palette.muted)
+                            Spacer(minLength: 0)
+                            if let owner = browser.tabs.first(where: { $0.id == agent.chatTab }) {
+                                Button("Return to tab") { browser.select(owner) }
+                                    .help(owner.label)
+                            } else {
+                                Button("Use shared chat") { prefs.agentTabChats = false }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Palette.accent)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .padding(.vertical, 6)
+                        .help("This tab’s chat will appear when the other conversation is free. Your draft stays here.")
+                    }
                 }
                 .padding(.horizontal, full ? 20 : 18)
             )
@@ -229,10 +243,11 @@ struct AgentColumn: View {
     private var head: some View {
         let expandKey = shortcuts.key(for: .expandAgent)?.display
         let toggleKey = shortcuts.key(for: .toggleAgent)?.display
+        let compact = !full && prefs.agentWidth < 330
         return ZStack {
-            HStack(spacing: 6) {
+            HStack(spacing: compact ? 3 : 6) {
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: compact ? 4 : 6) {
                         GraffMark(size: 17, color: Palette.ink.opacity(0.92))
                         Text("graff")
                             .font(.system(size: 13.5, weight: .semibold, design: .rounded))
@@ -242,6 +257,29 @@ struct AgentColumn: View {
                         if !full {
                             PulseDot(color: light, size: 5.5, active: agent.phase == .starting || agent.phase == .working)
                                 .accessibilityLabel(status)
+                            Menu {
+                                Picker("Conversations", selection: $prefs.agentTabChats) {
+                                    Text("Shared across tabs").tag(false)
+                                    Text("Separate per tab").tag(true)
+                                }
+                                .pickerStyle(.inline)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text(prefs.agentTabChats ? "Per tab" : "Shared")
+                                        .fixedSize()
+                                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Palette.muted)
+                                .frame(height: 26)
+                                .contentShape(Rectangle())
+                            }
+                            .menuStyle(.button)
+                            .menuIndicator(.hidden)
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Conversation mode")
+                            .accessibilityValue(prefs.agentTabChats ? "Per tab" : "Shared")
+                            .help("Keep a separate conversation and draft per tab, or share one conversation as you browse")
                         }
                     }
                     if full || agent.asking != nil || !agent.phase.words.isEmpty {
@@ -266,15 +304,16 @@ struct AgentColumn: View {
                 }
                 .help(
                     (agent.entries.isEmpty ? status : "\(agent.title) — \(status)")
-                        + (AgentTools.harnessAvailable ? " · CodeGraff app connected" : "")
+                        + (AgentTools.harnessAvailable ? " · CodeGraff app detected" : "")
                 )
 
                 Spacer(minLength: 4)
 
                 HStack(spacing: 2) {
                     AgentHistoryButton(agent: agent, focus: browser.focusAgent)
+                        .disabled(agent.waitingForTab)
                     Door(icon: "square.and.pencil", help: "New conversation") { agent.startOver(); browser.focusAgent() }
-                        .disabled(agent.entries.isEmpty && !agent.hasDraft)
+                        .disabled(agent.waitingForTab || (agent.entries.isEmpty && !agent.hasDraft))
                     Menu {
                         Button {
                             withAnimation(Motion.gentle) {
@@ -288,9 +327,10 @@ struct AgentColumn: View {
                         }
                         if AgentTools.harnessAvailable {
                             Divider()
-                            Text("CodeGraff app connected")
+                            Text("CodeGraff app detected")
                         }
                         Divider()
+                        Button("MCP tools…") { showingMCP = true }
                         Button("Continue in browser…") { showingBrowserChat = true }
                         Button("How to use graff…") { showingGuide = true }
                         Button("Report an agent problem…") { browser.reportAgentProblem() }
@@ -329,7 +369,7 @@ struct AgentColumn: View {
                 }
                 .fixedSize()
             }
-            .padding(.horizontal, full ? 20 : 14)
+            .padding(.horizontal, full ? 20 : (compact ? 9 : 14))
         }
         .frame(height: full ? 52 : 40)
         .overlay(alignment: .bottom) {
@@ -485,42 +525,24 @@ struct AgentColumn: View {
     /// full-width starter actions anchored right above the composer.
     @ViewBuilder
     private var empty: some View {
-        let hasPage = browser.active?.isBlank == false
-        let host = browser.active?.address?.host()?.replacingOccurrences(of: "www.", with: "")
-        VStack(alignment: .leading, spacing: 14) {
+        let page = agent.pinned ?? (agent.withPage ? browser.active : nil)
+        VStack(alignment: .leading, spacing: 12) {
             switch agent.phase {
             case .missing, .signedOut, .broken:
                 AgentNotice(browser: browser, agent: agent)
             default:
-                VStack(alignment: .leading, spacing: 6) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [Palette.ink.opacity(0.085), Palette.ink.opacity(0.025)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Palette.ink.opacity(0.11), lineWidth: 0.75)
-                        GraffMark(size: 20, color: Palette.ink.opacity(0.9))
+                if !agent.hasDraft {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(page?.isBlank == false ? "Ask about this page" : "How can I help?")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Palette.ink)
+                        Text("Type @ for tabs or $ for instructions.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(width: 34, height: 34)
-                    .shadow(color: .black.opacity(0.05), radius: 4, y: 1.5)
-                    .padding(.bottom, 4)
-
-                    Text(hasPage ? "Ask about this page" : "How can I help?")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Palette.ink)
-
-                    Text(hasPage ? (host ?? "Ready to read, check, or compare.") : "Research a topic, check a claim, or explore an idea.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Palette.muted)
-                        .lineLimit(1)
+                    AgentStarters(agent: agent, page: page, compact: true, focus: browser.focusAgent)
                 }
-
-                AgentStarters(agent: agent, page: browser.active, compact: true, focus: browser.focusAgent)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1781,11 +1803,17 @@ struct AgentPage: View {
 
     var body: some View {
         Card {
-            Line(
-                "graff",
-                "Toggle the agent sidebar with ⌘;, expand full screen with ⇧⌘;, or press . while reading. ⌘↩ asks from the address field."
-            ) {
-                Switch(on: $prefs.usesAgent)
+            Line("graff", "Open with ⌘; or press . while reading.") {
+                HStack(spacing: 10) {
+                    if prefs.usesAgent {
+                        Pill("Open beside page", filled: true) {
+                            browser.tuning = false
+                            browser.talkToColumn()
+                        }
+                        .help("Review the included page and write a question. Return sends it.")
+                    }
+                    Switch(on: $prefs.usesAgent)
+                }
             }
             if prefs.usesAgent {
                 Text("graff can read pages, fill forms, run commands and edit files on your Mac without asking before each action. Send only the work you want it to do.")
@@ -1794,15 +1822,9 @@ struct AgentPage: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14)
                     .padding(.bottom, 12)
-                Rule()
-                Line("Start a conversation", "Review the included page, write a question, then press Return to send.") {
-                    Pill("Open beside page", filled: true) {
-                        browser.tuning = false
-                        browser.talkToColumn()
-                    }
-                }
             }
         }
+        MCPSettings(agent: agent, prefs: prefs)
         AccountCard(browser: browser)
         if prefs.usesAgent { AgentBrowserChatCard(chat: agent.browserChat) }
         Card {
@@ -1851,22 +1873,18 @@ struct AgentPage: View {
                 Switch(on: $prefs.agentSelection)
             }
             Rule()
-            Line("Task library", "Keep reusable instructions on this Mac. The library button in chat adds them to an editable draft; nothing runs until you send") {
+            Line("Task library", "Save instructions on this Mac. Add them to a draft from chat or the text selection toolbar, then review before sending") {
                 Switch(on: $prefs.agentTasks)
             }
             Rule()
-            Line("Keep a draft per tab", "Switch tabs and return to your unsent question and selected excerpt. Pinned conversations keep their draft. Drafts last until you close the tab or quit Browse") {
-                Switch(on: $prefs.agentDrafts)
+            Line("Keep a conversation per tab", "Switch tabs to pick up each chat and its draft. Pinned chats stay in view. Active work finishes before switching. Chats still appear in history") {
+                Switch(on: $prefs.agentTabChats)
             }
-            Rule()
-            Line(
-                "Your other MCP servers",
-                "The tools your graff, Claude, Cursor and Codex configs name, as well as the browser's. Each is a process of its own for every chat, so they are left out unless you want them. Takes effect with the next chat"
-            ) {
-                Switch(on: Binding(
-                    get: { prefs.agentAllTools },
-                    set: { prefs.agentAllTools = $0 }
-                ))
+            if !prefs.agentTabChats {
+                Rule()
+                Line("Keep a draft per tab", "Keep unsent text, images, excerpts and mentions with each tab until you close it or quit Browse. Pin a page to keep its draft in view") {
+                    Switch(on: $prefs.agentDrafts)
+                }
             }
             Rule()
             Line(
@@ -1883,7 +1901,6 @@ struct AgentPage: View {
                 Pill("Open…") { agent.loginInTerminal() }
             }
         }
-        ConnectCard()
         .task(id: prefs.agentPath) {
             looked = false
             if let cached = await AgentEngine.shared.binary(for: .graff, customGraff: prefs.agentPath)?.program.path {
