@@ -579,7 +579,7 @@ final class Bench {
                 let little = LittleWindow.all.last
                 out["littleWaiting"] = little?.tab.firstPageStatus == .waiting
                 out["littleRevealed"] = little?.tab.built.map {
-                    LittleWindow.owning($0.window) === little && !$0.visibleRect.isEmpty &&
+                    little?.tab.committed != nil && LittleWindow.owning($0.window) === little && !$0.visibleRect.isEmpty &&
                         !$0.isHiddenOrHasHiddenAncestor && $0.alphaValue > 0
                 } ?? false
                 out["peekFailure"] = browser.peekTab?.failure ?? ""
@@ -657,13 +657,14 @@ final class Bench {
                 default: break
                 }
             }
+            let window = LittleWindow.owning(NSApp.keyWindow) != nil ? NSApp.keyWindow : Links.window
             // "repeat": the press a key held down sends again and again.
             let repeats = (request["mods"] as? [String] ?? []).contains("repeat")
             for type in [NSEvent.EventType.keyDown, .keyUp] {
                 guard let event = NSEvent.keyEvent(
                     with: type, location: .zero, modifierFlags: flags,
                     timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: Links.window?.windowNumber ?? 0, context: nil,
+                    windowNumber: window?.windowNumber ?? 0, context: nil,
                     characters: chars, charactersIgnoringModifiers: chars,
                     isARepeat: repeats && type == .keyDown, keyCode: UInt16(code)
                 ) else { continue }
