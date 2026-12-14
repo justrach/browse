@@ -46,7 +46,7 @@ struct Split: Equatable {
     /// The frame around and between the two pages, their corners, and the
     /// strip over each that names it.
     static let gap: CGFloat = 6
-    static let corner: CGFloat = 10
+    static let corner: CGFloat = 14
     static let header: CGFloat = 28
 
     /// Shares the gap settles on when let go near one: thirds and halves.

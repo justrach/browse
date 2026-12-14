@@ -15,8 +15,6 @@ struct TabBar: View {
 
     /// Which tab is under the hand, where it started, and how far it has come.
     @State private var landing = false
-    /// The plus only comes out when the pointer is in the row.
-    @State private var nearby = false
     @State private var plussed = false
     /// How wide the doors at the far end are, extension buttons included.
     @State private var doors: CGFloat = 0
@@ -172,13 +170,13 @@ struct TabBar: View {
                     .animation(Motion.glide, value: browser.editingTab)
                     .animation(Motion.settle, value: layout.visibleTabs.map(\.id))
 
-                    // The way to a new page, right after the tabs rather than
-                    // at the end of their run, so it is there however far the
-                    // run has scrolled. Out of sight until the pointer is up here.
+                    // Keep the plus in the space reserved for it, even when
+                    // the pointer is over the page or the tabs have scrolled.
+                    let newTabKey = shortcuts.key(for: .newTab)?.display
                     Button { browser.newTab() } label: {
                         Image(systemName: "plus")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Palette.muted)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Palette.ink.opacity(plussed ? 1 : 0.68))
                             .frame(width: 15, height: 15)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 6)
@@ -189,11 +187,10 @@ struct TabBar: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("New Tab")
+                    .chromeTooltip("New Tab" + (newTabKey.map { "   \($0)" } ?? ""))
                     .onHover { plussed = $0 }
-                    .opacity(nearby ? 1 : 0)
-                    .scaleEffect(nearby ? 1 : 0.7, anchor: .leading)
-                    .allowsHitTesting(nearby)
-                    .animation(Motion.settle, value: nearby)
+                    .animation(Motion.quick, value: plussed)
 
                     Spacer(minLength: 0)
 
@@ -235,7 +232,6 @@ struct TabBar: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .frame(height: Metrics.strip)
-        .onHover { nearby = $0 }
         .onAppear { SpaceSwipe.shared.start(for: browser) }
         // A link dragged onto the row opens there.
         .onDrop(of: [.url, .text], isTargeted: $landing) { providers in
@@ -805,6 +801,41 @@ private struct HistoryNavDoor: View {
     }
 }
 
+extension Mark {
+    /// Keep a blank tab's title aligned with sites as the first page loads.
+    @ViewBuilder
+    static func site(_ tab: Tab, size: CGFloat) -> some View {
+        if tab.isBlank {
+            Image(systemName: "doc")
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(Palette.ink.opacity(0.68))
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        } else {
+            Mark(icon: tab.icon, letter: tab.monogram, size: size, dim: tab.asleep)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// A sleeping pin still needs a legible mark. Keep the editor outside
+    /// this accessibility element so its native text field stays reachable.
+    static func pin(_ tab: Tab, browser: Browser, showsIcon: Bool, live: Bool, size: CGFloat) -> some View {
+        Group {
+            if showsIcon, let icon = tab.icon {
+                Mark(icon: icon, letter: tab.pin ?? "", size: size)
+            } else {
+                Text(tab.pin ?? "")
+                    .font(.system(size: size * 0.75, weight: .medium))
+                    .foregroundStyle(Palette.ink.opacity(live ? 1 : 0.78))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tab.label)
+        .accessibilityAddTraits(live ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { browser.select(tab) }
+    }
+}
+
 private struct TabPill: View {
     let browser: Browser
     @ObservedObject var tab: Tab
@@ -845,14 +876,8 @@ private struct TabPill: View {
                 Group {
                     if editingPin {
                         PinField(browser: browser, tab: tab)
-                    } else if showsIcon, let icon = tab.icon {
-                        Mark(icon: icon, letter: tab.pin ?? "", size: 16, dim: tab.asleep)
                     } else {
-                        Text(tab.pin ?? "")
-                            .font(.system(size: 12, weight: .medium))
-                            // A pin holding no page is still there and still
-                            // yours; it just isn't costing anything.
-                            .foregroundStyle(colour.opacity(tab.asleep ? 0.45 : 1))
+                        Mark.pin(tab, browser: browser, showsIcon: showsIcon, live: live, size: 16)
                     }
                 }
                 .frame(width: 16, height: 16)
@@ -908,13 +933,19 @@ private struct TabPill: View {
             ZStack {
                 if tab.loading {
                     Ring()
+                } else if showsIcon {
+                    Mark.site(tab, size: 15)
                 } else {
-                    Mark(icon: showsIcon ? tab.icon : nil, letter: tab.monogram, size: 15, dim: tab.asleep)
+                    Mark(icon: nil, letter: tab.monogram, size: 15, dim: tab.asleep)
                 }
             }
             .frame(width: 16, height: 16)
             .padding(.vertical, 6)
             .frame(width: span)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(tab.label)
+            .accessibilityAddTraits(live ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { browser.select(tab) }
         } else {
             titled
         }
@@ -926,8 +957,8 @@ private struct TabPill: View {
                 TabAddressField(browser: browser)
                     .frame(height: 16)
             } else {
-                if showsIcon, !tab.isBlank {
-                    Mark(icon: tab.icon, letter: tab.monogram, size: 15, dim: tab.asleep)
+                if showsIcon {
+                    Mark.site(tab, size: 15)
                 }
                 if tab.bench {
                     // A script's tab, not yours.

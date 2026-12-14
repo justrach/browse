@@ -376,6 +376,7 @@ struct ContentView: View {
     /// webpage — stored as a threshold Bool (not raw CGFloat width) so window
     /// resizes never trigger 30× full `ContentView` / `SideBar` re-renders.
     @State private var narrowForAgent = false
+    @State private var fitsBlankTab = true
     /// Suppresses `NSWindow.didResizeNotification` threshold flips while
     /// `adjustWindowForAgent` animates the NSWindow frame.
     @State private var animatingWindowForAgent = false
@@ -532,11 +533,13 @@ struct ContentView: View {
                         browser: browser,
                         agent: browser.agent,
                         prefs: browser.prefs,
-                        fullHeight: fullHeightAgent && !floatingAgentDrawer,
+                        fullHeight: fullHeightAgent && (!floatingAgentDrawer || stackedAddress),
                         darkCanvas: darkCanvas,
-                        overlayDrawer: floatingAgentDrawer
+                        overlayDrawer: floatingAgentDrawer && !stackedAddress,
+                        stacked: stackedAddress
                     )
-                        .padding(.top, asideBarShown ? Metrics.strip : (fullScreenTopHidden ? Fold.fullScreenGutter : (topTabBarShown ? Metrics.strip : 0)))
+                        .padding(.top, agentTop)
+                        .padding(.leading, stackedAddress ? chrome.width : 0)
                         .frame(maxHeight: .infinity, alignment: .top)
                         .offset(x: agentCardVisible ? 0 : browser.prefs.agentWidth)
                         .allowsHitTesting(agentCardVisible)
@@ -549,6 +552,13 @@ struct ContentView: View {
             .clipped()
         }
         .ignoresSafeArea()
+        // Measure against the same canvas the field uses. AppKit resize
+        // notifications can be skipped during a window animation.
+        .onGeometryChange(for: Bool.self) { [reserved = chrome.width + browser.prefs.agentWidth] proxy in
+            proxy.size.width - reserved >= OmniboxLayout.minimum
+        } action: { fits in
+            fitsBlankTab = fits
+        }
         .animation(Motion.panelSlide, value: browser.prefs.sidebar)
         .animation(Motion.panelSlide, value: browser.folded)
         .animation(Motion.glide, value: browser.fullScreen)
@@ -557,8 +567,10 @@ struct ContentView: View {
         .animation(Motion.glide, value: browser.agentFull)
         .animation(Motion.glide, value: browser.active?.immersed)
         .onChange(of: chrome) { old, new in
-            guard old != new, !browser.prefs.isDraggingSideWidth else { return }
+            // A sidebar drag can cross the stacking threshold without
+            // resizing the window. Only the slide animation waits it out.
             updateNarrowThreshold()
+            guard !browser.prefs.isDraggingSideWidth else { return }
             let oldGap: CGFloat = (arcFrame && old.width == 0 && browser.shownSplit == nil) ? Split.gap : 0
             let newGap: CGFloat = (arcFrame && new.width == 0 && browser.shownSplit == nil) ? Split.gap : 0
             let deltaWidth = (old.width + oldGap) - (new.width + newGap)
@@ -568,8 +580,7 @@ struct ContentView: View {
             if now && !browser.agentFull { agentWarm = true }
             if !now { handBack() }
             let winDelta = adjustWindowForAgent(opening: now)
-            let nextFloating = now && !browser.agentFull && !browser.prefs.isDraggingAgentWidth && narrowForAgent
-            let nextTrailing: CGFloat = (now && !browser.agentFull && !nextFloating) ? browser.prefs.agentWidth : 0
+            let nextTrailing = agentTrailing
             if nextTrailing != lastAgentTrailing {
                 pendingWindowWidthDelta = winDelta
             } else {
@@ -583,7 +594,8 @@ struct ContentView: View {
         }
         .onChange(of: agentTrailing) { old, new in
             lastAgentTrailing = new
-            guard old != new, !browser.prefs.isDraggingAgentWidth else { return }
+            guard old != new, !browser.prefs.isDraggingAgentWidth,
+                  !browser.prefs.isDraggingSideWidth else { return }
             let winDelta = pendingWindowWidthDelta
             pendingWindowWidthDelta = 0
             bracketPanelSlide(deltaWidth: winDelta + (old - new), anchorTrailing: false)
@@ -598,6 +610,7 @@ struct ContentView: View {
         .onChange(of: browser.prefs.usesAgent) { _, uses in
             if !uses { agentWarm = false }
         }
+        .onChange(of: browser.prefs.agentWidth) { _, _ in updateNarrowThreshold() }
     }
 
     /// The page, or Codegraff's talk filling the stage — or the page with the
@@ -606,7 +619,12 @@ struct ContentView: View {
     private var stage: some View {
         HStack(spacing: 0) {
             if consulting && browser.agentFull {
-                AgentColumn(browser: browser, agent: browser.agent, prefs: browser.prefs, full: true)
+                AgentColumn(browser: browser, agent: browser.agent, prefs: browser.prefs,
+                            full: true, fullHeight: arcFrame, darkCanvas: darkCanvas)
+                    .padding(.leading, arcFrame && !sidebar ? Split.gap : 0)
+                    .padding(.trailing, arcFrame ? Split.gap : 0)
+                    .padding(.top, arcFrame && !(asideBarShown || fullScreenTopHidden) ? Split.gap : 0)
+                    .padding(.bottom, arcFrame ? Split.gap : 0)
                     .transition(.opacity.combined(with: .scale(scale: 0.99)))
             } else {
                 page
@@ -639,14 +657,14 @@ struct ContentView: View {
         } else if let tab = browser.active {
             let corner: CGFloat = arcFrame ? Split.corner : 0
             ZStack {
-                if arcFrame {
+                if arcFrame && !stackedAddress {
                     FramedPageBackdrop(tab: tab, darkCanvas: darkCanvas)
                 }
                 // StageView rounds its own CALayer natively; avoid SwiftUI
                 // .clipShape/.shadow directly on the NSViewRepresentable so
                 // AppKit never promotes WKWebView above the Omnibox overlay.
                 pane(tab, corner: corner, active: browser.shownSplit == nil)
-                if arcFrame {
+                if arcFrame && !stackedAddress {
                     RoundedRectangle(cornerRadius: Split.corner, style: .continuous)
                         .strokeBorder(
                             darkCanvas ? Color.white.opacity(0.095) : Color.black.opacity(0.075),
@@ -787,13 +805,27 @@ struct ContentView: View {
         // chat's own field takes its place when the talk fills it — so it
         // stands down there. One raised by ⌘L or ⌘K is still welcome over.
         if !browser.hasModalOverlay, browser.fieldShowing, browser.editing || !(consulting && browser.agentFull) {
-            Omnibox(browser: browser, over: !(browser.active?.isBlank ?? true))
-                // Centred on the page, not on the window. The column of tabs
-                // is not what the field is standing over, and dimming it along
-                // with the page says otherwise.
-                .padding(.leading, (sidebar ? browser.prefs.sideWidth : 0) + otherHalf.leading)
-                .padding(.trailing, agentTrailing + otherHalf.trailing)
-                .transition(.scale(scale: 0.97).combined(with: .opacity))
+            GeometryReader { proxy in
+                let panel = browser.sidePanelShown && !browser.sidePanelHeld && !browser.agentFull
+                    ? min(browser.prefs.sidePanelWidth, 540) : 0
+                let layout = OmniboxLayout(
+                    window: proxy.size.width, sidebar: chrome.width,
+                    docked: agentTrailing + panel,
+                    drawer: floatingAgentDrawer ? browser.prefs.agentWidth : 0,
+                    split: otherHalf
+                )
+                let stacked = stackedAddress
+                let over = browser.active?.isBlank == false
+                Omnibox(browser: browser, over: over,
+                        availableWidth: layout.width, stacked: stacked)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: stacked ? .top : .center)
+                    .padding(.top, stacked ? chrome.height + 2 * Split.gap : (over ? chrome.height : 0))
+                    .padding(.leading, layout.leading)
+                    .padding(.trailing, layout.trailing)
+            }
+            .ignoresSafeArea(edges: stackedAddress || browser.active?.isBlank == false ? .top : [])
+            .animation(Motion.panelSlide, value: consulting)
+            .transition(.scale(scale: 0.97).combined(with: .opacity))
         }
     }
 
@@ -1165,22 +1197,33 @@ struct ContentView: View {
         guard consulting && !browser.agentFull else { return false }
         // Never flip docked ↔ floating mid-drag while pulling the Agent edge.
         if browser.prefs.isDraggingAgentWidth { return false }
-        return narrowForAgent
+        // A blank tab only needs room for the field, not a desktop webpage.
+        return singleBlankTab ? !fitsBlankTab : narrowForAgent
     }
 
-    private func isNarrow(windowWidth width: CGFloat) -> Bool {
-        let sideW: CGFloat = sidebar ? browser.prefs.sideWidth : 0
-        return (width - sideW - browser.prefs.agentWidth) < 760
+    private var singleBlankTab: Bool {
+        browser.active?.isBlank == true && browser.shownSplit == nil && !browser.sidePanelShown
+    }
+
+    private var stackedAddress: Bool {
+        floatingAgentDrawer && singleBlankTab
+    }
+
+    private var agentTop: CGFloat {
+        if stackedAddress { return chrome.height + Omnibox.fieldHeight + 4 * Split.gap }
+        if asideBarShown || topTabBarShown { return Metrics.strip }
+        return fullScreenTopHidden ? Fold.fullScreenGutter : 0
     }
 
     private func updateNarrowThreshold(for width: CGFloat? = nil) {
         guard let w = width ?? window?.frame.width else { return }
-        let next = isNarrow(windowWidth: w)
+        let available = w - chrome.width - browser.prefs.agentWidth
+        let next = available < 760
         if next != narrowForAgent { narrowForAgent = next }
     }
 
     /// True when the Agent sidebar sits beside AsideBar or Full Screen at full
-    /// card height with matching 10pt squircle corners and 6pt bezel symmetry.
+    /// card height with the same corners and gutter as the page.
     private var fullHeightAgent: Bool {
         consulting && !browser.agentFull && arcFrame
     }

@@ -19,7 +19,7 @@ struct AgentColumn: View {
     /// The whole stage rather than a column beside it (see Browser.agentFull).
     var full = false
     /// True when sitting beside AsideBar or framed in Full Screen (`y = 0`), so
-    /// the card matches the webpage card's 10pt squircle and 6pt bezel symmetry.
+    /// the panel shares the page’s corner radius and gutter.
     var fullHeight = false
     /// True when the surrounding canvas is dark (e.g. pure-black macOS Full Screen).
     var darkCanvas = false
@@ -27,6 +27,8 @@ struct AgentColumn: View {
     /// floating the agent panel as an elevated trailing drawer instead of
     /// squeezing the page down to mobile width.
     var overlayDrawer = false
+    /// At the smallest widths the blank tab's field sits above the chat.
+    var stacked = false
 
     @FocusState private var typing: Bool
     @State private var confirmingReconnect = false
@@ -53,7 +55,7 @@ struct AgentColumn: View {
         // gap between both cards identically 6.0pt on every frame of slide/drag.
         let leadingGap: CGFloat = full || fullHeight ? 0 : Split.gap
         let trailingGap: CGFloat = full ? 0 : Split.gap
-        let cardWidth: CGFloat? = full ? nil : max(200, prefs.agentWidth - leadingGap - trailingGap)
+        let cardWidth: CGFloat? = full || stacked ? nil : max(200, prefs.agentWidth - leadingGap - trailingGap)
         VStack(spacing: 0) {
             if agent.writeMode {
                 if full || !fullHeight { head }
@@ -76,9 +78,12 @@ struct AgentColumn: View {
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         .frame(width: cardWidth)
         .background(Palette.ground)
-        .clipShape(RoundedRectangle(cornerRadius: full ? 0 : Split.corner, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: full && !fullHeight ? 0 : Split.corner, style: .continuous))
         .overlay {
-            if !full {
+            if full && fullHeight {
+                card.strokeBorder(Palette.hairline, lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            } else if !full {
                 ZStack {
                     card.strokeBorder(
                         darkRim ? Color.white.opacity(0.095) : Color.black.opacity(0.075),
@@ -113,10 +118,10 @@ struct AgentColumn: View {
         .padding(.trailing, trailingGap)
         .padding(.bottom, full ? 0 : Split.gap)
         .padding(.leading, leadingGap)
-        .frame(width: full ? nil : prefs.agentWidth)
-        .frame(maxWidth: full ? .infinity : nil, maxHeight: .infinity)
+        .frame(width: full || stacked ? nil : prefs.agentWidth)
+        .frame(minWidth: stacked ? Metrics.agentMin : nil, maxWidth: full || stacked ? .infinity : nil, maxHeight: .infinity)
         .overlay(alignment: .leading) {
-            if !full { edge }
+            if !full && !stacked { edge }
         }
         .animation(Motion.settle, value: agent.asking?.id)
         // A link in what graff said opens here, as a tab, not in whichever
@@ -234,6 +239,7 @@ struct AgentColumn: View {
                     typing: $typing
                 )
             )
+            .layoutPriority(1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -270,7 +276,7 @@ struct AgentColumn: View {
                                     Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
                                 }
                                 .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(Palette.muted)
+                                .foregroundStyle(Palette.ink.opacity(0.68))
                                 .frame(height: 26)
                                 .contentShape(Rectangle())
                             }
@@ -371,12 +377,13 @@ struct AgentColumn: View {
             }
             .padding(.horizontal, full ? 20 : (compact ? 9 : 14))
         }
-        .frame(height: full ? 52 : 40)
+        .frame(height: full ? 52 : 42)
         .overlay(alignment: .bottom) {
             if !full {
                 Rectangle()
-                    .fill(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.065))
+                    .fill(Palette.hairline)
                     .frame(height: 1)
+                    .padding(.horizontal, 14)
             }
         }
     }
@@ -411,7 +418,7 @@ struct AgentColumn: View {
                         measure(empty)
                             .padding(.horizontal, full ? 20 : 14)
                             .padding(.top, 20)
-                            .padding(.bottom, 10)
+                            .padding(.bottom, 4)
                             .frame(minHeight: geo.size.height, alignment: .bottom)
                     }
                     .scrollIndicators(.never)
@@ -532,15 +539,11 @@ struct AgentColumn: View {
                 AgentNotice(browser: browser, agent: agent)
             default:
                 if !agent.hasDraft {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(page?.isBlank == false ? "Ask about this page" : "How can I help?")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(Palette.ink)
-                        Text("Type @ for tabs or $ for instructions.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Palette.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    Text(page?.isBlank == false ? "Ask about this page" : "How can I help?")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Palette.ink)
+                        .padding(.horizontal, 9)
+                        .accessibilityAddTraits(.isHeader)
                     AgentStarters(agent: agent, page: page, compact: true, focus: browser.focusAgent)
                 }
             }

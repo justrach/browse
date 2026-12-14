@@ -435,7 +435,9 @@ final class Preferences: ObservableObject {
     }
     /// True while dragging the Agent sidebar edge — suppresses 120 Hz
     /// UserDefaults disk writes until mouse-up (verified by `Browse.ScrollFastPath`).
-    var isDraggingAgentWidth = false
+    /// Publish the release even if the last drag event already set the
+    /// final width. Only then can the layout switch away from the handle.
+    @Published var isDraggingAgentWidth = false
     @Published var agentWidth: CGFloat {
         didSet {
             guard !isDraggingAgentWidth else { return }
