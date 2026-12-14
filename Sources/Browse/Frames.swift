@@ -15,17 +15,15 @@ import WebKit
 // could put one behind a frame that is dark on purpose.
 
 enum Frames {
-    /// Pure CSS rule instead of a subtree MutationObserver: zero JavaScript
-    /// execution on DOM mutations across iframes (important for Speedometer
-    /// and heavy React/SPA apps), while still eliminating the white backdrop
-    /// behind Google's Sign-In card on dark pages.
+    /// At document start there is no head yet. Inserting a style element
+    /// makes it the first child of html, ahead of the head that sign-in
+    /// pages expect when hydrating the document. Keep the rule off the DOM.
     static let script = """
     (() => {
-      if (document.getElementById('__browse_gsi_fix')) return;
-      const s = document.createElement('style');
-      s.id = '__browse_gsi_fix';
-      s.textContent = 'iframe[src^="https://accounts.google.com/gsi/"]{color-scheme:light!important;}';
-      (document.head || document.documentElement).appendChild(s);
+      if (!('adoptedStyleSheets' in document)) return;
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync('iframe[src^="https://accounts.google.com/gsi/"]{color-scheme:light!important;}');
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
     })();
     """
 

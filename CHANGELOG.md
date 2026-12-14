@@ -10,6 +10,10 @@ All notable changes to **browse** are documented here, newest first.
 
 - **CodeGraff brand copy**: user-facing text spells the product CodeGraff, calls the agent graff, and calls the desktop app the CodeGraff app. Lone Harness product names are gone. Bundle ids, preference keys, CLI names, and install paths are unchanged.
 
+### Fixed
+
+- Links opened from other apps now appear in front of full-screen Ask. A slow script can no longer keep a sign-in form hidden indefinitely, and failed loads in Peek, small windows and background spaces now show **Try again**.
+
 ## 1.14.9 — 3 December 2026
 
 ### Improved

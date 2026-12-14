@@ -120,7 +120,7 @@ private struct LittleView: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 34)
-            WebStage(page: tab.built ?? tab.web)
+            Page(tab: tab)
         }
         .background(Palette.ground)
         .ignoresSafeArea()
