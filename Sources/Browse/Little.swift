@@ -20,6 +20,8 @@ final class LittleWindow: NSObject, NSWindowDelegate {
     private weak var browser: Browser?
     private let window: NSWindow
     private var kept = false
+    private var pending: URL?
+    private let focus = LittleFocus()
 
     /// A link from another app, in a small window in front of it.
     /// `front: false` makes it without showing it — for the bench, which
@@ -27,13 +29,55 @@ final class LittleWindow: NSObject, NSWindowDelegate {
     static func show(_ url: URL, for browser: Browser, front: Bool = true) {
         let tab = Tab()
         browser.prepare(tab)
-        tab.go(to: url)
+        // Give Page a destination so SwiftUI mounts the web view before
+        // the first script checks its viewport or asks for keyboard focus.
+        tab.setAddressOptimistically(url)
         let little = LittleWindow(tab: tab, browser: browser)
         open.append(little)
         little.window.center()
-        guard front else { return }
+        little.window.contentView?.layoutSubtreeIfNeeded()
+        let signIn = Tab.isAuthorization(url)
+        // A view first attached with zero opacity may start as a hidden
+        // document. A sign-in that waits for visibility cannot paint first.
+        if signIn { tab.web.showFirstFrame() }
+        little.window.initialFirstResponder = tab.web
+        little.window.makeFirstResponder(tab.web)
+        little.pending = url
+        guard front else { return little.start() }
+        if !signIn { little.start() }
         little.window.makeKeyAndOrderFront(nil)
-        if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+        if !NSApp.isActive { little.window.orderFrontRegardless() }
+        Links.comeForward(for: little.window)
+        // Give the normal activation and its fallback time to complete
+        // before asking for a click if the other app kept the keyboard.
+        little.startIfVisible()
+        if little.pending != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak little] in
+                guard let little, little.pending != nil else { return }
+                little.focus.needed = true
+            }
+        }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        startIfVisible()
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        startIfVisible()
+    }
+
+    private func startIfVisible() {
+        guard window.isKeyWindow, window.occlusionState.contains(.visible) else { return }
+        start()
+    }
+
+    private func start() {
+        guard let url = pending else { return }
+        pending = nil
+        focus.needed = false
+        window.makeFirstResponder(tab.web)
+        tab.go(to: url)
     }
 
     /// The small windows open now, newest last — for the bench.
@@ -59,10 +103,16 @@ final class LittleWindow: NSObject, NSWindowDelegate {
         super.init()
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 420, height: 320)
         window.delegate = self
-        window.contentView = NSHostingView(rootView: LittleView(tab: tab, keep: { [weak self] in self?.keep() }))
+        window.contentView = NSHostingView(rootView: LittleView(tab: tab, focus: focus, keep: { [weak self] in self?.keep() }))
+    }
+
+    func reload(fromOrigin: Bool) {
+        if pending != nil { startIfVisible() }
+        else { tab.reload(fromOrigin: fromOrigin) }
     }
 
     /// Its keys, before the browser's: ⌘O keeps it, Escape and ⌘W close it.
@@ -85,6 +135,7 @@ final class LittleWindow: NSObject, NSWindowDelegate {
     /// pins), and in front; the small window goes.
     func keep() {
         guard let browser else { return }
+        start()
         kept = true
         browser.insert(tab, at: browser.placeForNew())
         browser.select(tab)
@@ -94,14 +145,21 @@ final class LittleWindow: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        pending = nil
         if !kept { tab.close() }
         LittleWindow.open.removeAll { $0 === self }
     }
 }
 
+@Observable
+private final class LittleFocus {
+    var needed = false
+}
+
 /// The page, and the line over it.
 private struct LittleView: View {
     @ObservedObject var tab: Tab
+    let focus: LittleFocus
     let keep: () -> Void
 
     var body: some View {
@@ -121,6 +179,14 @@ private struct LittleView: View {
             .padding(.horizontal, 10)
             .frame(height: 34)
             Page(tab: tab)
+                .overlay {
+                    if focus.needed {
+                        Text("Click this window to continue signing in.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Palette.muted)
+                            .allowsHitTesting(false)
+                    }
+                }
         }
         .background(Palette.ground)
         .ignoresSafeArea()

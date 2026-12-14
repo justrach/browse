@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run after ./build.sh. Exercise external links in a hidden, isolated Browse."""
+"""Run after ./build.sh. Pass --visible to also bring a test Little Window forward."""
 
 import http.server
 import os
@@ -8,6 +8,7 @@ import runpy
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -25,6 +26,21 @@ class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.requests.append(self.path)
         route = self.path.partition("?")[0]
+        if route == "/focused/authorize":
+            # Check on the first script, before a later click could mask
+            # loading the page in an invisible or unfocused web view.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b"""<!doctype html><body><form hidden>Sign in<input type=email></form>
+              <script>
+                if (!document.hidden && document.hasFocus() && innerWidth && innerHeight) {
+                  document.querySelector('form').hidden = false;
+                  if (document.querySelector('input').offsetWidth) fetch('form-ready');
+                }
+              </script></body>""")
+            return
         if route == "/blank/authorize":
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -82,7 +98,31 @@ def until(check, description):
     raise AssertionError(f"Timed out waiting for {description}")
 
 
-def run():
+def open_external(sock, url):
+    # Address the isolated process directly. Asking Launch Services to open
+    # the link by bundle ID could send it to an installed copy instead.
+    executable = APP / "Contents/MacOS/Browse"
+    pids = subprocess.check_output(["lsof", "-t", str(sock)], text=True).split()
+    pid = next(p for p in pids if subprocess.check_output(
+        ["ps", "-p", p, "-o", "comm="], text=True).strip() == str(executable))
+    subprocess.run(["swift", "-", pid, str(executable), url], check=True, text=True, input="""
+import AppKit
+import Carbon
+let args = CommandLine.arguments
+guard let pid = Int32(args[1]), let app = NSRunningApplication(processIdentifier: pid),
+      app.executableURL?.resolvingSymlinksInPath().path == args[2] else { exit(1) }
+let event = NSAppleEventDescriptor(eventClass: AEEventClass(kInternetEventClass),
+    eventID: AEEventID(kAEGetURL), targetDescriptor: NSAppleEventDescriptor(processIdentifier: pid),
+    returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+event.setParam(NSAppleEventDescriptor(string: args[3]), forKeyword: AEKeyword(keyDirectObject))
+_ = try event.sendEvent(options: [.noReply, .neverInteract], timeout: 3)
+// Simulate the user bringing the window forward if macOS kept the sender active.
+Thread.sleep(forTimeInterval: 1)
+if !app.isActive { app.activate(options: []) }
+""")
+
+
+def run(visible):
     world = "page-load-" + uuid.uuid4().hex[:10]
     suite = "com.codegraff.search.test." + world
     profile = Path(BENCH["folder"](world))
@@ -104,11 +144,22 @@ def run():
     origin = f"http://127.0.0.1:{site.server_port}"
     threading.Thread(target=site.serve_forever, daemon=True).start()
     try:
-        for key in ("bench", "welcomed"):
+        for key in ("bench", "welcomed", "links.little"):
             subprocess.run(["defaults", "write", suite, key, "-bool", "true"], check=True)
         subprocess.run(["open", "-g", "-j", "-n", "--env", f"SEARCH_PROBE={world}", str(APP)], check=True)
         until(sock.exists, "bench socket")
         tab = active()["id"]
+        if visible:
+            link = "/focused/authorize?client_id=test&response_type=code"
+            open_external(sock, origin + link)
+            until(lambda: "/focused/form-ready" in site.requests and ask("probe")["littleRevealed"],
+                  "visible Little Window with keyboard focus on its first script")
+            assert site.requests.count(link) == 1 and active()["id"] == tab, site.requests
+            ask("press", code=15, chars="r", mods=["cmd"])
+            until(lambda: site.requests.count("/focused/form-ready") == 2, "reload in Little Window")
+            assert site.requests.count(link) == 2 and active()["id"] == tab, site.requests
+            ask("little", what="close")
+            print("PASS External sign-in has focus on first load and reloads in Little Window")
         ask("ui", agent=True, agentfull=True)
         assert ask("probe")["talkOnStage"]
         path = ("/authorize?client_id=test&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback"
@@ -211,4 +262,4 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    run("--visible" in sys.argv)

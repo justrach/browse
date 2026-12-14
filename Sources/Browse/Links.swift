@@ -210,14 +210,14 @@ final class Links: NSObject, NSApplicationDelegate {
     /// isn't in front a moment later, it asks again the way it did before
     /// macOS 14.
     @MainActor
-    private static func comeForward() {
+    static func comeForward(for target: NSWindow? = nil) {
         guard #available(macOS 14, *) else {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
         NSApp.activate()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            guard !NSApp.isActive else { return }
+            guard !NSApp.isActive, target?.isVisible != false else { return }
             NSApp.activate(ignoringOtherApps: true)
         }
     }
