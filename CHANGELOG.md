@@ -6,6 +6,14 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Fixed
+
+- Both windows now show which site browse is waiting for during a slow sign-in. **Open in browse** keeps the request running without restarting it. Empty sign-in pages offer **Try again**, which disappears if the form arrives later.
+
+### Changed
+
+- Refreshed the ad and tracker blocking rules.
+
 ## 1.14.10 — 14 December 2026
 
 ### Changed

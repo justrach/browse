@@ -111,7 +111,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
 
         // The next document gets this site's stylesheet of hidden things,
         // decided here because here is the last moment before it loads.
-        if action.targetFrame?.isMainFrame ?? true, let tab = tab(for: webView) {
+        if action.targetFrame?.isMainFrame ?? true, let tab = pageTab(for: webView) {
             let host = curtain.host(of: url)
             tab.arm(hiding: curtain.css(on: host))
             // And the blocker, on or off for where it is going.
@@ -269,6 +269,14 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         decidePolicyFor response: WKNavigationResponse,
         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
     ) {
+        // A 204 leaves the old page in place. For a fresh authorization
+        // request the old page is just about:blank, with nothing to retry.
+        if response.isForMainFrame, let http = response.response as? HTTPURLResponse,
+           http.statusCode == 204, let tab = pageTab(for: webView), tab.openingSignIn {
+            tab.failure = "The sign-in page returned no content."
+            decisionHandler(.cancel)
+            return
+        }
         // A redirect (3xx) has nowhere to be shown and carries no content of
         // its own, but must be followed rather than downloaded — even if its
         // headers say `application/binary` or `application/octet-stream`, as
@@ -453,6 +461,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, renderingProgressDidChange events: UInt) {
         guard events & PageView.firstFrame != 0 else { return }
         (webView as? PageView)?.showFirstFrame()
+        pageTab(for: webView)?.signInPainted()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -531,7 +540,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
 
     /// A parked tab, peek or small window can fail and retry while it is
     /// outside the row. Each still owns its page until the view is discarded.
-    private func pageTab(for webView: WKWebView) -> Tab? {
+    func pageTab(for webView: WKWebView) -> Tab? {
         guard let tab = Tab.byWebView.object(forKey: webView), tab.delegate === self else { return nil }
         return tab
     }
