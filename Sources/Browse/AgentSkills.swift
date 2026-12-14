@@ -45,9 +45,9 @@ struct DiaSkill: Identifiable, Equatable {
             id: "skill-compare",
             slug: "compare",
             title: "Compare tabs",
-            description: "Compare this page & @-mentioned tabs side-by-side",
+            description: "Choose open tabs and compare them in a table",
             icon: "rectangle.split.2x1",
-            prompt: "Compare the attached page and any @-mentioned tabs side-by-side in a concise Markdown table covering the key differences, trade-offs, pricing/specs (if applicable), and a clear bottom-line recommendation.",
+            prompt: "Compare the attached pages in a concise Markdown table. Use one row per page, a linked page name in the first column, and one column per criterion. Keep units consistent and mark missing details as Unknown. Link key facts to the exact supporting passage with a percent-encoded #:~:text= fragment when available. End with a short recommendation and its main trade-off.",
             isCustom: false
         ),
         DiaSkill(

@@ -763,6 +763,7 @@ final class Agent: ObservableObject {
         var images: [PastedImage] = []
         var tabs: [Tab] = []
         var history: [HistoryMention] = []
+        var comparison: ComparisonPages?
         var isEmpty: Bool {
             text.isEmpty && passage == nil && images.isEmpty && tabs.isEmpty && history.isEmpty
         }
@@ -856,6 +857,7 @@ final class Agent: ObservableObject {
         var mentioned: [Tab] = []
         var history: [HistoryMention] = []
         var images: [PastedImage] = []
+        var comparison: ComparisonPages?
     }
     @Published private(set) var queue: [Queued] = [] {
         didSet { if queue.isEmpty { retryTabSwitch() } }
@@ -917,17 +919,49 @@ final class Agent: ObservableObject {
     /// Additional open tabs explicitly `@`-mentioned in the composer (Dia-style
     /// multi-tab context). Sent alongside the next prompt and cleared on send.
     @Published private(set) var mentionedTabs: [Tab] = []
+    @Published var choosingComparison = false
+    @Published private(set) var comparison: ComparisonPages?
+
+    /// Include every selected tab explicitly, even the one currently in view.
+    /// Keep the user's ordinary "attach current page" preference untouched.
+    func prepareComparison(_ selection: ComparisonPages, tabs: [Tab], focus: String) -> Bool {
+        guard selection.matches(tabs), pinned.map({ selection.matches($0) }) ?? true else { return false }
+        mentionedTabs = tabs
+        comparison = selection
+        draft = "/compare " + focus.trimmingCharacters(in: .whitespacesAndNewlines)
+        return true
+    }
+
+    private func checkComparison() -> Bool {
+        guard let comparison else {
+            // Typed commands and recalled prompts have no reviewed selection.
+            guard ComparisonPages.criteria(in: draft) != nil else { return true }
+            choosingComparison = true
+            return false
+        }
+        guard comparison.matches(mentionedTabs), pinned.map({ comparison.matches($0) }) ?? true else {
+            choosingComparison = true
+            return false
+        }
+        return true
+    }
 
     func mentionTab(_ tab: Tab) {
         guard !tab.isBlank, !mentionedTabs.contains(where: { $0.id == tab.id }) else { return }
         mentionedTabs.append(tab)
+        if comparison != nil { comparison?.documents[tab.id] = ComparisonPages.Document(tab) }
     }
 
     func unmentionTab(_ id: Tab.ID) {
         mentionedTabs.removeAll { $0.id == id }
+        if comparison != nil {
+            if mentionedTabs.isEmpty { comparison = nil }
+            else { comparison?.documents[id] = nil }
+        }
     }
 
     func clearMentionedTabs() {
+        if comparison != nil { comparison = nil }
         if !mentionedTabs.isEmpty { mentionedTabs.removeAll() }
     }
 
@@ -985,12 +1019,33 @@ final class Agent: ObservableObject {
 
     private var currentDraft: Draft {
         Draft(text: draft, passage: passage, withPage: withPage, images: pendingImages,
-              tabs: mentionedTabs, history: mentionedHistory)
+              tabs: mentionedTabs, history: mentionedHistory, comparison: comparison)
+    }
+
+    /// Closing a tab drops both its draft and references to it in other drafts.
+    /// While a turn runs, graff can move to any page in the space.
+    var tabsProtectedFromCleanup: Set<UUID>? {
+        guard phase != .working, phase != .starting, readingPrompts == 0,
+              !prompting, asking == nil, !waitingForTab else { return nil }
+        var protected = Set(tabChats.keys)
+        protected.formUnion([pinned?.id, draftTab, chatTab].compactMap { $0 })
+        protected.formUnion(mentionedTabs.map(\.id))
+        protected.formUnion(generalDraft.tabs.map(\.id))
+        for (id, draft) in drafts where !draft.isEmpty {
+            protected.insert(id)
+            protected.formUnion(draft.tabs.map(\.id))
+        }
+        for message in queue {
+            if let tab = message.tab { protected.insert(tab.id) }
+            protected.formUnion(message.mentioned.map(\.id))
+        }
+        return protected
     }
 
     private func restoreDraft(_ next: Draft) {
         pendingImages = next.images
         mentionedTabs = next.tabs
+        comparison = next.comparison
         mentionedHistory = next.history
         passage = next.passage
         withPage = next.withPage
@@ -1059,7 +1114,9 @@ final class Agent: ObservableObject {
                 moveDraft(to: AgentTools.shared.browser?.active)
             }
         }
-        if mentionedTabs.contains(where: { $0.id == id }) { unmentionTab(id) }
+        // A closed comparison page invalidates the selection until reviewed.
+        // Only explicit removal from the composer should change that selection.
+        if mentionedTabs.contains(where: { $0.id == id }) { mentionedTabs.removeAll { $0.id == id } }
         drafts[id] = nil
         generalDraft.tabs.removeAll { $0.id == id }
         for key in drafts.keys where drafts[key]?.tabs.contains(where: { $0.id == id }) == true {
@@ -2179,7 +2236,8 @@ final class Agent: ObservableObject {
         if phase == .asleep || phase == .starting {
             guard readingPrompts == 0, held == nil else { return }
         }
-        let tab = pinned ?? tab
+        let comparison = self.comparison
+        let tab = pinned ?? (comparison == nil ? tab : nil)
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let images = pendingImages
         guard !text.isEmpty || !images.isEmpty else { return }
@@ -2195,6 +2253,7 @@ final class Agent: ObservableObject {
             respond(asking, text: text)
             return
         }
+        guard checkComparison() else { return }
         guard Agent.wire((passage?.blocks ?? []) + [["type": "text", "text": text]]) < Agent.longestLine - (passage == nil ? 0 : 16_000) else {
             entries.append(Entry(kind: .note, text: "That's too long to send in one message"))
             return
@@ -2210,11 +2269,11 @@ final class Agent: ObservableObject {
         clearMentionedHistory()
         // Mid-turn, it waits its turn.
         if phase == .working || prompting {
-            queue.append(Queued(text: text, tab: tab, passage: excerpt, mentioned: extras, history: hist, images: images))
+            queue.append(Queued(text: text, tab: tab, passage: excerpt, mentioned: extras, history: hist, images: images, comparison: comparison))
             return
         }
         queueHeld = false
-        submit(text, page: tab, passage: excerpt, mentioned: extras, history: hist, images: images)
+        submit(text, page: tab, passage: excerpt, mentioned: extras, history: hist, images: images, comparison: comparison)
     }
 
     /// Re-sends an earlier user prompt without discarding anything the user
@@ -2223,6 +2282,15 @@ final class Agent: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, prefs.usesAgent, !waitingForTab, phase != .working,
               !prompting, held == nil, readingPrompts == 0 else { return }
+        if ComparisonPages.criteria(in: trimmed) != nil {
+            guard draft.isEmpty else {
+                entries.append(Entry(kind: .note, text: "Finish your draft before retrying this comparison."))
+                return
+            }
+            draft = trimmed
+            choosingComparison = true
+            return
+        }
         submit(trimmed, page: pinned ?? tab)
     }
 
@@ -2243,8 +2311,9 @@ final class Agent: ObservableObject {
             return
         }
         if (phase == .working || prompting), asking?.isQuestion != true {
-            guard prefs.usesAgent else { return }
-            let targetTab = pinned ?? tab
+            guard prefs.usesAgent, checkComparison() else { return }
+            let comparison = self.comparison
+            let targetTab = pinned ?? (comparison == nil ? tab : nil)
             let excerpt = passage
             let images = pendingImages
             let extras = mentionedTabs.filter { !$0.isBlank && $0.id != targetTab?.id }
@@ -2255,7 +2324,7 @@ final class Agent: ObservableObject {
             clearImages()
             clearMentionedTabs()
             clearMentionedHistory()
-            let item = Queued(text: trimmed, tab: targetTab, passage: excerpt, mentioned: extras, history: hist, images: images)
+            let item = Queued(text: trimmed, tab: targetTab, passage: excerpt, mentioned: extras, history: hist, images: images, comparison: comparison)
             queue.insert(item, at: 0)
             queueHeld = false
             if let asking { answer(asking, with: nil) }
@@ -2271,7 +2340,8 @@ final class Agent: ObservableObject {
         passage: AgentPassage? = nil,
         mentioned: [Tab] = [],
         history: [HistoryMention] = [],
-        images: [PastedImage] = []
+        images: [PastedImage] = [],
+        comparison: ComparisonPages? = nil
     ) {
         let generation = self.generation
         let skillExpansion = DiaSkill.expand(text, customTasks: prefs.agentTasks ? tasks.all : [])
@@ -2301,12 +2371,25 @@ final class Agent: ObservableObject {
                 retryTabSwitch()
             }
             var page: (address: String, title: String, text: String, tab: String)?
-            if let tab { page = await Agent.read(tab) }
+            if let tab, comparison?.matches(tab) != false { page = await Agent.read(tab) }
             var extras: [(address: String, title: String, text: String, tab: String)] = []
             for extra in mentioned {
+                if comparison?.matches(extra) == false { break }
                 if let read = await Agent.read(extra) { extras.append(read) }
             }
             guard self.generation == generation, prefs.usesAgent else { return }
+            // Navigation can race an asynchronous WebKit read. Never forward
+            // partial results or content from a replacement document.
+            if let comparison {
+                let tabs = [tab].compactMap { $0 } + mentioned
+                guard comparison.matches(tabs), extras.count == mentioned.count, tab == nil || page != nil else {
+                    if phase == .working { phase = .ready }
+                    queueHeld = !queue.isEmpty
+                    entries.append(Entry(kind: .note, text: "A page changed while reading. Nothing sent. Retry to choose pages again."))
+                    keep()
+                    return
+                }
+            }
             let blocks = Agent.blocks(
                 wireText,
                 page: page,
@@ -2393,8 +2476,15 @@ final class Agent: ObservableObject {
     /// hand, or badly, or graff is waiting on an answer.
     private func sendQueued() {
         guard !queueHeld, !prompting, asking == nil, phase == .ready, !queue.isEmpty else { return }
-        let first = queue.removeFirst()
-        submit(first.text, page: first.tab, passage: first.passage, mentioned: first.mentioned, history: first.history, images: first.images)
+        let first = queue[0]
+        if let comparison = first.comparison, !comparison.matches([first.tab].compactMap { $0 } + first.mentioned) {
+            queueHeld = true
+            entries.append(Entry(kind: .note, text: "A queued comparison changed. Remove it and choose the pages again."))
+            return
+        }
+        queue.removeFirst()
+        submit(first.text, page: first.tab, passage: first.passage, mentioned: first.mentioned,
+               history: first.history, images: first.images, comparison: first.comparison)
     }
 
     /// Harness's Send now: this one goes next, and the turn under way is
@@ -2834,7 +2924,11 @@ final class Agent: ObservableObject {
         submitting anything that pays, sends, posts, books, deletes or signs them up, and never \
         make up details about them — ask. The folder you are in is just your scratch space, not a \
         project. Answer plainly and briefly unless asked for more, and name the sources you used, \
-        as markdown links.
+        as Markdown links. For a specific claim, put its link after the sentence. When you have \
+        read the supporting passage, link to a short exact quote using a percent-encoded text \
+        fragment, e.g. [Guide](https://example.org/guide#:~:text=ships%20in%20two%20days). \
+        Only quote public page text, never user input, secrets or private data. If there is no \
+        exact match use a normal source link.
         """
         if AgentTools.harnessAvailable {
             text += " The local CodeGraff app was detected. If its MCP tools (`harness`, mcp__harness__*) are available, use them when the user asks to inspect or coordinate with CodeGraff app chats, projects, devices, rooms, or bots."

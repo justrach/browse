@@ -34,7 +34,7 @@ struct MCPServers: View {
     @ObservedObject var prefs: Preferences
     let edit: (AgentMCPServer) -> Void
     @State private var removing: AgentMCPServer?
-    private let figma = "http://127.0.0.1:3845/mcp"
+    @State private var setupIssue: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -43,42 +43,11 @@ struct MCPServers: View {
                     if !prefs.agentMCPServers.isEmpty {
                         heading("Your servers")
                         ForEach($prefs.agentMCPServers) { $server in
-                            HStack(spacing: 12) {
-                                Button { edit(server) } label: {
-                                    HStack(spacing: 11) {
-                                        Image(systemName: server.transport == .http ? "globe" : "terminal")
-                                            .frame(width: 20)
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(server.name).font(.system(size: 13, weight: .medium))
-                                            Text(verbatim: server.endpoint)
-                                                .font(.system(size: 12))
-                                                .foregroundStyle(Palette.ink.opacity(0.74))
-                                        }
-                                        .lineLimit(1).truncationMode(.middle)
-                                        Spacer(minLength: 0)
-                                    }
-                                    .frame(height: 50)
-                                    .contentShape(Rectangle())
-                                }
-                                .help("Edit \(server.name)")
-                                .buttonStyle(.plain)
-                                Menu {
-                                    Button("Edit…") { edit(server) }
-                                    Button("Remove…", role: .destructive) { removing = server }
-                                } label: {
-                                    Image(systemName: "ellipsis").frame(width: 22, height: 22)
-                                }
-                                .menuStyle(.borderlessButton)
-                                .menuIndicator(.hidden)
-                                .fixedSize()
-                                .accessibilityLabel("Options for \(server.name)")
-                                Toggle("Use \(server.name)", isOn: $server.enabled)
-                                    .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Palette.accent)
-                            }
+                            MCPServerRow(server: $server, edit: edit) { removing = $0 }
                             Rule(inset: 31)
                         }
                     }
-                    heading("Add a server").padding(.top, prefs.agentMCPServers.isEmpty ? 0 : 21)
+                    heading("Add a server").padding(.top, prefs.agentMCPServers.isEmpty ? 0 : 14)
                     MCPAddRow(symbol: "globe", title: "HTTP server", detail: "Connect to a local or HTTPS address.") {
                         edit(AgentMCPServer())
                     }
@@ -86,15 +55,22 @@ struct MCPServers: View {
                     MCPAddRow(symbol: "terminal", title: "Local command", detail: "Choose a program to run on this Mac.") {
                         edit(AgentMCPServer(transport: .stdio))
                     }
-                    if !prefs.agentMCPServers.contains(where: { $0.endpoint == figma }) {
+                    if !prefs.agentMCPServers.contains(where: { $0.endpoint == AgentMCPServer.figmaURL }) {
                         Rule(inset: 31)
-                        MCPAddRow(symbol: "square.on.square", title: "Figma Desktop", detail: "Use Figma’s local MCP server.") {
-                            edit(AgentMCPServer(name: "figma", endpoint: figma))
+                        MCPAddRow(symbol: "square.on.square", title: "Figma Desktop",
+                                  detail: "Enable the local server in Figma’s Dev Mode.") {
+                            guard let figma = AgentMCPServer.figma(among: prefs.agentMCPServers) else { return }
+                            setupIssue = figma.problem(among: prefs.agentMCPServers)
+                            if setupIssue == nil { prefs.agentMCPServers.append(figma) }
+                        }
+                        if let setupIssue {
+                            Text(setupIssue).font(.system(size: 12)).foregroundStyle(Palette.unsafe)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    heading("From other apps").padding(.top, 21)
-                    MCPSetting("Use all configured servers", "Include servers from graff, Claude, Cursor and Codex. They can run programs for each chat.") {
-                        Toggle("Use all configured servers", isOn: $prefs.agentAllTools)
+                    Divider().padding(.top, 6)
+                    MCPSetting("Include servers from graff and other apps", "These servers can run programs in every chat.", padding: 8) {
+                        Toggle("Include servers from graff and other apps", isOn: $prefs.agentAllTools)
                             .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Palette.accent)
                     }
                 }
@@ -114,6 +90,7 @@ struct MCPServers: View {
                 }
             }
         }
+        .onChange(of: prefs.agentMCPServers) { setupIssue = nil }
         .alert("Remove \(removing?.name ?? "server")?", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }
         ), presenting: removing) { server in
@@ -136,11 +113,119 @@ struct MCPServers: View {
     private var footer: String {
         if pending {
             return canReconnect
-                ? "Reconnect to apply changes to this chat, or start a new chat."
+                ? "Reconnect or start a new chat to apply changes."
                 : "This chat still has its previous tools. Reconnect once graff is idle."
         }
         if agent.backend != .graff { return "Choose graff to use the servers you add here." }
         return "Only add servers you trust. Changes take effect in new chats."
+    }
+}
+
+private struct MCPServerRow: View {
+    @Binding var server: AgentMCPServer
+    let edit: (AgentMCPServer) -> Void
+    let remove: (AgentMCPServer) -> Void
+    @State private var confirmRun = false
+    @State private var request: UUID?
+    @State private var result: Result<Int, MCPServerProbe.Failure>?
+
+    private var address: String {
+        if server.transport == .stdio { return URL(fileURLWithPath: server.endpoint).lastPathComponent }
+        guard var url = URLComponents(string: server.endpoint) else { return "HTTP" }
+        url.path = ""
+        return url.string ?? "HTTP"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 9) {
+                Button { edit(server) } label: {
+                    HStack(spacing: 11) {
+                        Image(systemName: server.transport == .http ? "globe" : "terminal")
+                            .frame(width: 20)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(server.name).font(.system(size: 13, weight: .medium))
+                            Text(verbatim: address)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Palette.ink.opacity(0.74))
+                        }
+                        .lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(height: 50)
+                    .contentShape(Rectangle())
+                }
+                .help("Edit \(server.name)")
+                .buttonStyle(.plain)
+                testButton
+                Menu {
+                    Button("Edit…") { edit(server) }
+                    Button("Remove…", role: .destructive) { remove(server) }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 22, height: 22)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Options for \(server.name)")
+                Toggle("Use \(server.name)", isOn: $server.enabled)
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Palette.accent)
+            }
+            if let result {
+                status(result)
+                    .font(.system(size: 12))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 31)
+                    .padding(.bottom, 10)
+            }
+        }
+        .alert("Run \(server.name) to test the connection?", isPresented: $confirmRun) {
+            Button("Run and Test") { request = UUID() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This starts the saved command with your Mac permissions and asks for its tool list. Only run programs you trust.")
+        }
+        .onChange(of: server) { request = nil; result = nil; confirmRun = false }
+        .onDisappear { request = nil }
+        .task(id: request) {
+            guard let attempt = request else { return }
+            result = nil
+            let outcome = await MCPServerProbe.check(server)
+            guard !Task.isCancelled, attempt == request else { return }
+            result = outcome
+            request = nil
+        }
+    }
+
+    @ViewBuilder private var testButton: some View {
+        if request != nil {
+            ProgressView().controlSize(.small)
+            Button("Cancel") { request = nil }
+                .controlSize(.small)
+                .accessibilityLabel("Cancel test for \(server.name)")
+        } else {
+            Button("Test Connection") {
+                if server.transport == .stdio { confirmRun = true } else { request = UUID() }
+            }
+            .controlSize(.small)
+            .fixedSize()
+            .accessibilityLabel("Test connection to \(server.name)")
+            .help(server.transport == .stdio ? "Run the saved command to list its tools" : "Connect and list tools without calling them")
+        }
+    }
+
+    @ViewBuilder private func status(_ outcome: Result<Int, MCPServerProbe.Failure>) -> some View {
+        switch outcome {
+        case .success(let count):
+            Label {
+                Text(count == 1 ? "Test passed · 1 tool" : "Test passed · \(count) tools")
+            } icon: {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.safe)
+            }
+        case .failure(let issue):
+            Label(issue.message(for: server), systemImage: "exclamationmark.triangle")
+                .foregroundStyle(Palette.unsafe)
+        }
     }
 }
 
@@ -164,7 +249,7 @@ private struct MCPAddRow: View {
                     .foregroundStyle(hovering ? Palette.ink : Palette.ink.opacity(0.68))
                     .frame(width: 30)
             }
-            .frame(height: 54)
+            .frame(minHeight: 48)
             .background(hovering ? Palette.hover : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
         }

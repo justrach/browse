@@ -53,7 +53,7 @@
                                        switch to the Nth, delete this one,
                                        two fingers DX points sideways over the column (hold: not let go yet),
                                        move this one to Nth
-    ./bench hit X Y [click|post|double|middle]  what a press at X Y (points from the window's top left) lands on,
+    ./bench hit X Y [click|post|double|middle] [WINDOW_NUMBER]  what a press at X Y (points from the window's top left) lands on,
                                        and whether a drag from there would move the window;
                                        double: test run, a double-click there (start the probe hidden)
     ./bench place ID INDEX             put a tab at another place in the row
@@ -273,9 +273,10 @@ def main(argv):
         request["x1"], request["y1"], request["x2"], request["y2"] = (float(a) for a in args[:4])
         if len(args) == 5: request["steps"] = int(args[4])
     elif verb == "hit":
-        if len(args) not in (2, 3) or (len(args) == 3 and args[2] not in ("click", "post", "double", "middle")): sys.exit("usage: bench hit X Y [click|post|double|middle]")
+        if len(args) not in (2, 3, 4) or (len(args) >= 3 and args[2] not in ("click", "post", "double", "middle")) or (len(args) == 4 and not args[3].isdigit()): sys.exit("usage: bench hit X Y [click|post|double|middle] [WINDOW_NUMBER]")
         request["x"], request["y"] = float(args[0]), float(args[1])
-        if len(args) == 3: request[args[2]] = True
+        if len(args) >= 3: request[args[2]] = True
+        if len(args) == 4: request["window"] = int(args[3])
     elif verb == "place":
         if len(args) != 2: sys.exit("usage: bench place ID INDEX")
         request["id"], request["to"] = args[0], int(args[1])

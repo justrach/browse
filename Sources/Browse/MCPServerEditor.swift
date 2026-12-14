@@ -14,7 +14,6 @@ struct MCPServerEditor: View {
     private var adding: Bool { !prefs.agentMCPServers.contains { $0.id == server.id } }
     private var title: String {
         if local { return adding ? "Add local command" : "Edit local command" }
-        if adding && server.endpoint == "http://127.0.0.1:3845/mcp" { return "Add Figma Desktop" }
         return adding ? "Add HTTP server" : "Edit HTTP server"
     }
 
@@ -86,15 +85,15 @@ struct MCPServerEditor: View {
             .accessibilityLabel("Arguments")
             .accessibilityHint("Enter one argument per line. Spaces stay in the same argument.")
         }
-        hint("Choose a program you trust. graff runs it with your Mac permissions. Browse saves arguments in plain text. Leave out passwords and tokens.")
+        hint("Install the server first, then choose its executable. It runs with your Mac permissions. Browse saves arguments in plain text. Leave out passwords and tokens.")
     }
 
     @ViewBuilder private var addressFields: some View {
         VStack(alignment: .leading, spacing: 6) {
             label("Server URL")
             TextField("Server URL", text: $server.endpoint, prompt: prompt("https://example.org/mcp"))
-            if server.endpoint == "http://127.0.0.1:3845/mcp" {
-                hint("Turn on the local MCP server in Figma Desktop first.")
+            if server.endpoint == AgentMCPServer.figmaURL {
+                hint(AgentMCPServer.figmaSetup)
             } else {
                 hint("Use a trusted HTTPS server or a local HTTP server on this Mac. Set up any required sign-in separately.")
             }

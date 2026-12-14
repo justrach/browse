@@ -12,6 +12,21 @@ struct AgentMCPServer: Codable, Identifiable, Equatable {
     var arguments: [String] = []
     var enabled = true
 
+    static let figmaURL = "http://127.0.0.1:3845/mcp"
+    static let figmaSetup = "Open a design file in Figma Desktop, switch to Dev Mode and enable the desktop MCP server."
+
+    /// A custom server can already own the name, even if it's switched off.
+    static func figma(among servers: [Self]) -> Self? {
+        guard !servers.contains(where: { $0.endpoint == figmaURL }) else { return nil }
+        var preset = Self(name: "figma", endpoint: figmaURL)
+        var suffix = 2
+        while servers.contains(where: { $0.name.lowercased() == preset.name }) {
+            preset.name = "figma-\(suffix)"
+            suffix += 1
+        }
+        return preset
+    }
+
     var acp: [String: Any] {
         switch transport {
         case .http:

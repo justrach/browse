@@ -6,6 +6,17 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Added
+
+- Choose pages in **Compare tabs**, review the draft, then sort the results or copy selected rows. Source links with a quoted passage open Find on that passage.
+- Review duplicate tabs and tabs unused for seven days in this session from the tab overview. Choose which ones to close.
+- Add Figma Desktop from the MCP server list and test saved connections to see how many tools each server offers.
+
+### Improved
+
+- Restore saved tabs in one update and switch between them with fewer lookups.
+- Find stacks its controls in narrow panes. The tab switcher fits its previews to the window.
+
 ## 1.15.1 — 14 December 2026
 
 ### Improved

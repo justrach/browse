@@ -84,6 +84,75 @@ def mock_agent():
             print(json.dumps(reply), flush=True)
 
 
+def check_comparison(ask, until, log):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    pages = {"/a": "Amber plan", "/b": "Blue plan", "/c": "Unselected copper plan"}
+
+    class Site(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path not in pages:
+                return self.send_error(404)
+            body = f"<title>Plan {self.path}</title><p>{pages[self.path]}</p>".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    def prompts():
+        complete = (line for line in log.read_text().splitlines(keepends=True) if line.endswith("\n"))
+        return [r["params"]["prompt"] for r in map(json.loads, complete) if r.get("method") == "session/prompt"]
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
+        origin = f"http://127.0.0.1:{site.server_port}"
+        Thread(target=site.serve_forever, daemon=True).start()
+
+        def arrive(path):
+            # The bench's open command makes a script-owned tab, which is ineligible.
+            ask("ui", arrive=origin + path)
+            def loaded():
+                return next((t["id"] for t in ask("tabs")["tabs"] if t["active"] and not t["bench"]
+                             and not t["loading"] and t["view"] == origin + path and t["title"] == "Plan " + path), None)
+            until(loaded)
+            return loaded()
+
+        try:
+            ask("ui", agentfull=False)
+            ask("agent-context", drafts=False, tabChats=False, withPage=True)
+            first, second = arrive("/a"), arrive("/b")
+            before = len(prompts())
+            focus = "Monthly fixture prices"
+            assert ask("agent-context", action="compare", ids=[first, second], focus=focus)["prepared"]
+            arrive("/c")
+            state = ask("probe")["agent"]
+            assert state["draft"] == "/compare " + focus and state["withPage"] and not state["full"]
+            assert len(prompts()) == before, "Preparing a comparison sent a prompt"
+            ask("agent-context", action="send")
+            until(lambda: len(prompts()) > before and ask("probe")["agent"]["taskState"] == "Finished")
+            blocks, = prompts()[before:]
+            resources = [b["resource"] for b in blocks if b["type"] == "resource"]
+            assert sorted(r["uri"] for r in resources) == [origin + "/a", origin + "/b"]
+            assert all(pages[r["uri"][len(origin):]] in r["text"] for r in resources)
+            assert focus in blocks[-1]["text"] and pages["/c"] not in json.dumps(blocks)
+
+            # A navigation after review must reopen the picker and preserve
+            # the user's draft. The newly loaded page must not reach ACP.
+            assert ask("agent-context", action="compare", ids=[first, second], focus=focus)["prepared"]
+            ask("go", id=second, url=origin + "/c")
+            ask("wait", id=second, seconds=10)
+            ask("agent-context", action="send")
+            until(lambda: any("SheetPresentation" in w["kind"] for w in ask("probe")["windows"]))
+            assert ask("probe")["agent"]["draft"] == "/compare " + focus
+            assert len(prompts()) == before + 1
+        finally:
+            site.shutdown()
+
+
 def run_checks():
     assert APP.exists(), "Run ./build.sh debug first"
     world = "agent-recovery-" + uuid.uuid4().hex[:8]
@@ -629,6 +698,8 @@ def run_checks():
             for filename in ["Agent/mcp.json", "Agent/.mcp.json"]:
                 assert set(json.loads((profile / filename).read_text())["mcpServers"]) == {"browse"}
             checks.append("Optional MCP servers reach restored and new chats individually, without changing shared configuration")
+            check_comparison(ask, until, log)
+            checks.append("A shared comparison sends only selected pages and requires review after navigation")
             for check in checks:
                 print("PASS", check)
         finally:

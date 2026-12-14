@@ -704,9 +704,13 @@ struct ContentView: View {
             if includePageOverlays { PageOverlays(tab: tab) }
             if front, browser.prefs.showsLinks { LinkBubble(status: browser.linkStatus) }
         }
+        // With no hovered link the stack can be empty. Anchor controls to the
+        // pane, not the zero-sized stack at its centre.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .topTrailing) {
             if front, browser.finding {
                 FindBar(browser: browser)
+                    .padding(.trailing, floatingAgentDrawer && !includePageOverlays ? browser.prefs.agentWidth : 0)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
@@ -1505,6 +1509,10 @@ struct ContentView: View {
         // Let the active sheet handle its own Find, Escape and Return.
         // Otherwise searching MCP tools opens Find on the page underneath.
         if let panel = AgentMCPPanel.host, let target = event.window,
+           target === panel || target.sheetParent === panel { return false }
+        if let panel = TabCleanupReview.host, let target = event.window,
+           target === panel || target.sheetParent === panel { return false }
+        if let panel = AgentComparison.host, let target = event.window,
            target === panel || target.sheetParent === panel { return false }
         // While recording a custom shortcut in Settings › Shortcuts, let the recorder have every key.
         if ShortcutStore.shared.recording { return false }

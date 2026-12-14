@@ -357,9 +357,12 @@ final class Tab: ObservableObject, Identifiable {
     /// connection, and which passwords a sign-in box is offered, go by this
     /// one, set when the new page has arrived.
     @Published private(set) var committed: URL?
+    /// A reload can replace the selected document at the same address.
+    private(set) var documentRevision: UInt64 = 0
     var pageAddress: URL? { committed ?? address }
 
     func didCommit() {
+        documentRevision &+= 1
         wakeCommitted = true
         signInCheck?.cancel()
         signInCheck = nil
@@ -730,18 +733,20 @@ final class Tab: ObservableObject, Identifiable {
     /// place — so the bar at the bottom of the window doesn't offer it twice.
     @Published var storePlaced: String?
 
-    private let relay = ScrollRelay()
-    private let splitScrollRelay = SplitScrollSyncRelay()
-    private let veils_ = VeilRelay()
-    private let forms = FormRelay()
-    private let images = ImageRelay()
-    private let shop = StoreRelay()
-    private let middles = MiddleRelay()
-    private let passkeyRelay = PasskeyRelay()
-    private let hovered = HoveredLink()
-    private let selectionRelay = SelectionRelay()
-    private let notifications = WebNotificationRelay()
-    private let ears = AudioWatch()
+    // Restored and parked tabs don't need WebKit message handlers until
+    // they have a page to listen to.
+    private lazy var relay = ScrollRelay()
+    private lazy var splitScrollRelay = SplitScrollSyncRelay()
+    private lazy var veils_ = VeilRelay()
+    private lazy var forms = FormRelay()
+    private lazy var images = ImageRelay()
+    private lazy var shop = StoreRelay()
+    private lazy var middles = MiddleRelay()
+    private lazy var passkeyRelay = PasskeyRelay()
+    private lazy var hovered = HoveredLink()
+    private lazy var selectionRelay = SelectionRelay()
+    private lazy var notifications = WebNotificationRelay()
+    private lazy var ears = AudioWatch()
 
     /// A tab that keeps nothing: its own cookies, no history, no place in the
     /// session. Signed in as nobody, and forgotten when it goes.
@@ -1737,10 +1742,10 @@ final class Tab: ObservableObject, Identifiable {
         openingSignIn = false
         armedSignature = nil
         watch = []
+        guard let web = built else { return }
         ears.stop()
         notifications.tab = nil
         notifications.onRequest = nil
-        guard let web = built else { return }
         built = nil
         Tab.byWebView.removeObject(forKey: web)
         web.onMoveToWindow = nil

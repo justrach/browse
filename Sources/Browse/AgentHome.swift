@@ -57,7 +57,7 @@ struct AgentHome: View {
                     if mode == .ask {
                         AgentComposer(browser: browser, agent: agent, full: true, switchToSearch: { mode = .search; focused = true }, typing: typing)
                             .frame(maxWidth: Metrics.chat)
-                        AgentStarters(agent: agent, compact: geo.size.width < 510, focus: browser.focusAgent)
+                        AgentStarters(agent: agent, compact: geo.size.width < 510, canCompare: browser.tabs.count > 1, focus: browser.focusAgent)
                             .frame(maxWidth: Metrics.chat)
                             .padding(.horizontal, 12)
                     } else {
@@ -318,6 +318,7 @@ struct AgentStarters: View {
     @ObservedObject var agent: Agent
     var page: Tab? = nil
     var compact = false
+    var canCompare = false
     var focus: () -> Void
 
     private var hasPage: Bool { page?.isBlank == false }
@@ -325,12 +326,18 @@ struct AgentStarters: View {
         hasPage ? [
             ("Summarize this page", "doc.text", "Summarize this page and highlight its key takeaways."),
             ("Check a claim", "checkmark.shield", "Help me check a claim on this page. Ask which claim, then look for independent sources."),
-            ("Find related sources", "text.magnifyingglass", "Find useful sources related to this page and explain what each adds.")
+            canCompare ? ("Compare tabs", "tablecells", "/compare") : ("Find related sources", "text.magnifyingglass", "Find useful sources related to this page and explain what each adds.")
         ] : [
             ("Research a topic", "text.magnifyingglass", "Help me research a topic. Ask what I want to explore, then gather and compare sources."),
-            ("Compare sources", "doc.on.doc", "Help me compare sources. Ask what I am comparing and which criteria matter."),
+            canCompare ? ("Compare tabs", "tablecells", "/compare") : ("Compare sources", "doc.on.doc", "Help me compare sources. Ask what I am comparing and which criteria matter."),
             ("Explore an idea", "lightbulb", "Help me explore an idea. Ask what I have in mind and what I want to understand.")
         ]
+    }
+
+    private func start(_ prompt: String) {
+        if prompt == "/compare" { agent.choosingComparison = true; return }
+        agent.prepareDraft(prompt)
+        focus()
     }
 
     var body: some View {
@@ -338,8 +345,7 @@ struct AgentStarters: View {
             VStack(alignment: .leading, spacing: 1) {
                 ForEach(prompts, id: \.0) { title, icon, prompt in
                     CompactStarterRow(title: title, icon: icon, disabled: agent.asking?.isQuestion == true) {
-                        agent.prepareDraft(prompt)
-                        focus()
+                        start(prompt)
                     }
                 }
             }
@@ -354,7 +360,7 @@ struct AgentStarters: View {
 
     private var buttons: some View {
         ForEach(prompts, id: \.0) { title, icon, prompt in
-            Button { agent.prepareDraft(prompt); focus() } label: {
+            Button { start(prompt) } label: {
                 Label(title, systemImage: icon)
                     .font(.system(size: 11.5))
                     .foregroundStyle(Palette.ink.opacity(0.75))
