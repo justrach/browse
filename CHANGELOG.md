@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.15.1 — 14 December 2026
+
 ### Improved
 
 - The new tab field fits beside graff or moves above it in small windows. The agent and page share rounded corners, and the New Tab button stays visible in the tab strip.

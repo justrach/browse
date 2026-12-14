@@ -1,3 +1,5 @@
+Search now fits beside graff or moves above the chat in small windows. Open Instructions and Commands directly from an empty chat, see wrapped drafts as you type, and check whether a connected app is ready or paused.
+
 Pair CodeGraff directly from Connected apps, manage MCP tools, and keep a separate chat and draft for each tab. Browse now skips unnecessary form scans, does less work during agent activity, and lets idle tabs sleep while protecting drafts.
 
 Sign-in forms that need keyboard focus now open in Little Window. If another app keeps focus, click the window to continue. ⌘R reloads Little Window while it’s in front.
