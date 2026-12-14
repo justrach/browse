@@ -573,6 +573,9 @@ final class Bench {
             }
             if let window = Links.window { out["lights"] = Bench.lights(of: window) }
             if Store.testing {
+                out["pageRevealed"] = browser.active?.built.map { $0.window != nil && $0.alphaValue > 0 } ?? false
+                out["peekFailure"] = browser.peekTab?.failure ?? ""
+                out["littleFailure"] = LittleWindow.all.last?.tab.failure ?? ""
                 out["agent"] = [
                     "shown": browser.consulting && browser.prefs.usesAgent,
                     "full": browser.agentFull,
@@ -2020,6 +2023,12 @@ final class Bench {
                 browser.consulting = on
             }
             if let on = request["agentfull"] as? Bool { browser.agentFull = on }
+            // Simulate a link from another app without asking macOS to open
+            // it in the user's default browser.
+            if Store.testing, let text = request["arrive"] as? String,
+               let url = Address.url(from: text), Browser.peekable(url) {
+                browser.arrive(url)
+            }
             if let mode = request["tabswitcher"] as? String {
                 switch mode {
                 case "palette": browser.openTabSwitcher(.palette)

@@ -3131,6 +3131,8 @@ final class Browser: NSObject, ObservableObject {
     /// page gets a tab of its own, in front.
     func arrive(_ url: URL) {
         if let active, active.isBlank, typed.isEmpty, !active.floating {
+            // Reusing this tab leaves activeID unchanged, so it can't put Ask away.
+            if talkOnStage { leaveStage() }
             active.go(to: url)
             editing = false
         } else {
