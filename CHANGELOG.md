@@ -12,14 +12,14 @@ All notable changes to **browse** are documented here, newest first.
 - **Connected apps** opens CodeGraff for direct pairing on this Mac, offers setup commands for Codex and Claude Code, and provides JSON for other clients. Review permissions or revoke a pairing from the app’s own page. The MCP helper skips a redundant pairing check on subsequent calls.
 - The agent sidebar can keep a conversation and draft per tab. Choose **Shared › Separate per tab** to turn it on. Pinned conversations stay in view, and active work finishes before the sidebar switches chats.
 - Type `$` to insert reusable instructions into a draft. With Task library enabled, select text on a webpage and choose a saved task to review the instructions and excerpt together.
-- The Sources menu on a reply reopens pages the agent visited. Agent pages now previews the sites still open.
+- The Sources menu on a reply reopens pages the agent visited. Open **Agent pages** to preview sites that are still open.
 
 ### Fixed
 
 - Failed MCP startup now offers a retry. Concurrent requests share one pairing prompt, and switching off Connected apps blocks existing clients even when the sidebar stays open.
 - Per-tab drafts respect the saved preference on launch. Images, mentions, excerpts and the page toggle stay with their draft. Opening the sidebar in the background leaves keyboard focus on the page.
 - Inactive tabs can sleep again. Memory cleanup counts the tabs that actually went to sleep and leaves drafts, sign-ins and pages waiting for a retry open.
-- Links that launch browse now respect the Little Window preference.
+- Links that launch browse now respect the Little Window preference. When several links arrive together at launch, the first keeps focus and the rest open in background tabs.
 - Sites can detect when passkeys are disabled and no extension can handle them. Switching away from a private tab keeps its identifier out of extension events when private access is off.
 - Search suggestions preserve plus signs in terms such as C++.
 

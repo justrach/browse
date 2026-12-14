@@ -154,17 +154,18 @@ final class Links: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// A link that launched the app goes where a later click would. Only
-    /// tabs following the first in a batch open in the background.
+    /// A link that launched the app goes where a later click would. Keep
+    /// the rest of a launch batch behind it so they can't steal focus
+    /// while a sign-in window waits to become visible.
     @MainActor
     private static func open(_ url: URL, in browser: Browser?, following: Bool = false) {
         if let command = BrowseScheme.parse(url) {
             browser?.perform(command)
             if !following { activateBrowserWindow() }
-        } else if let browser, browser.prefs.littleLinks {
-            LittleWindow.show(url, for: browser)
         } else if following {
             browser?.open(url, foreground: false, atEnd: true)
+        } else if let browser, browser.prefs.littleLinks {
+            LittleWindow.show(url, for: browser)
         } else {
             browser?.arrive(url)
             // The window closed with the app still running: the link brings
