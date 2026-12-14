@@ -286,7 +286,9 @@ enum MarkdownParser {
                     i += 2
                     while i < lines.count {
                         let rowLine = lines[i].trimmingCharacters(in: .whitespaces)
-                        guard !rowLine.isEmpty, rowLine.contains("|"), parseTableSeparator(rowLine) == nil else { break }
+                        // Only the line after the header is a separator.
+                        // A body row of dashes can mean all values are missing.
+                        guard rowLine.contains("|") else { break }
                         rows.append(splitTableRow(rowLine))
                         i += 1
                     }
@@ -463,11 +465,15 @@ enum MarkdownParser {
         var escaped = false
         for ch in s {
             if escaped {
+                // Table escaping applies to pipes, including in code spans.
+                // Keep all other escapes for inline Markdown and TeX.
+                if ch != "|" { current.append("\\") }
+                if ch == "`" && inCode { inCode = false }
                 current.append(ch)
                 escaped = false
                 continue
             }
-            if ch == "\\" && !inCode {
+            if ch == "\\" {
                 escaped = true
                 continue
             }
@@ -1413,7 +1419,10 @@ private struct MarkdownBlockRow: View, Equatable {
             CodeBlockCard(language: language, code: code, size: size)
 
         case .table(let headers, let alignments, let rows):
-            MarkdownTableCard(headers: headers, alignments: alignments, rows: rows, size: size)
+            MarkdownTableCard(table: MarkdownTable(
+                headers: headers, alignments: alignments, rows: rows, size: max(11.5, size - 0.5)
+            ))
+            .id(headers)
 
         case .mathBlock(let tex):
             DisplayMathView(tex: tex, size: size)
@@ -1477,58 +1486,6 @@ private struct CodeBlockCard: View, Equatable {
             }
         }
         .background(Palette.wash.opacity(0.7), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 0.75))
-    }
-}
-
-private struct MarkdownTableCard: View, Equatable {
-    let headers: [String]
-    let alignments: [MarkdownBlock.Alignment]
-    let rows: [[String]]
-    let size: CGFloat
-
-    var body: some View {
-        let cellSize = max(11.5, size - 0.5)
-        let colCount = headers.count
-
-        ScrollView(.horizontal, showsIndicators: true) {
-            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-                GridRow {
-                    ForEach(0..<colCount, id: \.self) { col in
-                        let align = col < alignments.count ? alignments[col] : .leading
-                        Text(MathTex.inlineRich(headers[col], size: cellSize))
-                            .font(.system(size: cellSize, weight: .semibold))
-                            .foregroundStyle(Palette.ink)
-                            .multilineTextAlignment(align.text)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .frame(minWidth: 96, maxWidth: 260, alignment: Alignment(horizontal: align.horizontal, vertical: .top))
-                    }
-                }
-                .background(Palette.wash.opacity(0.85))
-
-                ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
-                    Divider().gridCellUnsizedAxes(.horizontal)
-                    GridRow {
-                        ForEach(0..<colCount, id: \.self) { col in
-                            let align = col < alignments.count ? alignments[col] : .leading
-                            let cell = col < row.count ? row[col] : ""
-                            Text(MathTex.inlineRich(cell, size: cellSize))
-                                .font(.system(size: cellSize))
-                                .foregroundStyle(Palette.ink.opacity(0.92))
-                                .lineSpacing(2.5)
-                                .multilineTextAlignment(align.text)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .frame(minWidth: 96, maxWidth: 260, alignment: Alignment(horizontal: align.horizontal, vertical: .top))
-                        }
-                    }
-                    .background(rIdx.isMultiple(of: 2) ? Color.clear : Palette.ink.opacity(0.02))
-                }
-            }
-        }
-        .background(Palette.ground.opacity(0.6), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 0.75))
     }
 }

@@ -216,6 +216,11 @@ struct AgentComposer: View {
                 localFocusToken &+= 1
                 return
             }
+            if skill.id == "skill-compare" {
+                slashDismissed = true
+                agent.choosingComparison = true
+                return
+            }
             // Run immediately when the draft is just the `/skill` token so Dia
             // skills feel effortless (`/` → `/summarize` → ↩).
             agent.draft = "/\(skill.slug)"
@@ -259,7 +264,7 @@ struct AgentComposer: View {
     }
 
     private var contextTab: Tab? {
-        guard agent.asking?.isQuestion != true else { return nil }
+        guard agent.asking?.isQuestion != true, agent.comparison == nil else { return nil }
         if let pinned = agent.pinned { return pinned }
         if !full, let tab = browser.active, !tab.isBlank { return tab }
         return nil
@@ -354,7 +359,10 @@ struct AgentComposer: View {
                 if let tab = contextTab {
                     AgentPageContext(tab: tab, agent: agent, embedded: true)
                 }
-                if (!agent.mentionedTabs.isEmpty || !agent.mentionedHistory.isEmpty), agent.asking?.isQuestion != true {
+                if agent.comparison != nil, agent.asking?.isQuestion != true, composer.editingQueueID == nil {
+                    comparisonStrip
+                }
+                if ((!agent.mentionedTabs.isEmpty && agent.comparison == nil) || !agent.mentionedHistory.isEmpty), agent.asking?.isQuestion != true {
                     mentionedStrip
                 }
                 if !agent.pendingImages.isEmpty, agent.asking?.isQuestion != true {
@@ -790,11 +798,45 @@ struct AgentComposer: View {
         return matched
     }
 
+    private var comparisonStrip: some View {
+        let titles = agent.mentionedTabs.map(\.label)
+        return HStack(spacing: 8) {
+            Button { agent.choosingComparison = true } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "tablecells")
+                    Text(titles.count < 2 ? "Review tabs" : "\(titles.count) tabs").fixedSize()
+                    Text(verbatim: titles.joined(separator: " · "))
+                        .foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    Text("Edit").fixedSize()
+                }
+                .frame(height: 32)
+                .contentShape(Rectangle())
+            }
+            .help(titles.joined(separator: "\n"))
+            .accessibilityHint("Review the pages to compare")
+            Button {
+                if let criteria = ComparisonPages.criteria(in: agent.draft) { agent.draft = criteria }
+                agent.clearMentionedTabs()
+            } label: {
+                Image(systemName: "xmark").frame(width: 22, height: 22).contentShape(Rectangle())
+            }
+            .help("Remove comparison")
+            .accessibilityLabel("Remove comparison")
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(Palette.ink.opacity(0.88))
+        .padding(.horizontal, 10)
+        .background(Palette.wash.opacity(0.5))
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
     /// Attached `@`-mentioned tab pills docked neatly inside the composer card.
     private var mentionedStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                ForEach(agent.mentionedTabs) { tab in
+                ForEach(agent.comparison == nil ? agent.mentionedTabs : []) { tab in
                     HStack(spacing: 5) {
                         Mark(icon: tab.icon, letter: tab.monogram, size: 12)
                         Text("@\(tab.label)")

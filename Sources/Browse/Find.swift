@@ -7,92 +7,102 @@ import SwiftUI
 struct FindBar: View {
     let browser: Browser
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var clearFocusTick = 0
+    private enum Arrangement { case inline, stacked, narrow }
+    @State private var arrangement = Arrangement.inline
 
     var body: some View {
         let find = browser.findState
         let dark = scheme == .dark
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(find.missed ? Color.red.opacity(0.8) : Palette.muted)
-
-            ZStack(alignment: .leading) {
-                if find.needle.isEmpty {
-                    Text("Find on page")
-                        .foregroundStyle(Palette.ink.opacity(0.34))
-                        .allowsHitTesting(false)
-                }
+        let stacked = arrangement != .inline
+        let narrow = arrangement == .narrow
+        let shape = RoundedRectangle(cornerRadius: stacked ? 14 : 19, style: .continuous)
+        let border = contrast == .increased ? Palette.muted : Palette.ink.opacity(dark ? 0.18 : 0.12)
+        // Switching layouts keeps the field and its selection alive while the
+        // split divider moves. In the smallest pane the count gets its own row.
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
+        let controls = narrow ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 4))
+        layout {
+            HStack(spacing: 5) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(find.missed ? Palette.unsafe : Palette.muted)
+                    .accessibilityHidden(true)
                 FindField(
                     text: Binding(get: { find.needle }, set: { browser.needle = $0 }),
                     focusTick: find.focus &+ clearFocusTick,
                     onSubmit: { forward in browser.look(forward: forward) },
                     onClose: { browser.closeFind() }
                 )
-            }
-            .font(.system(size: 12.5))
-            .frame(width: 164, height: 18)
-
-            if !find.needle.isEmpty {
-                let countText: String = {
-                    if find.missed { return "0 / 0" }
-                    if find.matches > 0 {
-                        let total = find.matches >= 1000 ? "999+" : "\(find.matches)"
-                        return "\(max(1, find.index)) / \(total)"
+                .frame(minWidth: 0, maxWidth: .infinity)
+                .frame(height: 18)
+                if !find.needle.isEmpty {
+                    StepButton(icon: "xmark.circle.fill", label: "Clear search") {
+                        browser.needle = ""
+                        clearFocusTick &+= 1
                     }
-                    return ""
-                }()
-                if !countText.isEmpty {
-                    Text(countText)
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(find.missed ? Color.red.opacity(0.85) : Palette.muted)
-                        .padding(.horizontal, 4)
-                        .transition(.opacity)
                 }
-                Button {
-                    browser.needle = ""
-                    clearFocusTick &+= 1
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Palette.muted.opacity(0.75))
-                }
-                .buttonStyle(.plain)
-                .help("Clear")
             }
+            .frame(height: 24)
 
-            Rectangle()
-                .fill(Palette.hairline)
-                .frame(width: 1, height: 14)
-
-            let cantStep = find.needle.isEmpty || find.missed
-            step("chevron.up", help: "Previous match   ⇧↩", disabled: cantStep) { browser.look(forward: false) }
-            step("chevron.down", help: "Next match   ↩", disabled: cantStep) { browser.look(forward: true) }
-            step("xmark", help: "Close   esc") { browser.closeFind() }
-        }
-        .padding(.leading, 12)
-        .padding(.trailing, 7)
-        .padding(.vertical, 6.5)
-        .background {
-            ZStack {
-                Capsule().fill(.regularMaterial)
-                Capsule().fill(Palette.ground.opacity(dark ? 0.84 : 0.90))
+            controls {
+                if !find.needle.isEmpty {
+                    matchCount(find)
+                }
+                if arrangement == .stacked {
+                    Spacer(minLength: 0)
+                } else if !stacked {
+                    Rectangle()
+                        .fill(Palette.hairline)
+                        .frame(width: 1, height: 14)
+                        .padding(.horizontal, 2)
+                }
+                HStack(spacing: narrow ? 1 : 4) {
+                    let cantStep = find.needle.isEmpty || find.missed
+                    StepButton(icon: "chevron.up", label: "Previous match", shortcut: "⇧↩", disabled: cantStep) {
+                        browser.look(forward: false)
+                    }
+                    StepButton(icon: "chevron.down", label: "Next match", shortcut: "↩", disabled: cantStep) {
+                        browser.look(forward: true)
+                    }
+                    StepButton(icon: "xmark", label: "Close Find", shortcut: "esc") {
+                        browser.closeFind()
+                    }
+                }
             }
         }
-        .overlay(
-            Capsule().strokeBorder(
-                find.missed
-                    ? Color.red.opacity(0.45)
-                    : (dark ? Color.white.opacity(0.13) : Color.black.opacity(0.09)),
-                lineWidth: 0.75
-            )
-        )
+        .padding(.leading, stacked ? 0 : 5)
+        .padding(.horizontal, narrow ? 4 : 7)
+        .padding(.vertical, 6)
+        .frame(minWidth: 0, maxWidth: 360)
+        .onGeometryChange(for: Arrangement.self) { geometry in
+            let width = geometry.size.width
+            if width < 180 { return .narrow }
+            return width < 284 ? .stacked : .inline
+        } action: { arrangement = $0 }
+        .background(Palette.ground.opacity(dark ? 0.84 : 0.90), in: shape)
+        .background(.regularMaterial, in: shape)
+        .overlay(shape.strokeBorder(find.missed ? Palette.unsafe : border, lineWidth: 1))
         .shadow(color: .black.opacity(dark ? 0.34 : 0.12), radius: 20, y: 6)
         .padding(.top, 12)
-        .padding(.trailing, 14)
+        .padding(.horizontal, 10)
         .animation(Motion.quick, value: find.missed)
-        .animation(Motion.quick, value: find.matches)
+    }
+
+    @ViewBuilder
+    private func matchCount(_ find: FindState) -> some View {
+        if find.missed || find.matches > 0 {
+            let index = max(1, find.index)
+            let total = find.matches >= 1000 ? "999+" : "\(find.matches)"
+            let spokenTotal = find.matches >= 1000 ? "at least 1000" : total
+            Text(find.missed ? "No matches" : "\(index) / \(total)")
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(find.missed ? Palette.unsafe : Palette.ink)
+                .lineLimit(1)
+                .accessibilityLabel(find.missed ? "No matches" : "Match \(index) of \(spokenTotal)")
+        }
     }
 
     private struct FindField: NSViewRepresentable {
@@ -109,7 +119,13 @@ struct FindBar: View {
             field.drawsBackground = false
             field.focusRingType = .none
             field.font = .systemFont(ofSize: 12.5)
-            field.textColor = .labelColor
+            field.textColor = Palette.NS.ink
+            field.setAccessibilityLabel("Find on page")
+            field.placeholderAttributedString = NSAttributedString(
+                string: "Find on page",
+                attributes: [.foregroundColor: Palette.NS.muted]
+            )
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             field.lineBreakMode = .byTruncatingTail
             field.usesSingleLineMode = true
             field.cell?.isScrollable = true
@@ -170,13 +186,10 @@ struct FindBar: View {
         }
     }
 
-    private func step(_ icon: String, help: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
-        StepButton(icon: icon, help: help, disabled: disabled, action: action)
-    }
-
     private struct StepButton: View {
         let icon: String
-        let help: String
+        let label: String
+        var shortcut: String? = nil
         var disabled: Bool = false
         let action: () -> Void
         @State private var hovering = false
@@ -192,7 +205,8 @@ struct FindBar: View {
             }
             .buttonStyle(.plain)
             .disabled(disabled)
-            .help(help)
+            .accessibilityLabel(label)
+            .help(shortcut.map { "\(label)   \($0)" } ?? label)
             .onHover { hovering = $0 }
             .animation(Motion.quick, value: hovering)
         }

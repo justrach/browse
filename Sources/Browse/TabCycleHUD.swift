@@ -1,6 +1,24 @@
 import AppKit
 import SwiftUI
 
+private enum CycleMetrics {
+    static let thumbnail: CGFloat = 132
+    static let cardPadding: CGFloat = 6
+    static let spacing: CGFloat = 10
+    static let inset: CGFloat = 16
+    static let margin: CGFloat = 16
+    static let stride = thumbnail + 2 * cardPadding + spacing
+
+    static func visibleRange(width: CGFloat, count: Int, selected: Int) -> Range<Int> {
+        let room = max(0, width - 2 * (margin + inset))
+        // Browser primes seven previews around the selection. A smaller strip
+        // always stays within that window, including at either end of the list.
+        let capacity = max(1, min(7, Int((room + spacing) / stride)))
+        let start = max(0, min(selected - capacity / 2, count - capacity))
+        return start..<min(count, start + capacity)
+    }
+}
+
 /// Visual `⌃Tab` / `⌃⇧Tab` most-recently-used tab switcher with live cached
 /// page previews (holding Control cycles cards; releasing Control jumps).
 struct TabCycleHUD: View {
@@ -9,50 +27,50 @@ struct TabCycleHUD: View {
     let onSelect: (Tab) -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        GeometryReader { proxy in
+            panel(width: proxy.size.width)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .transition(.opacity)
+    }
+
+    private func panel(width: CGFloat) -> some View {
         let dark = scheme == .dark
-        let maxVisible = 7
         let selectedIndex = tabs.firstIndex { $0.id == selectedID } ?? 0
-        let start = max(0, min(selectedIndex - maxVisible / 2, tabs.count - maxVisible))
-        let end = min(tabs.count, start + maxVisible)
-        let shown = Array(tabs[start..<end])
-        let hiddenBefore = start
-        let hiddenAfter = tabs.count - end
-        let chosen = tabs.indices.contains(selectedIndex) ? tabs[selectedIndex] : tabs.first
+        let chosen = tabs.indices.contains(selectedIndex) ? tabs[selectedIndex] : nil
+        let shown = CycleMetrics.visibleRange(width: width, count: tabs.count, selected: selectedIndex)
+        let hiddenBefore = shown.lowerBound
+        let hiddenAfter = tabs.count - shown.upperBound
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
-        let backgroundFill: Color = dark ? Color(white: 0.11).opacity(0.95) : Color.white.opacity(0.96)
-        let borderColor: Color = dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
-
-        VStack(spacing: 12) {
-            HStack(spacing: 10) {
-                if hiddenBefore > 0 {
-                    overflowBadge("‹ \(hiddenBefore)")
-                }
-                ForEach(shown) { tab in
+        return VStack(spacing: 10) {
+            HStack(spacing: CycleMetrics.spacing) {
+                ForEach(tabs[shown]) { tab in
                     card(for: tab, active: tab.id == chosen?.id, dark: dark)
                 }
-                if hiddenAfter > 0 {
-                    overflowBadge("\(hiddenAfter) ›")
-                }
             }
-
+            // Keep overflow counts out of the strip so the previews stay put
+            // when a count appears or changes digit width.
             if let chosen {
                 footer(for: chosen)
+                    .padding(.horizontal, shown.count < tabs.count ? 56 : 0)
+                    .frame(width: CGFloat(shown.count) * CycleMetrics.stride - CycleMetrics.spacing)
+                    .overlay(alignment: .leading) {
+                        if hiddenBefore > 0 { overflowBadge("‹ \(hiddenBefore)") }
+                    }
+                    .overlay(alignment: .trailing) {
+                        if hiddenAfter > 0 { overflowBadge("\(hiddenAfter) ›") }
+                    }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, CycleMetrics.inset)
         .padding(.vertical, 14)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(backgroundFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(borderColor, lineWidth: 0.75)
-        )
+        .background(Palette.ground, in: shape)
+        .overlay(shape.strokeBorder(contrast == .increased ? Palette.muted : Palette.hairline, lineWidth: 1))
         .shadow(color: .black.opacity(dark ? 0.50 : 0.18), radius: 28, y: 12)
-        .transition(.opacity.combined(with: .scale(scale: 0.96)))
     }
 
     private func overflowBadge(_ label: String) -> some View {
@@ -71,18 +89,20 @@ struct TabCycleHUD: View {
                 TabCycleThumbnail(
                     tab: tab,
                     slot: TabPreviewCache.shared.slot(for: tab),
-                    active: active,
-                    dark: dark
+                    active: active
                 )
                 titleRow(for: tab, active: active)
             }
-            .padding(6)
+            .padding(CycleMetrics.cardPadding)
             .background(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(cardFill)
             )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: [tab.label, tab.address?.host(), tab.asleep ? "Asleep" : nil]
+            .compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func titleRow(for tab: Tab, active: Bool) -> some View {
@@ -94,7 +114,7 @@ struct TabCycleHUD: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-        .frame(width: 132, alignment: .leading)
+        .frame(width: CycleMetrics.thumbnail, alignment: .leading)
     }
 
     private func footer(for chosen: Tab) -> some View {
@@ -113,7 +133,8 @@ struct TabCycleHUD: View {
             if chosen.asleep {
                 Text("· Asleep")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Palette.muted.opacity(0.8))
+                    .foregroundStyle(Palette.muted)
+                    .fixedSize()
             }
         }
         .padding(.top, 2)
@@ -124,18 +145,15 @@ private struct TabCycleThumbnail: View {
     @ObservedObject var tab: Tab
     @ObservedObject var slot: TabPreviewCache.Slot
     let active: Bool
-    let dark: Bool
 
     var body: some View {
-        let placeholderFill: Color = dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)
-        let idleBorder: Color = dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)
-        let strokeColor: Color = active ? Palette.accent : idleBorder
+        let strokeColor = active ? Palette.accent : Palette.hairline
         let _ = slot.revision
         let preview = TabPreviewCache.shared.displayImage(for: tab, slot: slot)
 
         ZStack {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(placeholderFill)
+                .fill(Palette.wash)
             if let pic = preview {
                 Image(nsImage: pic)
                     .resizable()
@@ -144,11 +162,11 @@ private struct TabCycleThumbnail: View {
                 placeholderContent(for: tab)
             }
         }
-        .frame(width: 132, height: 84)
+        .frame(width: CycleMetrics.thumbnail, height: 84)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(alignment: .topTrailing) {
             if tab.asleep {
-                sleepBadge(dark: dark)
+                sleepBadge
             }
         }
         .overlay(
@@ -170,15 +188,12 @@ private struct TabCycleThumbnail: View {
         .padding(8)
     }
 
-    private func sleepBadge(dark: Bool) -> some View {
-        let fg: Color = dark ? Color.white.opacity(0.85) : Palette.ink.opacity(0.75)
-        let bg: Color = dark ? Color.black.opacity(0.55) : Color.white.opacity(0.85)
-
-        return Image(systemName: "moon.zzz")
+    private var sleepBadge: some View {
+        Image(systemName: "moon.zzz")
             .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(fg)
+            .foregroundStyle(Palette.ink)
             .padding(4)
-            .background(Circle().fill(bg))
+            .background(Palette.ground.opacity(0.92), in: Circle())
             .padding(5)
     }
 }

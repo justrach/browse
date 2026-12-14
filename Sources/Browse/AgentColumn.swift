@@ -133,7 +133,11 @@ struct AgentColumn: View {
                 browser.active?.seekVideo(to: seconds)
                 return .handled
             }
-            guard url.scheme?.hasPrefix("http") == true else { return .systemAction }
+            guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return .systemAction }
+            if let link = EvidenceLink(url) {
+                browser.openEvidence(link)
+                return .handled
+            }
             browser.open(url, foreground: true, agentGroup: "Agent")
             return .handled
         })
@@ -147,6 +151,9 @@ struct AgentColumn: View {
         }
         .sheet(isPresented: $showingTasks) {
             AgentTaskLibrary(agent: agent, tasks: agent.tasks, focus: browser.focusAgent)
+        }
+        .sheet(isPresented: $agent.choosingComparison) {
+            AgentComparison(browser: browser, agent: agent, full: full)
         }
         .sheet(isPresented: $showingMCP) {
             AgentMCPPanel(agent: agent, prefs: prefs)
@@ -331,6 +338,8 @@ struct AgentColumn: View {
                         if prefs.agentTasks {
                             Button("Task library…") { showingTasks = true }
                         }
+                        Button("Compare tabs…") { agent.choosingComparison = true }
+                            .disabled(agent.waitingForTab || agent.asking != nil || agent.composer.editingQueueID != nil)
                         if AgentTools.harnessAvailable {
                             Divider()
                             Text("CodeGraff app detected")
@@ -544,7 +553,7 @@ struct AgentColumn: View {
                         .foregroundStyle(Palette.ink)
                         .padding(.horizontal, 9)
                         .accessibilityAddTraits(.isHeader)
-                    AgentStarters(agent: agent, page: page, compact: true, focus: browser.focusAgent)
+                    AgentStarters(agent: agent, page: page, compact: true, canCompare: browser.tabs.count > 1, focus: browser.focusAgent)
                 }
             }
         }

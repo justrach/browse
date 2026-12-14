@@ -314,7 +314,7 @@ final class Extensions: NSObject, ObservableObject {
         // even as the previous tab. It never enters the order follow() uses
         // to clear its adapters.
         func visibleAdapter(_ id: Tab.ID?) -> ExtensionTab? {
-            guard let id, let tab = browser?.tabs.first(where: { $0.id == id }), seen(tab) else { return nil }
+            guard let id, let tab = browser?.tab(withID: id), seen(tab) else { return nil }
             return adapter(for: tab)
         }
         guard let current = visibleAdapter(new) else { return }

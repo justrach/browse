@@ -1062,6 +1062,7 @@ private struct TabOverviewGridView: View {
     @FocusState private var searchFocused: Bool
     @Environment(\.colorScheme) private var scheme
     @State private var resultsCache = SwitcherResultsCache()
+    @State private var reviewingCleanup = false
 
     private let previews = TabPreviewCache.shared
 
@@ -1173,117 +1174,135 @@ private struct TabOverviewGridView: View {
             if let id = state.selectedID, current.contains(where: { $0.id == id }) { return }
             state.selectedID = current.first?.id
         }
+        .sheet(isPresented: $reviewingCleanup, onDismiss: { searchFocused = true }) {
+            TabCleanupReview(browser: browser)
+        }
     }
 
     private func topBar(dark: Bool, count: Int) -> some View {
-        ZStack {
-            HStack(spacing: 10) {
-                Text("Open Tabs")
-                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+        HStack(spacing: 10) {
+            Text("Open Tabs")
+                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .foregroundStyle(Palette.ink)
+            Text("\(count)")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Palette.muted)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(Capsule().fill(Palette.ink.opacity(dark ? 0.10 : 0.07)))
+
+            Button {
+                reviewingCleanup = true
+            } label: {
+                Label("Clean Up…", systemImage: "sparkles")
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Palette.ink)
-                Text("\(count)")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Palette.muted)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(Capsule().fill(Palette.ink.opacity(dark ? 0.10 : 0.07)))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Palette.ground.opacity(dark ? 0.72 : 0.90)))
+                    .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 0.75))
+            }
+            .buttonStyle(TactilePress())
+            .help("Review duplicate and unused tabs in this space")
 
-                Spacer(minLength: 16)
+            Spacer(minLength: 0)
+            filter(dark: dark)
+            Spacer(minLength: 0)
 
-                HStack(spacing: 8) {
-                    Button {
-                        browser.openTabSwitcher(.palette)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 11, weight: .medium))
-                            Text("Quick Switch")
-                                .font(.system(size: 12, weight: .medium))
-                            Text("⌘K")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(Palette.muted)
-                        }
-                        .foregroundStyle(Palette.ink)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            Capsule().fill(Palette.ground.opacity(dark ? 0.72 : 0.90))
+            HStack(spacing: 8) {
+                Button {
+                    browser.openTabSwitcher(.palette)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11, weight: .medium))
+                        Text("Quick Switch")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("⌘K")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Palette.muted)
+                    }
+                    .foregroundStyle(Palette.ink)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule().fill(Palette.ground.opacity(dark ? 0.72 : 0.90))
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(
+                            dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08),
+                            lineWidth: 0.75
                         )
+                    )
+                }
+                .buttonStyle(TactilePress())
+
+                Button {
+                    browser.closeTabSwitcher()
+                    browser.newTab()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Palette.ink)
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(Palette.ground.opacity(dark ? 0.72 : 0.90)))
                         .overlay(
-                            Capsule().strokeBorder(
+                            Circle().strokeBorder(
                                 dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08),
                                 lineWidth: 0.75
                             )
                         )
-                    }
-                    .buttonStyle(TactilePress())
-
-                    Button {
-                        browser.closeTabSwitcher()
-                        browser.newTab()
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Palette.ink)
-                            .frame(width: 28, height: 28)
-                            .background(Circle().fill(Palette.ground.opacity(dark ? 0.72 : 0.90)))
-                            .overlay(
-                                Circle().strokeBorder(
-                                    dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08),
-                                    lineWidth: 0.75
-                                )
-                            )
-                    }
-                    .buttonStyle(TactilePress())
-                    .help("New Tab (⌘T)")
-
-                    Button {
-                        browser.closeTabSwitcher()
-                    } label: {
-                        Text("Done")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(dark ? Color.black : Color.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(Palette.ink))
-                    }
-                    .buttonStyle(TactilePress())
                 }
-            }
+                .buttonStyle(TactilePress())
+                .help("New Tab (⌘T)")
 
-            // Centered floating search pill.
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Palette.muted)
-                TextField("Filter open tabs…", text: $state.query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Palette.ink)
-                    .focused($searchFocused)
-                    .onSubmit { browser.confirmTabSwitcher() }
-                if !state.query.isEmpty {
-                    Button { state.query = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Palette.muted.opacity(0.8))
-                    }
-                    .buttonStyle(.plain)
+                Button {
+                    browser.closeTabSwitcher()
+                } label: {
+                    Text("Done")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(dark ? Color.black : Color.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Palette.ink))
                 }
+                .buttonStyle(TactilePress())
             }
-            .padding(.horizontal, 12)
-            .frame(width: 300, height: 34)
-            .background(
-                Capsule().fill(Palette.ground.opacity(dark ? 0.85 : 0.96))
-            )
-            .overlay(
-                Capsule().strokeBorder(
-                    dark ? Color.white.opacity(0.13) : Color.black.opacity(0.09),
-                    lineWidth: 0.75
-                )
-            )
-            .shadow(color: .black.opacity(dark ? 0.24 : 0.06), radius: 10, y: 3)
         }
+    }
+
+    private func filter(dark: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Palette.muted)
+            TextField("Filter open tabs…", text: $state.query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .foregroundStyle(Palette.ink)
+                .focused($searchFocused)
+                .onSubmit { browser.confirmTabSwitcher() }
+            if !state.query.isEmpty {
+                Button { state.query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.muted.opacity(0.8))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minWidth: 80, maxWidth: 300, minHeight: 34, maxHeight: 34)
+        .background(
+            Capsule().fill(Palette.ground.opacity(dark ? 0.85 : 0.96))
+        )
+        .overlay(
+            Capsule().strokeBorder(
+                dark ? Color.white.opacity(0.13) : Color.black.opacity(0.09),
+                lineWidth: 0.75
+            )
+        )
+        .shadow(color: .black.opacity(dark ? 0.24 : 0.06), radius: 10, y: 3)
     }
 }
 

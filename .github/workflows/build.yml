@@ -33,7 +33,11 @@ jobs:
           bash tests/chromium-import.sh
           bash tests/agent-tasks.sh
           bash tests/agent-mentions.sh
+          bash tests/agent-comparison.sh
+          bash tests/agent-evidence.sh
           bash tests/agent-mcp-servers.sh
+          bash tests/mcp-http-probe.sh
+          bash tests/mcp-stdio-probe.sh
           bash tests/connect-setup.sh
           bash tests/passkeys.sh
           bash tests/markdown-latex.sh
@@ -42,6 +46,8 @@ jobs:
           bash tests/site-search.sh
           bash tests/cookie-shield.sh
           bash tests/browse-scheme.sh
+          bash tests/session-tabs.sh
+          bash tests/tab-cleanup.sh
           bash tests/ui-layout.sh
           bash tests/release-notes.sh
       - name: Build

@@ -57,8 +57,8 @@ extension Browser {
     /// The pair on screen: both still open, and one of them in front.
     var shownSplit: (left: Tab, right: Tab)? {
         guard let split, split.has(activeID), !talkOnStage,
-              let left = tabs.first(where: { $0.id == split.left }),
-              let right = tabs.first(where: { $0.id == split.right }) else { return nil }
+              let left = tab(withID: split.left),
+              let right = tab(withID: split.right) else { return nil }
         return (left, right)
     }
 
@@ -196,12 +196,12 @@ extension Browser {
         let on = split?.syncsScroll == true
         if let prev = previous {
             for id in [prev.left, prev.right] where !(split?.has(id) == true && on) {
-                tabs.first(where: { $0.id == id })?.setSplitScrollSync(false)
+                tab(withID: id)?.setSplitScrollSync(false)
             }
         }
         guard let cur = split else { return }
         for id in [cur.left, cur.right] {
-            tabs.first(where: { $0.id == id })?.setSplitScrollSync(on)
+            tab(withID: id)?.setSplitScrollSync(on)
         }
     }
 
@@ -209,7 +209,7 @@ extension Browser {
         guard let pair = split, pair.syncsScroll,
               pair.has(tab.id), let partnerID = pair.other(than: tab.id),
               dy.isFinite, dy != 0,
-              let web = tabs.first(where: { $0.id == partnerID })?.built
+              let web = self.tab(withID: partnerID)?.built
         else { return }
         let js = "window.scrollBy({ top: \(dy), left: 0, behavior: 'instant' }); window.__browseSynced = window.scrollY; 0"
         web.evaluateJavaScript(js, in: nil, in: Web.world) { _ in }
@@ -219,15 +219,12 @@ extension Browser {
     /// sidebar can hold them as one (SideBar's pair frame). Pinned tabs keep
     /// their places.
     private func keepTogether(_ pair: Split) {
-        guard let left = tabs.first(where: { $0.id == pair.left }),
-              let right = tabs.first(where: { $0.id == pair.right }),
-              left.pin == nil, right.pin == nil,
-              let l = tabs.firstIndex(where: { $0 === left }),
-              let r = tabs.firstIndex(where: { $0 === right }) else { return }
+        guard let l = position(of: pair.left), let r = position(of: pair.right),
+              tabs[l].pin == nil, tabs[r].pin == nil else { return }
         // Where the right one lands once it's taken out and put back just
         // after the left.
         let wanted = r < l ? l : l + 1
-        if wanted != r { move(right, to: wanted) }
+        if wanted != r { move(tabs[r], to: wanted) }
     }
 
     // MARK: - a tab pulled out of the sidebar onto the page

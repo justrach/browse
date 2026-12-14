@@ -38,7 +38,8 @@ enum Citations {
     /// can tell it from a link someone typed as a number.
     static let marker: Character = "\u{2063}"
 
-    private static let link = try! NSRegularExpression(pattern: #"\[([^\]\n]+)\]\((https?://[^)\s]+)\)"#)
+    // A paired parenthesis belongs to the URL, including in quoted passages.
+    private static let link = try! NSRegularExpression(pattern: #"\[([^\]\n]+)\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)"#)
 
     private final class MarkCache: @unchecked Sendable {
         struct Anchor {
@@ -282,7 +283,8 @@ enum Citations {
                 at = match.range.upperBound
                 continue
             }
-            let key = address.components(separatedBy: "#").first ?? address
+            // Distinct passages on one page must remain distinct destinations.
+            let key = EvidenceLink(url) != nil ? address : (address.components(separatedBy: "#").first ?? address)
             let number: Int
             if let known = numbers[key] {
                 number = known
@@ -339,6 +341,7 @@ struct SourcesRow: View {
                 .foregroundStyle(Palette.muted)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), alignment: .leading)], alignment: .leading, spacing: 6) {
                 ForEach(sources) { source in
+                    let quote = EvidenceLink(source.url)?.passage
                     Button { openURL(source.url) } label: {
                         HStack(spacing: 6) {
                             Text("\(source.number)")
@@ -351,7 +354,12 @@ struct SourcesRow: View {
                                     .font(.system(size: size * 0.86))
                                     .foregroundStyle(Palette.ink)
                                     .lineLimit(1)
-                                if source.title != source.host {
+                                if let quote {
+                                    Text(verbatim: "“\(quote)”")
+                                        .font(.system(size: size * 0.78))
+                                        .foregroundStyle(Palette.muted)
+                                        .lineLimit(1)
+                                } else if source.title != source.host {
                                     Text(source.host)
                                         .font(.system(size: size * 0.75))
                                         .foregroundStyle(Palette.muted)
@@ -359,7 +367,7 @@ struct SourcesRow: View {
                                 }
                             }
                             Spacer(minLength: 0)
-                            Image(systemName: "arrow.up.right")
+                            Image(systemName: quote == nil ? "arrow.up.right" : "highlighter")
                                 .font(.system(size: 8))
                                 .foregroundStyle(Palette.muted)
                         }
@@ -369,8 +377,9 @@ struct SourcesRow: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(source.url.absoluteString)
+                    .help(quote.map { "Find “\($0)” on \(source.host)" } ?? source.url.absoluteString)
                     .accessibilityLabel("Source \(source.number): \(source.title), \(source.host)")
+                    .accessibilityHint(quote.map { "Find the passage \($0)" } ?? "Open source")
                 }
             }
         }

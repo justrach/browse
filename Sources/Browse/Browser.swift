@@ -102,12 +102,18 @@ final class FindState {
 @MainActor
 final class Browser: NSObject, ObservableObject {
     @Published var tabs: [Tab] = [] {
-        didSet { syncActiveCache() }
+        didSet {
+            // A background batch may append many tabs without switching once.
+            // Build the positions only when a selection or split needs them.
+            tabPositions = nil
+            cachedActive = activeID.flatMap { id in tabs.first { $0.id == id } }
+        }
     }
     @Published var activeID: Tab.ID? {
         didSet {
             guard oldValue != activeID else { return }
-            syncActiveCache()
+            let previous = cachedActive
+            cachedActive = activeID.flatMap { tab(withID: $0) }
             pageSelection = nil
             let nextHue = (prefs.sideTint || prefs.tintedTitleBar) ? active?.hue : nil
             if activeHue != nextHue { activeHue = nextHue }
@@ -116,17 +122,15 @@ final class Browser: NSObject, ObservableObject {
             // Another tab picked, opened or come to the front while the talk
             // fills the stage is a page wanted: the stage goes back to it.
             if talkOnStage { leaveStage() }
-            // The tab just left is the tab just looked at. Whether a tab has
-            // gone unwatched long enough to sleep is counted from here, not
-            // from when it was first picked.
             // A question the page asked while it was in the background.
-            if let id = activeID, id != oldValue, let held = heldDialogs.removeValue(forKey: id) {
+            if let id = activeID, let held = heldDialogs.removeValue(forKey: id) {
                 DispatchQueue.main.async { held.forEach { $0.present() } }
             }
             refreshLauncherIndex()
-            guard oldValue != activeID, let old = oldValue else { return }
+            guard oldValue != nil else { return }
             linkStatus.dismiss()
-            tabs.first { $0.id == old }?.touch()
+            // Count time away from the moment the tab was last on screen.
+            previous?.touch()
         }
     }
 
@@ -755,12 +759,20 @@ final class Browser: NSObject, ObservableObject {
     }
 
     private weak var cachedActive: Tab?
+    private var tabPositions: [Tab.ID: Int]?
 
-    private func syncActiveCache() {
-        let next = activeID.flatMap { id in tabs.first { $0.id == id } }
-        if cachedActive !== next {
-            cachedActive = next
+    func position(of id: Tab.ID) -> Int? {
+        if tabPositions == nil {
+            var positions: [Tab.ID: Int] = [:]
+            positions.reserveCapacity(tabs.count)
+            for (index, tab) in tabs.enumerated() { positions[tab.id] = index }
+            tabPositions = positions
         }
+        return tabPositions?[id]
+    }
+
+    func tab(withID id: Tab.ID) -> Tab? {
+        position(of: id).map { tabs[$0] }
     }
 
     var active: Tab? { cachedActive }
@@ -775,12 +787,60 @@ final class Browser: NSObject, ObservableObject {
     // MARK: - looking for something on the page
 
     @Published var finding = false
+    private var pendingEvidence: AnyCancellable?
+    private var evidenceScope: AnyCancellable?
+
+    /// Keep the quote on the Mac. A click reuses a matching page in this
+    /// space and only searches once that exact document has finished loading.
+    func openEvidence(_ link: EvidenceLink) {
+        pendingEvidence = nil
+        let matches = { (tab: Tab) in
+            !tab.shy && !tab.bench && tab.failure == nil && tab.held == nil && tab.address == link.page
+        }
+        let target: Tab
+        if let existing = active.flatMap({ matches($0) ? $0 : nil }) ?? tabs.first(where: matches) {
+            target = existing
+            select(existing)
+        } else {
+            target = open(link.page, foreground: true, agentGroup: "Agent")
+        }
+        let id = target.id
+        // A sleeping tab keeps its last commit. Wait for the replacement
+        // view to have a document, after the published values have settled.
+        pendingEvidence = target.$committed.combineLatest(target.$loading, target.$failure)
+            .receive(on: DispatchQueue.main)
+            .prefix(untilOutputFrom: $activeID.filter { $0 != id })
+            .first { [weak target] _ in
+                guard let target, target.failure == nil else { return true }
+                guard let web = target.built, !target.loading, !web.isLoading,
+                      let url = web.url, url.absoluteString != "about:blank" else { return false }
+                return target.committed == url
+            }
+            .sink { [weak self, weak target] _ in
+                guard let self, let target, self.active === target, target.failure == nil else { return }
+                guard target.committed == link.page, target.address == link.page, target.held == nil else {
+                    self.announce("Source redirected. Opened the page without highlighting.")
+                    return
+                }
+                self.openFind()
+                if self.needle == link.passage { self.look(forward: true) }
+                else { self.needle = link.passage }
+                // Ordinary Find follows tab switches. A citation belongs to
+                // one document until the user edits the query.
+                self.evidenceScope = self.$activeID.combineLatest(target.$address, target.$loading)
+                    .first { $0.0 != id || $0.1 != link.page || $0.2 }
+                    .sink { [weak self] _ in self?.closeFind() }
+            }
+    }
+
     let findState = FindState()
     private var findCountWork: DispatchWorkItem?
     var needle: String {
         get { findState.needle }
         set {
             guard findState.needle != newValue else { return }
+            pendingEvidence = nil
+            evidenceScope = nil
             findState.needle = newValue
             findIndex = 0
             scheduleFindCount()
@@ -807,6 +867,7 @@ final class Browser: NSObject, ObservableObject {
 
     func openFind() {
         guard active?.isBlank == false else { return }
+        pendingEvidence = nil
         finding = true
         findFocus += 1
         if !needle.isEmpty { countFindMatches() }
@@ -814,6 +875,7 @@ final class Browser: NSObject, ObservableObject {
 
     func closeFind() {
         guard finding else { return }
+        pendingEvidence = nil
         findCountWork?.cancel()
         findCountWork = nil
         finding = false
@@ -823,7 +885,7 @@ final class Browser: NSObject, ObservableObject {
         findIndex = 0
         // There is no public way to call off a find, but letting go of the
         // selection is what taking the highlight away amounts to.
-        active?.web.evaluateJavaScript("window.getSelection().removeAllRanges()")
+        active?.built?.evaluateInSearch("window.getSelection().removeAllRanges()")
     }
 
     private func scheduleFindCount() {
@@ -834,10 +896,11 @@ final class Browser: NSObject, ObservableObject {
             findIndex = 0
             return
         }
-        let work = DispatchWorkItem { [weak self] in
+        let work = DispatchWorkItem { [weak self, weak target = active] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.findCountWork = nil
+                guard let target, self.active === target else { return }
                 self.countFindMatches()
             }
         }
@@ -893,9 +956,9 @@ final class Browser: NSObject, ObservableObject {
             findIndex = 0
             return
         }
-        web.evaluateJavaScript(js) { [weak self] result, _ in
+        web.evaluateInSearch(js) { [weak self, weak web] result in
             MainActor.assumeIsolated {
-                guard let self, self.needle == query else { return }
+                guard let self, let web, self.active?.built === web, self.needle == query else { return }
                 let total = (result as? NSNumber)?.intValue ?? 0
                 self.findMatches = total
                 if total == 0 {
@@ -909,7 +972,7 @@ final class Browser: NSObject, ObservableObject {
 
     func look(forward: Bool, resetIndex: Bool = false) {
         let query = needle
-        guard let web = active?.web, !query.isEmpty else {
+        guard !query.isEmpty, let web = active?.web else {
             missed = false
             findMatches = 0
             findIndex = 0
@@ -919,9 +982,9 @@ final class Browser: NSObject, ObservableObject {
         configuration.backwards = !forward
         configuration.caseSensitive = false
         configuration.wraps = true
-        web.find(query, configuration: configuration) { [weak self] result in
+        web.find(query, configuration: configuration) { [weak self, weak web] result in
             MainActor.assumeIsolated {
-                guard let self, self.needle == query else { return }
+                guard let self, let web, self.active?.built === web, self.needle == query else { return }
                 self.missed = !result.matchFound
                 guard result.matchFound else {
                     self.findIndex = 0
@@ -2317,7 +2380,6 @@ final class Browser: NSObject, ObservableObject {
             Spaces.current = last
         }
         restoreSession()
-        syncActiveCache()
         if prefs.usesSpaces {
             Links.onceShown { [weak self] in self?.preloadSpaces() }
         }
@@ -2342,35 +2404,23 @@ final class Browser: NSObject, ObservableObject {
             return
         }
         tabGroups = saved.groups ?? []
-        // Which tab each saved entry became, for the pair.
-        var made: [Int: Tab] = [:]
-        for (at, entry) in saved.tabs.enumerated() {
-            guard let url = URL(string: entry.url) else { continue }
-            let tab = Tab()
-            tab.restore(url: url, title: entry.title, name: entry.name)
-            prepare(tab)
-            tab.pin = entry.pin
-            tab.agentGroup = entry.pin == nil ? entry.agentGroup : nil
-            tab.userGroupID = (entry.pin == nil && entry.agentGroup == nil) ? entry.groupID : nil
-            tabs.append(tab)
-            made[at] = tab
-        }
+        // Publish one complete row. Each intermediate row would also be held
+        // and diffed by the extension controller on the main queue.
+        let row = restoredRow(saved)
+        tabs = row.tabs
         pruneOrphanGroups()
-        if let pair = saved.split, pair.count == 2, let left = made[pair[0]], let right = made[pair[1]], left !== right {
-            split = Split(left: left.id, right: right.id, fraction: CGFloat(saved.share ?? 0.5), syncsScroll: saved.sync ?? false)
-        }
+        if let pair = row.split { split = pair }
         guard !tabs.isEmpty else {
             adopt(Tab())
             return
         }
-        let here = min(max(0, saved.active), tabs.count - 1)
-        activeID = tabs[here].id
+        let first = row.active ?? tabs[min(max(0, saved.active), tabs.count - 1)]
+        activeID = first.id
         // Only the one you were looking at actually loads — and its other
         // half, when it's one of a pair on screen. Started hidden, it waits
         // for the extensions, which load at once then, so that their scripts
         // meant to run before the page's do (#199); a visible launch keeps
         // loading it alongside the first frame.
-        let first = tabs[here]
         if #available(macOS 15.4, *), NSApp.isHidden, Extensions.shared.starting {
             Extensions.shared.whenStarted(within: 1.5) { [weak self, weak first] in
                 _ = first?.wake()
@@ -2380,7 +2430,6 @@ final class Browser: NSObject, ObservableObject {
             first.wake()
             wakePair()
         }
-        refreshLauncherIndex()
     }
 
     /// The few settings that something else has to be told about. The rest are
@@ -3009,7 +3058,7 @@ final class Browser: NSObject, ObservableObject {
     }
 
     func step(_ direction: Int) {
-        guard tabs.count > 1, let here = tabs.firstIndex(where: { $0.id == activeID }) else { return }
+        guard tabs.count > 1, let activeID, let here = position(of: activeID) else { return }
         let next = (here + direction + tabs.count) % tabs.count
         select(tabs[next])
     }
@@ -3341,24 +3390,47 @@ final class Browser: NSObject, ObservableObject {
         job.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
     }
 
+    private func restoredTab(_ entry: Session.Entry, space: UUID? = nil) -> Tab? {
+        guard let url = URL(string: entry.url) else { return nil }
+        let tab = Tab(space: space)
+        tab.restore(url: url, title: entry.title, name: entry.name)
+        prepare(tab)
+        if let pin = entry.pin { tab.pin = pin }
+        else if let group = entry.agentGroup { tab.agentGroup = group }
+        else if let id = entry.groupID { tab.userGroupID = id }
+        return tab
+    }
+
+    /// Selection and split positions refer to the saved row, before skipping
+    /// malformed addresses. Keep the same selection in parked spaces too.
+    private func restoredRow(_ saved: Session.Shape, space: UUID? = nil) -> (tabs: [Tab], active: Tab?, split: Split?) {
+        var row: [Tab] = []
+        row.reserveCapacity(saved.tabs.count)
+        var selected: Tab?
+        var left, right: Tab.ID?
+        for (at, entry) in saved.tabs.enumerated() {
+            guard let tab = restoredTab(entry, space: space) else { continue }
+            row.append(tab)
+            if at == saved.active { selected = tab }
+            if let pair = saved.split, pair.count == 2 {
+                if at == pair[0] { left = tab.id }
+                if at == pair[1] { right = tab.id }
+            }
+        }
+        var pair: Split?
+        if let left, let right, left != right {
+            pair = Split(left: left, right: right, fraction: CGFloat(saved.share ?? 0.5), syncsScroll: saved.sync ?? false)
+        }
+        return (row, selected, pair)
+    }
+
     /// A space's row as its session left it, made without touching the one
     /// on screen: tabs with an address and no page yet, which cost next to
     /// nothing until one is looked at (see Spaces.swift).
     func loadRow(_ space: UUID) -> Parked {
         let saved = Session.read(space: space)
-        var row: [Tab] = []
-        for entry in saved.tabs {
-            guard let url = URL(string: entry.url) else { continue }
-            let tab = Tab(space: space)
-            tab.restore(url: url, title: entry.title, name: entry.name)
-            prepare(tab)
-            tab.pin = entry.pin
-            tab.agentGroup = entry.pin == nil ? entry.agentGroup : nil
-            tab.userGroupID = (entry.pin == nil && entry.agentGroup == nil) ? entry.groupID : nil
-            row.append(tab)
-        }
-        let active = row.indices.contains(saved.active) ? row[saved.active].id : row.first?.id
-        return Parked(tabs: row, active: active, groups: saved.groups ?? [])
+        let row = restoredRow(saved, space: space)
+        return Parked(tabs: row.tabs, active: row.active?.id ?? row.tabs.first?.id, groups: saved.groups ?? [])
     }
 
     /// Another space's row put on screen in place of this one (see

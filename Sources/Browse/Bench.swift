@@ -811,7 +811,14 @@ final class Bench {
             // AppKit would carry the window off on a drag from there — the
             // question behind a tab that moved the window instead of itself.
             // Only looked at, unless asked for a double-click.
-            guard let window = Links.window, let x = request["x"] as? Double, let y = request["y"] as? Double,
+            // In a test world a sheet receives its own local coordinates,
+            // just like a numbered picture. Never fall through to the parent.
+            var destination = Links.window
+            if let number = request["window"] as? Int {
+                guard Store.testing else { answer(["error": "numbered hits require a test run"]); return }
+                destination = NSApp.window(withWindowNumber: number)
+            }
+            guard let window = destination, let x = request["x"] as? Double, let y = request["y"] as? Double,
                   let frame = window.contentView?.superview
             else { answer(["error": "hit needs an x and a y"]); return }
             let point = NSPoint(x: x, y: Double(window.frame.height) - y)
@@ -865,6 +872,14 @@ final class Bench {
                 // way the double-click below is — for a button that a second
                 // click would undo. Test runs only.
                 guard Store.testing else { answer(["error": "hit … click only works on a --test run"]); return }
+                // NSButton tracks the mouse synchronously. Sending mouseUp
+                // after its mouseDown returns would hang the test window.
+                if let button = hit as? NSButton {
+                    button.performClick(nil)
+                    answer(["view": String(describing: type(of: button)),
+                            "talkOnStage": browser.talkOnStage, "active": browser.active?.title ?? ""])
+                    return
+                }
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     guard let event = NSEvent.mouseEvent(
                         with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -1006,6 +1021,15 @@ final class Bench {
                 }
                 return
             case "remove": browser.agent.passage = nil
+            case "compare":
+                let ids = request["ids"] as? [String] ?? []
+                let pages = ids.compactMap { find(["id": $0], in: browser) }
+                var selection = ComparisonPages(browser: browser, documents: [:])
+                for tab in pages { selection.documents[tab.id] = ComparisonPages.Document(tab) }
+                let focus = request["focus"] as? String ?? ""
+                let prepared = ids.count == pages.count && browser.agent.prepareComparison(selection, tabs: pages, focus: focus)
+                answer(["prepared": prepared])
+                return
             case "send": browser.agent.send(page: browser.agent.withPage && !browser.agentFull ? browser.active : nil)
             case "pin": browser.agent.pin(request["on"] as? Bool == true ? browser.active : nil)
             case "attachments":
