@@ -6,6 +6,14 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Fixed
+
+- Little Window gives sign-in pages keyboard focus before loading so forms that wait for focus can appear. If another app keeps focus, browse prompts you to click the window. ⌘R reloads the page in Little Window while it’s in front.
+
+### Changed
+
+- Refreshed the ad and tracker blocking rules.
+
 ## 1.14.11 — 14 December 2026
 
 ### Fixed

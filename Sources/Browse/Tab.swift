@@ -1247,6 +1247,12 @@ final class Tab: ObservableObject, Identifiable {
         if fraction != reading { reading = fraction }
     }
 
+    static func isAuthorization(_ url: URL) -> Bool {
+        guard url.scheme == "https" || url.scheme == "http", url.lastPathComponent == "authorize" else { return false }
+        let names = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name) ?? []
+        return names.contains("client_id") && names.contains("response_type")
+    }
+
     func go(to url: URL) {
         // Judged by the page it shows, not by how it was made: a tab an
         // extension's page opened with window.open is built from that
@@ -1277,13 +1283,8 @@ final class Tab: ObservableObject, Identifiable {
         signInCheck?.cancel()
         signInCheck = nil
         if firstPageStatus != nil { firstPageStatus = nil }
-        let http = url.scheme == "https" || url.scheme == "http"
-        openingSignIn = false
-        if http, url.lastPathComponent == "authorize" {
-            let names = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name) ?? []
-            openingSignIn = names.contains("client_id") && names.contains("response_type")
-        }
-        if committed == nil, http {
+        openingSignIn = Self.isAuthorization(url)
+        if committed == nil, url.scheme == "https" || url.scheme == "http" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
                 guard let self, self.wakeToken == token, self.committed == nil,
                       self.failure == nil, self.startPending || self.loading, !self.isBlank else { return }

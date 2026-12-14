@@ -4501,7 +4501,13 @@ final class Browser: NSObject, ObservableObject {
         }
     }
 
-    func reload(fromOrigin: Bool = false) { active?.reload(fromOrigin: fromOrigin) }
+    func reload(fromOrigin: Bool = false) {
+        if let little = LittleWindow.owning(NSApp.keyWindow) {
+            little.reload(fromOrigin: fromOrigin)
+        } else {
+            active?.reload(fromOrigin: fromOrigin)
+        }
+    }
     func back() { active?.back() }
     func forward() { active?.forward() }
 }
