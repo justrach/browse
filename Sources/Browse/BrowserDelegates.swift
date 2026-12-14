@@ -423,20 +423,20 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        guard let tab = tab(for: webView) else {
-            // A parked tab, peek panel, or small window isn't in the active
-            // row, so tab(for:) misses it; still record its committed address
-            // and drop any conditional passkey wait from the previous document.
-            let page = parkedTabs.first { $0.built === webView }
-                ?? (peekTab?.built === webView ? peekTab : nil)
-                ?? LittleWindow.all.first { $0.tab.built === webView }?.tab
-            page?.didCommit()
-            return
-        }
+        guard let tab = pageTab(for: webView) else { return }
         tab.didCommit()
+        tab.failure = nil
+        // A small form can already be usable while a slow script holds up
+        // both the first visually non-empty layout and didFinish. Bound the
+        // initial white-flash guard from commit, without replaying the URL.
+        if let page = webView as? PageView, page.unpainted {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak page] in
+                page?.showFirstFrame()
+            }
+        }
+        guard tabs.contains(where: { $0 === tab }) else { return }
         tab.extensionReturn.finished(navigation)
         if tab.id == activeID { linkStatus.dismiss() }
-        tab.failure = nil
         tab.typing = false
         // Whatever you last set this site to, before it draws a single frame
         // at the wrong size.
@@ -492,7 +492,8 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
     }
 
     private func fail(_ webView: WKWebView, _ error: Error) {
-        tab(for: webView)?.uncover()
+        guard let tab = pageTab(for: webView) else { return }
+        tab.uncover()
         let nsError = error as NSError
         let code = nsError.code
         // Cancelled is not a failure: it's what a redirect, a stopped load, or
@@ -504,7 +505,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         // page didn't load" over a download that had worked — clicked again,
         // it downloaded again.
         guard !(nsError.domain == "WebKitErrorDomain" && code == 102) else { return }
-        tab(for: webView)?.failure = message(for: code)
+        tab.failure = message(for: code)
     }
 
     private func message(for code: Int) -> String {
@@ -528,12 +529,18 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         tabs.first { $0.built === webView }
     }
 
+    /// A parked tab, peek or small window can fail and retry while it is
+    /// outside the row. Each still owns its page until the view is discarded.
+    private func pageTab(for webView: WKWebView) -> Tab? {
+        guard let tab = Tab.byWebView.object(forKey: webView), tab.delegate === self else { return nil }
+        return tab
+    }
+
     /// The tab a page belongs to, in the space on screen or another: a page
     /// still loading when you went to another space finishes there, and
     /// still goes into History with its icon.
     func anyTab(for webView: WKWebView) -> Tab? {
-        if let hit = Tab.byWebView.object(forKey: webView),
-           hit.delegate === self,
+        if let hit = pageTab(for: webView),
            hit !== peekTab,
            !LittleWindow.all.contains(where: { $0.tab === hit }) {
             return hit
