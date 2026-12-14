@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.14.11 — 14 December 2026
+
 ### Fixed
 
 - Both windows now show which site browse is waiting for during a slow sign-in. **Open in browse** keeps the request running without restarting it. Empty sign-in pages offer **Try again**, which disappears if the form arrives later.
