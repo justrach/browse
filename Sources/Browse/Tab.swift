@@ -269,7 +269,7 @@ final class Tab: ObservableObject, Identifiable {
     private func syncStageModel() {
         let live = !isBlank && !asleep && !floating
         if stageModel.showsLiveWeb != live { stageModel.showsLiveWeb = live }
-        let overlay = cover != nil || floating || failure != nil || (loading && !isBlank) || pull != nil
+        let overlay = cover != nil || floating || failure != nil || firstPageStatus != nil || (loading && !isBlank) || pull != nil
         if stageModel.hasOverlay != overlay { stageModel.hasOverlay = overlay }
     }
 
@@ -352,6 +352,15 @@ final class Tab: ObservableObject, Identifiable {
 
     func didCommit() {
         wakeCommitted = true
+        signInCheck?.cancel()
+        signInCheck = nil
+        if openingSignIn {
+            openingSignIn = false
+            if firstPageStatus == .waiting { firstPageStatus = .renderingSignIn }
+            checkSignInPage()
+        } else if firstPageStatus != nil {
+            firstPageStatus = nil
+        }
         // A new document: whatever the old one waited for under its field
         // went with it.
         if let built { Passkeys.shared.forget(built) }
@@ -391,14 +400,93 @@ final class Tab: ObservableObject, Identifiable {
         set { if stageModel.progress != newValue { stageModel.progress = newValue } }
     }
     @Published private(set) var loading = false {
+        didSet {
+            syncStageModel()
+            if !loading, firstPageStatus == .waiting { firstPageStatus = nil }
+        }
+    }
+
+    // WebKit can spend several seconds following redirects while the only
+    // document in a new view is about:blank. Keep this with the tab so a
+    // Little Window moved into the row keeps the same request and message.
+    enum FirstPageStatus { case waiting, renderingSignIn, emptySignIn }
+    @Published private(set) var firstPageStatus: FirstPageStatus? {
         didSet { syncStageModel() }
+    }
+
+    private(set) var openingSignIn = false
+    var hasSignInPage: Bool { openingSignIn || signInCheck != nil }
+    private var startPending = false
+    private var signInCheck: Task<Void, Never>?
+
+    func signInPainted() {
+        if firstPageStatus == .renderingSignIn { firstPageStatus = nil }
+    }
+
+    // A script-only response can finish loading without ever showing a
+    // form. Only ask for a Boolean, in the browser's isolated world. A late
+    // form dismisses the suggestion and is never obscured by a failure page.
+    private func checkSignInPage() {
+        signInCheck = Task { [weak self, weak view = built] in
+            let deadline = ContinuousClock.now + .seconds(3)
+            try? await Task.sleep(for: .seconds(1))
+            while !Task.isCancelled {
+                guard let view, self?.failure == nil, self?.built === view else { return }
+                let empty = try? await view.evaluateJavaScript("""
+                    (() => {
+                      const b = document.body;
+                      if (!b) return true;
+                      if (b.checkVisibility && !b.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return true;
+                      if (b.innerText.trim()) return false;
+                      return !Array.from(b.querySelectorAll('input,button,select,iframe,svg,canvas,img,video'))
+                        .some(e => e.getClientRects().length && e.getBoundingClientRect().height > 1);
+                    })()
+                    """, in: nil, contentWorld: Web.world) as? Bool
+                guard !Task.isCancelled, self?.failure == nil else { return }
+                if empty != true {
+                    if self?.firstPageStatus != nil { self?.firstPageStatus = nil }
+                    return
+                }
+                if ContinuousClock.now >= deadline, self?.firstPageStatus != .emptySignIn {
+                    self?.firstPageStatus = .emptySignIn
+                }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    private func startPage(_ url: URL) {
+        let view = web
+        let token = wakeToken
+        let start = { [weak self, weak view] in
+            guard let self, let view, self.wakeToken == token, self.startPending else { return }
+            self.startPending = false
+            view.onMoveToWindow = nil
+            guard self.address == url else { return }
+            view.open(url)
+        }
+        // A foreground sign-in can be requested before SwiftUI puts the
+        // view into either window. Give it a viewport before its scripts run.
+        // A background tab still has to load if no stage ever takes it.
+        if openingSignIn, view.window == nil {
+            view.onMoveToWindow = { DispatchQueue.main.async { start() } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { start() }
+        } else {
+            start()
+        }
     }
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
     /// Set when the page never arrived — no host, no network, a refused
     /// connection. Shown in place of the page rather than in a dialog.
     @Published var failure: String? {
-        didSet { syncStageModel() }
+        didSet {
+            if failure != nil {
+                signInCheck?.cancel()
+                if firstPageStatus != nil { firstPageStatus = nil }
+            }
+            syncStageModel()
+        }
     }
     /// How far down the page you are, nought to one. The tab's own pill fills
     /// with it. Kept apart from the rest of the tab (see Reading): it changes
@@ -1184,14 +1272,32 @@ final class Tab: ObservableObject, Identifiable {
         // nothing of where it was before to bring back.
         wakeToken &+= 1
         built?.onMoveToWindow = nil
+        let token = wakeToken
+        startPending = true
+        signInCheck?.cancel()
+        signInCheck = nil
+        if firstPageStatus != nil { firstPageStatus = nil }
+        let http = url.scheme == "https" || url.scheme == "http"
+        openingSignIn = false
+        if http, url.lastPathComponent == "authorize" {
+            let names = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name) ?? []
+            openingSignIn = names.contains("client_id") && names.contains("response_type")
+        }
+        if committed == nil, http {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                guard let self, self.wakeToken == token, self.committed == nil,
+                      self.failure == nil, self.startPending || self.loading, !self.isBlank else { return }
+                self.firstPageStatus = .waiting
+            }
+        }
         pending = nil
         memory = nil
         picture = nil
         cover = nil
         adoptIcon()
         Shield.shared.whenReady { [weak self] in
-            guard let self, self.address == url else { return }
-            self.web.open(url)
+            guard let self, self.wakeToken == token, self.startPending else { return }
+            self.startPage(url)
         }
     }
 
@@ -1440,6 +1546,9 @@ final class Tab: ObservableObject, Identifiable {
     private static let reviveProbeCooldown: TimeInterval = 60
 
     func revive(idleFor: TimeInterval? = nil) {
+        // Keeping a Little Window selects the tab. It can still be waiting
+        // for Shield or its window and has no WebKit URL to revive yet.
+        guard !startPending else { return }
         if stale {
             stale = false
             recoverFromCrash()
@@ -1521,10 +1630,20 @@ final class Tab: ObservableObject, Identifiable {
     /// A view that has lost its document is given the address back instead:
     /// there is nothing else for it to reload.
     func reload(fromOrigin: Bool = false) {
+        guard !startPending else { return }
         // A pin put down with ⌘W has no view left to reload; waking it is
         // the reload.
         guard !wake() else { return }
         reader = false
+        if openingSignIn, failure != nil, let address {
+            go(to: address)
+            return
+        }
+        if firstPageStatus == .emptySignIn {
+            signInCheck?.cancel()
+            firstPageStatus = nil
+            openingSignIn = true
+        }
         if hollow, let address {
             web.open(address)
         } else if fromOrigin {
@@ -1533,7 +1652,14 @@ final class Tab: ObservableObject, Identifiable {
             web.reload()
         }
     }
-    func stop() { web.stopLoading() }
+    func stop() {
+        if startPending {
+            startPending = false
+            built?.onMoveToWindow = nil
+            firstPageStatus = nil
+        }
+        web.stopLoading()
+    }
     /// Straight through, every time. A page that has to be fetched again is
     /// fetched again — nothing is kept behind to make that look otherwise.
     func back() { web.goBack() }
@@ -1593,6 +1719,11 @@ final class Tab: ObservableObject, Identifiable {
     /// next time anyone asks for it.
     private func discard() {
         wakeToken &+= 1
+        startPending = false
+        signInCheck?.cancel()
+        signInCheck = nil
+        if firstPageStatus != nil { firstPageStatus = nil }
+        openingSignIn = false
         armedSignature = nil
         watch = []
         ears.stop()

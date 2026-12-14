@@ -269,7 +269,14 @@ extension Browser {
     /// tab shows white until somebody thinks to reload. Saying so, with the
     /// one thing worth offering, is what the failure view is for.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard let tab = tab(for: webView) else { return }
+        guard let tab = pageTab(for: webView) else { return }
+        // A small window or peek has no row selection to bring it back.
+        // Leave a one-time sign-in request for the person to retry, too.
+        if tab.hasSignInPage || tab === peekTab || LittleWindow.all.contains(where: { $0.tab === tab }) {
+            tab.uncover()
+            tab.failure = "The page stopped responding."
+            return
+        }
         // In front of you: straight back, a reload beats a white page with a
         // button on it. Behind another tab: the moment you come back to it.
         if tab.id == activeID, !tab.isBlank {

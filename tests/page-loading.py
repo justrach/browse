@@ -24,9 +24,27 @@ class Site(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.requests.append(self.path)
-        if self.path.startswith("/authorize?"):
+        route = self.path.partition("?")[0]
+        if route == "/blank/authorize":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<!doctype html><body><div id=app></div></body>")
+            return
+        if route.endswith("/authorize"):
+            # Hold back even the response headers. WebKit hasn't committed a
+            # document yet, so a timer that starts at didCommit can't help.
+            self.server.respond.wait(20)
+            if route == "/empty/authorize":
+                self.send_response(204)
+                self.end_headers()
+                return
             self.send_response(302)
-            self.send_header("Location", "/log-in")
+            self.send_header("Location", "log-in")
+            self.end_headers()
+            return
+        if route.endswith("/form-ready"):
+            self.send_response(204)
             self.end_headers()
             return
         if self.path == "/slow.js":
@@ -37,13 +55,16 @@ class Site(http.server.BaseHTTPRequestHandler):
         if self.path == "/callback" and not self.server.recovered:
             self.close_connection = True  # A local app that quit before replying.
             return
-        if self.path not in ("/log-in", "/callback"):
+        if not route.endswith("/log-in") and route != "/callback":
             self.send_error(404)
             return
         # A parser-blocking script after the form keeps didFinish from firing.
         body = b"""<!doctype html><html><head>
           <script>window.headFirst = document.documentElement.firstElementChild === document.head</script>
           <title>Sign in</title></head><body>Sign in<input type=email>
+          <script>
+            if (document.querySelector('input').offsetWidth > 0) fetch('form-ready');
+          </script>
           <script src="/slow.js"></script></body></html>"""
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -77,8 +98,10 @@ def run():
 
     site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
     site.requests = []
+    site.respond = threading.Event()
     site.release = threading.Event()
     site.recovered = False
+    origin = f"http://127.0.0.1:{site.server_port}"
     threading.Thread(target=site.serve_forever, daemon=True).start()
     try:
         for key in ("bench", "welcomed"):
@@ -88,10 +111,14 @@ def run():
         tab = active()["id"]
         ask("ui", agent=True, agentfull=True)
         assert ask("probe")["talkOnStage"]
-        path = "/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&scope=openid%20email&state=a_b-c"
-        ask("ui", arrive=f"http://127.0.0.1:{site.server_port}{path}")
+        path = ("/authorize?client_id=test&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback"
+                "&scope=openid%20email&state=a_b-c")
+        ask("ui", arrive=origin + path)
+        until(lambda: path in site.requests and ask("probe")["pageWaiting"], "external link waiting for headers")
+        site.respond.set()
         until(lambda: "/slow.js" in site.requests, "sign-in form")
         assert active()["id"] == tab and not ask("probe")["talkOnStage"]
+        assert not ask("probe")["pageWaiting"], "waiting message survived commit"
         until(lambda: ask("probe")["pageRevealed"], "form to be revealed")
         assert active()["loading"], "slow script should still be pending"
         assert ask("eval", id=tab, js="window.headFirst && document.querySelector('input').offsetWidth > 0")["value"]
@@ -112,7 +139,49 @@ def run():
         assert scheme == "light", scheme
         print("PASS Sign-in frame styling works without placing a node before the head")
 
-        callback = f"http://127.0.0.1:{site.server_port}/callback"
+        for prefix in ("/little", "/kept", "/immediate"):
+            site.respond.clear()
+            start = prefix + path
+            ask("little", what=origin + start)
+            if prefix != "/immediate":
+                until(lambda: start in site.requests and ask("probe")["littleWaiting"], "small window waiting for headers")
+            if prefix != "/little":
+                ask("little", what="keep")
+                until(lambda: ask("probe")["pageWaiting"], "waiting message in kept tab")
+            site.respond.set()
+            # The form reports its own layout while it's still in Little.
+            # Keeping the window just to evaluate JS could mask a blank page.
+            until(lambda: prefix + "/form-ready" in site.requests, "redirected form layout")
+            if prefix != "/little":
+                until(lambda: ask("probe")["pageRevealed"], "form in kept tab")
+                assert not ask("probe")["pageWaiting"]
+                assert active()["url"] == origin + prefix + "/log-in"
+            else:
+                until(lambda: ask("probe")["littleRevealed"], "form in small window")
+                assert not ask("probe")["littleWaiting"]
+                ask("little", what="close")
+            assert site.requests.count(start) == site.requests.count(prefix + "/log-in") == 1, site.requests
+        print("PASS Small windows show pending links and reveal the form once, even when kept mid-load")
+
+        site.respond.clear()
+        ask("little", what=origin + "/empty" + path)
+        until(lambda: ask("probe")["littleWaiting"], "pending empty authorization")
+        site.respond.set()
+        until(lambda: ask("probe")["littleFailure"], "empty authorization failure")
+        assert not ask("probe")["littleWaiting"]
+        assert site.requests.count("/empty" + path) == 1, site.requests
+        ask("little", what="close")
+        print("PASS An empty authorization response shows an error without replaying the request")
+
+        ask("ui", arrive=origin + "/blank" + path)
+        until(lambda: ask("probe")["emptySignIn"], "empty sign-in page recovery")
+        blank = active()["id"]
+        ask("eval", id=blank, js="document.getElementById('app').innerHTML = '<input type=email>'")
+        until(lambda: not ask("probe")["emptySignIn"], "late form dismissing the recovery action")
+        assert site.requests.count("/blank" + path) == 1
+        print("PASS A late form dismisses the retry action without a second navigation")
+
+        callback = origin + "/callback"
         ask("peek", url=callback)
         until(lambda: ask("probe")["peekFailure"], "Peek failure")
         ask("peek", url="close")
@@ -127,6 +196,7 @@ def run():
         assert not ask("wait", id=kept, seconds=3).get("failure")
         print("PASS Failed callbacks surface in Peek and small windows and clear on retry")
     finally:
+        site.respond.set()
         site.release.set()
         site.shutdown()
         site.server_close()
