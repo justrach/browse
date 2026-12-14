@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.15.0 — 14 December 2026
+
 ### Added
 
 - **MCP tools** in the agent menu checks the browser connection and groups the available tools by task. Search by action or tool name with ⌘F. Under **Servers**, add a URL or local command, or choose the Figma Desktop preset. Changes apply to new chats and reconnects.

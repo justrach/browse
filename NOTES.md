@@ -1,3 +1,5 @@
+Pair CodeGraff directly from Connected apps, manage MCP tools, and keep a separate chat and draft for each tab. Browse now skips unnecessary form scans, does less work during agent activity, and lets idle tabs sleep while protecting drafts.
+
 Sign-in forms that need keyboard focus now open in Little Window. If another app keeps focus, click the window to continue. ⌘R reloads Little Window while it’s in front.
 
 Slow sign-ins now show which site browse is waiting for in both windows. Moving a sign-in into the main window keeps the same request running. If the page comes back empty, you can try again. This update also refreshes the ad and tracker blocking rules.
