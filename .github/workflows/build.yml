@@ -32,6 +32,9 @@ jobs:
           bash tests/safari-import.sh
           bash tests/chromium-import.sh
           bash tests/agent-tasks.sh
+          bash tests/agent-mentions.sh
+          bash tests/agent-mcp-servers.sh
+          bash tests/connect-setup.sh
           bash tests/passkeys.sh
           bash tests/markdown-latex.sh
           bash tests/extension-proxy.sh

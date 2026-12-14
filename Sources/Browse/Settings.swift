@@ -71,7 +71,7 @@ struct SettingsPanel: View {
             Rectangle().fill(Palette.hairline).frame(width: 1)
             content
         }
-        .frame(width: SettingsPanel.width, height: SettingsPanel.height)
+        .frame(maxWidth: SettingsPanel.width, maxHeight: SettingsPanel.height)
         .background(Palette.ground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -79,6 +79,9 @@ struct SettingsPanel: View {
         )
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: .black.opacity(0.16), radius: 34, y: 12)
+        // Keep the search field below the window buttons at minimum height.
+        .padding(.horizontal, 12)
+        .padding(.vertical, 24)
         .onChange(of: page) { _, page in
             shortcuts.stopRecording()
             Store.settings.set(page.rawValue, forKey: "settings.page")
@@ -151,20 +154,21 @@ struct SettingsPanel: View {
             .padding(.horizontal, 4)
             .padding(.bottom, 8)
 
-            ForEach(Page.allCases) { item in
-                PageRow(page: item, on: !searching && page == item, hovering: hovered == item, glow: glow) {
-                    browser.settingsSearchQuery = ""
-                    page = item
-                }
-                    // One row under the pointer for the whole rail, not one
-                    // flag per row: a row that missed the pointer leaving —
-                    // a quick sweep does that — stayed lit beside the one
-                    // actually under it.
-                    .onHover { over in
-                        if over { hovered = item } else if hovered == item { hovered = nil }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Page.allCases) { item in
+                        PageRow(page: item, on: !searching && page == item, hovering: hovered == item, glow: glow) {
+                            browser.settingsSearchQuery = ""
+                            page = item
+                        }
+                        .onHover { over in
+                            if over { hovered = item } else if hovered == item { hovered = nil }
+                        }
                     }
+                }
+                .padding(.vertical, 3)
             }
-            Spacer(minLength: 0)
+            .scrollBounceBehavior(.basedOnSize)
         }
         .padding(8)
         .frame(width: SettingsPanel.rail, alignment: .leading)
@@ -321,7 +325,7 @@ struct SettingsPanel: View {
         SearchEntry(.tabs, "Hide the sidebar until the pointer reaches the edge", "Auto-hide sidebar for full-width reading", keywords: "fold autohide edge peek"),
         SearchEntry(.tabs, "Colour the sidebar like the page", "Tint the frosted sidebar glass with the active page hue", keywords: "color tint glass theme ambient"),
         SearchEntry(.tabs, "Tint the title bar like the page", "Match the top title strip colour to the active page in top-tab mode", keywords: "color tint title bar top strip chrome"),
-        SearchEntry(.tabs, "Compact top address bar", "Aside-style unified top bar with URL pill and graff toggle", keywords: "header toolbar url bar aside"),
+        SearchEntry(.tabs, "Compact top address bar", "Show the page address and Ask button in one row", keywords: "header toolbar url bar graff"),
         SearchEntry(.tabs, "Always keep address bar visible", "Keep a compact address bar visible above the page in top-tab and folded modes", keywords: "always visible address url toolbar bar"),
         SearchEntry(.tabs, "Tabs show", "Favicons or letters on tabs and pins", keywords: "icons favicons monogram letters glyph"),
         SearchEntry(.tabs, "Show the bookmarks bar", "Bookmarks row above the page", keywords: "favorites bar folders"),
@@ -341,6 +345,8 @@ struct SettingsPanel: View {
 
         // Agent
         SearchEntry(.agent, "graff", "Built-in browser agent and local CodeGraff app MCP tools", keywords: "codegraff ai agent assistant mcp harness acp graff"),
+        SearchEntry(.agent, "MCP tools", "Check browser tools and add servers to graff", keywords: "model context protocol mcp connectors tools stdio http figma"),
+        SearchEntry(.agent, "Connected apps", "Let other apps use Browse with your permission", keywords: "mcp pair pairing codegraff codex claude bridge json permissions revoke"),
         SearchEntry(.agent, "Ask about selected text", "Right-click any selection to send it to graff", keywords: "selection passage context menu"),
         SearchEntry(.agent, "Task library", "Reusable prompt templates saved on this Mac", keywords: "prompts templates instructions"),
         SearchEntry(.agent, "Keep a draft per tab", "Remember unsent graff drafts independently for each tab", keywords: "drafts tabs composer"),
@@ -686,7 +692,7 @@ struct SettingsPanel: View {
                 }
             }
             Rule()
-            Line("Compact top address bar", "Aside-style bar with domain | page title, sidebar toggle, passwords, extensions, and top-right Ask pill when tabs are in the sidebar or folded away") {
+            Line("Compact top address bar", "Keep the page title, address, passwords, extensions and Ask button in one row when tabs are in the sidebar or folded away") {
                 Switch(on: $prefs.compactTopBar)
             }
             Rule()

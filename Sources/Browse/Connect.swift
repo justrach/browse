@@ -41,8 +41,8 @@ final class Connect: ObservableObject {
 
         var title: String {
             switch self {
-            case .read: return "Search and read the web"
-            case .ownPages: return "Open pages of its own and act in them"
+            case .read: return "Read the web and list tab titles and URLs"
+            case .ownPages: return "Act in its own pages with your sign-ins"
             case .userTabs: return "Read and act in your tabs"
             case .runJS: return "Run scripts in its pages"
             }
@@ -50,10 +50,10 @@ final class Connect: ObservableObject {
 
         var detail: String {
             switch self {
-            case .read: return "Search, read pages, and see your tabs' titles and addresses"
-            case .ownPages: return "Out of sight, with your sign-ins: go, click, fill in forms, take pictures. Never a password field"
-            case .userTabs: return "The same in the tabs you have open. Asked once each time browse opens"
-            case .runJS: return "Any script, in the pages it opened — in your tabs too, if it has those"
+            case .read: return "Includes the titles and addresses of your open tabs."
+            case .ownPages: return "Click, fill forms and take screenshots in background pages."
+            case .userTabs: return "Browse asks again the first time after each launch."
+            case .runJS: return "Includes your tabs if you also allow access to them."
             }
         }
 
@@ -81,6 +81,7 @@ final class Connect: ObservableObject {
     }
 
     enum Refusal: String, Error {
+        case off = "connected_apps_off"
         case unknown = "unknown_client"
         case badSignature = "bad_signature"
         case stale
@@ -102,6 +103,9 @@ final class Connect: ObservableObject {
     @Published private(set) var on: Bool
     @Published private(set) var clients: [Client]
     @Published private(set) var listeningPort: UInt16?
+    @Published private(set) var startupProblem: String?
+    private var starting: Task<Void, Never>?
+    private var ready: Bool { on && listeningPort != nil }
 
     /// The app driving right now, for the pill over the page.
     struct Driving: Equatable {
@@ -131,35 +135,65 @@ final class Connect: ObservableObject {
         self.browser = browser
         if AgentTools.shared.browser == nil { AgentTools.shared.browser = browser }
         expire()
-        if on { Task { await serve() } }
+        if on { retry() }
     }
 
     func switchOn(_ wanted: Bool) {
+        guard wanted != on else { return }
         on = wanted
         Store.settings.set(wanted, forKey: "connect.on")
         if wanted {
-            Task { await serve() }
+            retry()
         } else {
-            Connect.withdraw()
-            listeningPort = nil
-            pairing = nil
+            stopServing()
         }
     }
 
-    /// The server up, and where it is written down for apps to find.
-    private func serve() async {
-        guard on, await AgentTools.shared.listening(), let port = AgentTools.shared.listeningPort else { return }
-        listeningPort = port
-        let found: [String: Any] = [
-            "protocol": [Connect.version],
-            "port": Int(port),
-            "browse_key": signer.publicKey.x963Representation.base64EncodedString(),
-            "pid": Int(ProcessInfo.processInfo.processIdentifier),
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: found, options: [.prettyPrinted, .withoutEscapingSlashes]) else { return }
-        try? FileManager.default.createDirectory(at: Connect.file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: Connect.file, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Connect.file.path)
+    func retry() {
+        guard on, !ready else { return }
+        starting?.cancel()
+        startupProblem = nil
+        starting = Task {
+            guard !Task.isCancelled else { return }
+            let listening = await AgentTools.shared.listening()
+            // The switch may have changed while waiting for the shared listener.
+            guard on, !Task.isCancelled else { return }
+            guard listening, let port = AgentTools.shared.listeningPort else {
+                listenerFailed()
+                return
+            }
+            do {
+                try ConnectSetup.publish(at: Connect.file, version: Connect.version, port: port, key: signer.publicKey.x963Representation)
+                listeningPort = port
+            } catch {
+                Connect.withdraw()
+                startupProblem = "Couldn’t save connect.json. Check that browse can write to its Agent folder."
+            }
+        }
+    }
+
+    func listenerFailed() {
+        guard on else { return }
+        stopServing()
+        startupProblem = "Couldn’t start the local MCP server."
+    }
+
+    private func stopServing() {
+        starting?.cancel()
+        starting = nil
+        listeningPort = nil
+        startupProblem = nil
+        Connect.withdraw()
+        pairing = nil
+        confirmed.removeAll()
+        for task in confirming.values { task.cancel() }
+        if let question { question.window.endSheet(question.alert.window, returnCode: .cancel) }
+        testAnswer?(false)
+        testAnswer = nil
+        quiet?.cancel()
+        driving = nil
+        // A disabled or failed listener cannot receive session-close requests.
+        for client in clients { AgentTools.shared.stopClient(client.id) }
     }
 
     nonisolated static var file: URL {
@@ -168,20 +202,30 @@ final class Connect: ObservableObject {
 
     /// Nothing to find: switched off, or the app is quitting.
     nonisolated static func withdraw() {
-        try? FileManager.default.removeItem(at: file)
+        ConnectSetup.withdraw(at: file)
     }
 
     func revoke(_ id: String) {
         clients.removeAll { $0.id == id }
         confirmed.remove(id)
+        confirming.removeValue(forKey: id)?.cancel()
+        if driving?.clientID == id {
+            stopDriving()
+        } else {
+            AgentTools.shared.stopClient(id)
+        }
         save()
     }
 
     func set(_ scope: Scope, _ wanted: Bool, for id: String) {
-        guard let index = clients.firstIndex(where: { $0.id == id }) else { return }
-        clients[index].scopes.removeAll { $0 == scope }
+        guard let index = clients.firstIndex(where: { $0.id == id }),
+              clients[index].scopes.contains(scope) != wanted else { return }
         if wanted { clients[index].scopes.append(scope) }
-        if scope == .userTabs { confirmed.remove(id) }
+        else { clients[index].scopes.removeAll { $0 == scope } }
+        if scope == .userTabs {
+            confirmed.remove(id)
+            confirming.removeValue(forKey: id)?.cancel()
+        }
         save()
     }
 
@@ -205,7 +249,6 @@ final class Connect: ObservableObject {
         let code: String
         let started: Date
         var status = "pending"
-        var scopes: [Scope] = []
     }
     private var pairing: Pairing?
 
@@ -229,7 +272,7 @@ final class Connect: ObservableObject {
     /// POST /pair: nothing signed yet — the code the user checks is what
     /// makes it safe. One at a time.
     func pair(_ body: Data) -> (Int, [String: Any]) {
-        guard on else { return (403, ["error": "connected_apps_off"]) }
+        guard ready else { return (403, ["error": Refusal.off.rawValue]) }
         if let pairing, pairing.status == "pending", Date().timeIntervalSince(pairing.started) < 120 {
             return (409, ["error": "pairing_in_progress"])
         }
@@ -287,16 +330,18 @@ final class Connect: ObservableObject {
             self?.question = nil
             guard let self, var pairing = self.pairing, pairing.id == id, pairing.status == "pending" else { return }
             if answer == .alertFirstButtonReturn, Date().timeIntervalSince(pairing.started) < 120 {
-                pairing.status = "paired"
-                pairing.scopes = zip(Scope.allCases, boxes).filter { $0.1.state == .on }.map(\.0)
+                let scopes = zip(Scope.allCases, boxes).filter { $0.1.state == .on }.map(\.0)
                 self.clients.removeAll { $0.key == pairing.key }
-                self.clients.append(Client(id: pairing.id, name: pairing.name, key: pairing.key, scopes: pairing.scopes, created: Date(), used: nil))
+                self.clients.append(Client(id: pairing.id, name: pairing.name, key: pairing.key, scopes: scopes, created: Date(), used: nil))
+                // From now on, the saved grant alone determines status. An
+                // expired or revoked grant must never appear paired again.
+                self.pairing = nil
                 self.save()
                 self.browser?.announce("\(pairing.name) is connected")
             } else {
                 pairing.status = "declined"
+                self.pairing = pairing
             }
-            self.pairing = pairing
         }
         if Store.testing {
             testAnswer = { yes in decide(yes ? .alertFirstButtonReturn : .alertSecondButtonReturn) }
@@ -320,10 +365,14 @@ final class Connect: ObservableObject {
 
     /// Nonces seen in the last two minutes, by client.
     private var seen: [String: Date] = [:]
+    private var nextNonceCleanup = Date.distantPast
+    private var lastActivitySave = Date.distantPast
 
     /// A request's signature, stamp and nonce, checked. The string signed is
     /// METHOD|path|sha256hex(body)|timestamp|nonce|client_id.
     func verify(method: String, path: String, headers: [String: String], body: Data) -> Result<Caller, Refusal> {
+        // The sidebar can keep the listener alive after Connected apps is off.
+        guard ready else { return .failure(.off) }
         guard let id = headers["x-client-id"]?.lowercased(),
               let stamp = headers["x-timestamp"].flatMap({ Int64($0) }),
               let nonce = headers["x-nonce"], Connect.hex(nonce)?.count == 16,
@@ -346,23 +395,34 @@ final class Connect: ObservableObject {
             return .failure(.unknown)
         }
 
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        guard abs(now - stamp) <= 60_000 else { return .failure(.stale) }
+        let activity = Date()
+        let now = Int64(activity.timeIntervalSince1970 * 1000)
+        guard stamp >= now - 60_000, stamp <= now + 60_000 else { return .failure(.stale) }
         let signed = "\(method)|\(path)|\(Connect.hex(SHA256.hash(data: body)))|\(stamp)|\(nonce)|\(id)"
         guard let public_ = try? P256.Signing.PublicKey(x963Representation: key),
               let parsed = try? P256.Signing.ECDSASignature(derRepresentation: signature),
               public_.isValidSignature(parsed, for: Data(signed.utf8))
         else { return .failure(.badSignature) }
 
-        let cutoff = Date().addingTimeInterval(-120)
-        seen = seen.filter { $0.value > cutoff }
-        guard seen.updateValue(Date(), forKey: id + "|" + nonce) == nil else { return .failure(.replayed) }
+        // Check every nonce immediately. Batch removal of old ones instead
+        // of copying the full dictionary on every signed request.
+        let cutoff = activity.addingTimeInterval(-120)
+        if activity >= nextNonceCleanup {
+            seen = seen.filter { $0.value > cutoff }
+            nextNonceCleanup = activity.addingTimeInterval(15)
+        }
+        let keyForNonce = id + "|" + nonce
+        if let prior = seen[keyForNonce], prior > cutoff { return .failure(.replayed) }
+        seen[keyForNonce] = activity
 
-        if !caller.pending, let index = clients.firstIndex(where: { $0.id == id }) {
-            clients[index].used = Date()
-            // Written down at most once an hour: it's only for expiry and the list.
-            if Date().timeIntervalSince(Store.settings.object(forKey: "connect.saved") as? Date ?? .distantPast) > 3600 {
-                Store.settings.set(Date(), forKey: "connect.saved")
+        // Polling for a code isn't activity in the browser. Publish at most
+        // once a minute per client rather than redrawing settings every call.
+        if !caller.pending, path == "/mcp", let index = clients.firstIndex(where: { $0.id == id }),
+           activity.timeIntervalSince(clients[index].used ?? .distantPast) >= 60 {
+            let firstUse = clients[index].used == nil
+            clients[index].used = activity
+            if firstUse || activity.timeIntervalSince(lastActivitySave) >= 3600 {
+                lastActivitySave = activity
                 save()
             }
         }
@@ -383,19 +443,33 @@ final class Connect: ObservableObject {
     private var confirming: [String: Task<Bool, Never>] = [:]
 
     func allowTabs(_ caller: Caller) async -> Bool {
-        guard caller.may(.userTabs) else { return false }
+        guard ready, caller.may(.userTabs) else { return false }
         if confirmed.contains(caller.id) { return true }
-        if let asking = confirming[caller.id] { return await asking.value }
-        let asking = Task { @MainActor in await self.askTabs(caller.name) }
-        confirming[caller.id] = asking
+        let asking: Task<Bool, Never>
+        if let existing = confirming[caller.id] {
+            asking = existing
+        } else {
+            asking = Task { @MainActor in
+                guard !Task.isCancelled else { return false }
+                return await self.askTabs(caller.name)
+            }
+            confirming[caller.id] = asking
+        }
         let yes = await asking.value
-        confirming[caller.id] = nil
-        if yes { confirmed.insert(caller.id) }
-        return yes
+        if confirming[caller.id] == asking { confirming[caller.id] = nil }
+        guard yes, ready, !asking.isCancelled,
+              clients.contains(where: { $0.id == caller.id && $0.scopes.contains(.userTabs) }) else { return false }
+        confirmed.insert(caller.id)
+        return true
     }
 
     private var sheetHost: NSWindow? {
-        if let main = Links.window, main.contentView != nil { return main }
+        if let panel = AgentMCPPanel.host, panel.isVisible { return panel }
+        if let main = Links.window, main.contentView != nil {
+            // The user may have just copied the command from the MCP sheet.
+            // Queueing consent behind that sheet would hide the code.
+            return main.attachedSheet ?? main
+        }
         return NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first {
             (Store.testing || $0.isVisible) && $0.contentView != nil && !($0 is NSPanel) && !$0.isExcludedFromWindowsMenu
         }
@@ -439,14 +513,11 @@ final class Connect: ObservableObject {
     /// An app just did something: named over the page, and gone a few
     /// seconds after it stops.
     func drove(_ caller: Caller, pages: Int, action: String? = nil, url: URL? = nil) {
-        withAnimation(Motion.snappy) {
-            driving = Driving(
-                clientID: caller.id,
-                name: caller.name,
-                pages: pages,
-                action: action,
-                url: url ?? driving?.url
-            )
+        guard ready, clients.contains(where: { $0.id == caller.id }) else { return }
+        let next = Driving(clientID: caller.id, name: caller.name, pages: pages,
+                           action: action, url: url ?? (driving?.clientID == caller.id ? driving?.url : nil))
+        if driving != next {
+            withAnimation(Motion.snappy) { driving = next }
         }
         quiet?.cancel()
         guard action == nil else { return }
@@ -551,166 +622,6 @@ final class Connect: ObservableObject {
             at = next
         }
         return out
-    }
-}
-
-/// Settings › Agent › Connected apps.
-struct ConnectCard: View {
-    @ObservedObject private var connect = Connect.shared
-    @State private var copiedKind: String?
-    @State private var showSnippet = false
-
-    private var mcpBinary: String {
-        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/browse-mcp").path
-        return FileManager.default.isExecutableFile(atPath: bundled) ? bundled : "/Applications/browse.app/Contents/MacOS/browse-mcp"
-    }
-
-    private var jsonConfig: String {
-        """
-        {
-          "mcpServers": {
-            "browse": {
-              "command": "\(mcpBinary)",
-              "args": ["--name", "Coding Agent"]
-            }
-          }
-        }
-        """
-    }
-
-    private func copy(_ text: String, kind: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        withAnimation(Motion.snappy) { copiedKind = kind }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            if copiedKind == kind { withAnimation(Motion.snappy) { copiedKind = nil } }
-        }
-    }
-
-    private func copyJSON() { copy(jsonConfig, kind: "json") }
-    private func copyClaudeCommand() { copy("claude mcp add browse -- \"\(mcpBinary)\" --name \"Claude Code\"", kind: "claude") }
-    private func copyCodexCommand() { copy("codex mcp add browse -- \"\(mcpBinary)\" --name \"Codex\"", kind: "codex") }
-    private func copyPairCommand() { copy("\"\(mcpBinary)\" --name \"Coding Agent\" --pair-only", kind: "pair") }
-
-    private var statusLine: String {
-        let count = connect.clients.count
-        let apps = count == 0 ? "No paired apps yet" : "\(count) paired app\(count == 1 ? "" : "s")"
-        if let port = connect.listeningPort {
-            return "Listening on 127.0.0.1:\(port) · \(apps)"
-        }
-        return "Starting local MCP bridge… · \(apps)"
-    }
-
-    private func scopeSummary(_ client: Connect.Client) -> String {
-        let tags: [String] = [
-            client.scopes.contains(.read) ? "Read" : nil,
-            client.scopes.contains(.ownPages) ? "Own pages" : nil,
-            client.scopes.contains(.userTabs) ? "Your tabs" : nil,
-            client.scopes.contains(.runJS) ? "JS" : nil,
-        ].compactMap { $0 }
-        return tags.isEmpty ? "No permissions" : tags.joined(separator: " · ")
-    }
-
-    var body: some View {
-        Card {
-            Line(
-                "Connected apps",
-                "Let Antigravity, the CodeGraff app, Claude Code, Codex or Cursor drive browse with your sign-ins and passkeys. Every request is signed and scoped"
-            ) {
-                Switch(on: Binding(get: { connect.on }, set: { connect.switchOn($0) }))
-            }
-            if connect.on {
-                Rule()
-                HStack(spacing: 8) {
-                    PulseDot(color: connect.listeningPort != nil ? .green.opacity(0.85) : .orange.opacity(0.85), size: 6, active: connect.driving != nil)
-                    Text(statusLine)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(Palette.muted)
-                        .contentTransition(.numericText())
-                    Spacer(minLength: 0)
-                    Button {
-                        withAnimation(Motion.snappy) { showSnippet.toggle() }
-                    } label: {
-                        Text(showSnippet ? "Hide config" : "Show config")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Palette.muted)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                Rule()
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .center, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Quick setup (MCP stdio)")
-                                .font(.system(size: 13))
-                                .foregroundStyle(Palette.ink)
-                            Text("Copy into your agent, then verify the 6-digit code in browse. When an agent hits a passkey sign-in, browse brings the tab into focus automatically.")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(Palette.muted)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
-                    }
-                    HStack(spacing: 6) {
-                        Pill(copiedKind == "json" ? "✓ Copied JSON" : "Copy JSON", filled: copiedKind == "json") { copyJSON() }
-                        Pill(copiedKind == "claude" ? "✓ Copied" : "Claude Code", filled: copiedKind == "claude") { copyClaudeCommand() }
-                        Pill(copiedKind == "codex" ? "✓ Copied" : "Codex", filled: copiedKind == "codex") { copyCodexCommand() }
-                        Pill(copiedKind == "pair" ? "✓ Copied" : "Pair CLI", filled: copiedKind == "pair") { copyPairCommand() }
-                    }
-                    if showSnippet {
-                        ZStack(alignment: .topTrailing) {
-                            Text(jsonConfig)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(Palette.ink.opacity(0.85))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(10)
-                                .background(Palette.ink.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 1))
-                            Button { copyJSON() } label: {
-                                Image(systemName: copiedKind == "json" ? "checkmark" : "doc.on.doc")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(Palette.muted)
-                                    .frame(width: 24, height: 24)
-                                    .background(Palette.ground.opacity(0.9), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            }
-                            .buttonStyle(TactilePress())
-                            .padding(6)
-                            .help("Copy JSON config")
-                        }
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                ForEach(connect.clients) { client in
-                    Rule()
-                    Line(client.name, "\(used(client)) · \(scopeSummary(client))") {
-                        Pill("Revoke") { connect.revoke(client.id) }
-                    }
-                    ForEach(Connect.Scope.allCases) { scope in
-                        Line(scope.title, scope.detail) {
-                            Switch(on: Binding(
-                                get: { client.scopes.contains(scope) },
-                                set: { connect.set(scope, $0, for: client.id) }
-                            ))
-                        }
-                        .padding(.leading, 14)
-                    }
-                }
-                if connect.clients.isEmpty {
-                    Rule()
-                    Line("None yet", "Copy a command above, or connect natively in the CodeGraff app › Settings › Accounts › browse") { EmptyView() }
-                }
-            }
-        }
-    }
-
-    private func used(_ client: Connect.Client) -> String {
-        guard let used = client.used else { return "Connected \(client.created.formatted(date: .abbreviated, time: .omitted)), not used yet" }
-        return "Last used \(used.formatted(.relative(presentation: .named)))"
     }
 }
 

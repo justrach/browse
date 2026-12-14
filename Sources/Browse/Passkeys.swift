@@ -975,6 +975,68 @@ final class PasskeyRelay: NSObject, WKScriptMessageHandlerWithReply {
         }
     }
 
+    /// A getter returning undefined still passes `'PublicKeyCredential' in
+    /// window`. Sites then call methods on undefined before showing a password
+    /// field. Remove the constructor altogether when no extension can claim it.
+    /// Keep navigator.credentials for ordinary password requests in both cases.
+    nonisolated static func withoutPasskeys(extensions: Bool) -> String {
+        """
+        (function () {
+          var real = window.PublicKeyCredential;
+          if (!real) return;
+          \(extensions ? extensionPasskeys : "delete window.PublicKeyCredential;")
+          var proto = CredentialsContainer.prototype;
+          ['get', 'create'].forEach(function (name) {
+            var native = proto[name];
+            try {
+              Object.defineProperty(proto, name, {
+                configurable: true, writable: true,
+                value: function (options) {
+                  if (!options || !options.publicKey) return native.apply(this, arguments);
+                  var signal = options.signal;
+                  // Under the name field: nothing to offer, so it waits, as it
+                  // would while nobody picks one, until the page lets it go.
+                  if (name === 'get' && options.mediation === 'conditional') {
+                    return new Promise(function (resolve, reject) {
+                      if (!signal) return;
+                      var aborted = function () { return signal.reason || new DOMException('The operation was aborted.', 'AbortError'); };
+                      if (signal.aborted) return reject(aborted());
+                      signal.addEventListener('abort', function () { reject(aborted()); }, { once: true });
+                    });
+                  }
+                  return Promise.reject(new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError'));
+                }
+              });
+            } catch (e) {}
+          });
+        })();
+        """
+    }
+
+    /// A password manager can install its own get and create on
+    /// navigator.credentials. Its script may need the constructor to do so.
+    nonisolated private static let extensionPasskeys = """
+    var claimed = false;
+    function answered() {
+      if (claimed) return true;
+      try {
+        if (navigator.credentials && Object.getOwnPropertyDescriptor(navigator.credentials, 'get')) claimed = true;
+        else if ((new Error().stack || '').indexOf('-extension://') >= 0) claimed = true;
+      } catch (e) {}
+      return claimed;
+    }
+    try {
+      Object.defineProperty(window, 'PublicKeyCredential', {
+        configurable: true,
+        get: function () { return answered() ? real : undefined; },
+        set: function (value) { real = value; }
+      });
+    } catch (e) {
+      try { delete window.PublicKeyCredential; } catch (ignored) {}
+      return;
+    }
+    """
+
     /// In the page, before anything of the site's runs: navigator.credentials
     /// answers requests for a public key from here, and anything else it is
     /// asked — a stored password — as it always did. On the prototype: WebKit
@@ -1321,10 +1383,12 @@ final class PasskeyRelay: NSObject, WKScriptMessageHandlerWithReply {
     static let bridge = """
     (function () {
       if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
-      var handler = window.webkit && webkit.messageHandlers && webkit.messageHandlers.\(name);
-      if (!handler || window.__bridged) return;
+      if (window.__bridged) return;
       window.__bridged = true;
       window.addEventListener('\(asked)', function (event) {
+        // Avoid materializing the native message handler in every embed.
+        var handler = window.webkit && webkit.messageHandlers && webkit.messageHandlers.\(name);
+        if (!handler) return;
         var message;
         try { message = JSON.parse(event.detail); } catch (e) { return; }
         if (!message || typeof message !== 'object' || typeof message.token !== 'string') return;

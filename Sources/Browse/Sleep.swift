@@ -132,17 +132,27 @@ extension Browser {
     /// inactive unpinned tabs to sleep and trims caches right now.
     func sleepInactiveNow() {
         let eligible = (tabs + parkedTabs).filter { awake(because: $0, allowIdlePinned: false) == nil }
-        eligible.forEach { sleep($0, allowIdlePinned: false) }
         URLCache.shared.removeAllCachedResponses()
         for tab in tabs + parkedTabs where tab.asleep { tab.dropCover() }
         TabPreviewCache.shared.trim()
         Favicons.shared.trim()
         Web.dropWarmPage()
         AgentTools.shared.reapIdlePages(olderThan: 60)
-        if !eligible.isEmpty {
-            announce("Put \(eligible.count) inactive tab\(eligible.count == 1 ? "" : "s") to sleep")
-        } else {
+        guard !eligible.isEmpty else {
             announce("Memory trimmed — no inactive tabs to sleep")
+            return
+        }
+        // Drafts are checked asynchronously. Count only tabs that actually slept.
+        var remaining = eligible.count
+        var slept = 0
+        for tab in eligible {
+            sleep(tab) { [weak self] result in
+                if result == "asleep" { slept += 1 }
+                remaining -= 1
+                guard remaining == 0 else { return }
+                self?.announce(slept == 0 ? "Memory trimmed — all tabs kept awake"
+                    : "Put \(slept) inactive tab\(slept == 1 ? "" : "s") to sleep")
+            }
         }
     }
 
@@ -203,7 +213,9 @@ extension Browser {
         if tab.asleep { return "already asleep" }
         if sleepingTabs.contains(tab.id) { return "going to sleep" }
         guard let web = tab.built else { return "no page" }
-        if tab.loading { return "still loading" }
+        if tab.loading || tab.firstPageStatus != nil { return "still loading" }
+        if tab.failure != nil { return "waiting for a retry" }
+        if tab.hasSignInPage { return "signing in" }
         if tab.noisy { return "playing sound" }
         if tab.floating || floating == tab.id { return "its video is out" }
         if web.cameraCaptureState != .none || web.microphoneCaptureState != .none { return "on a call" }
@@ -228,31 +240,33 @@ extension Browser {
             return
         }
         let tabID = tab.id
-        sleepingTabs.insert(tabID)
-        tab.unsaved { [weak self, weak tab] typed in
-            guard let self else { return }
-            guard let tab else {
-                self.sleepingTabs.remove(tabID)
-                return
+        let touched = tab.touched
+        let address = tab.address
+        // Reserve the tab across each asynchronous step. Release that reservation
+        // on the main actor before rechecking, or we veto our own sleep attempt.
+        let recheck = { [weak self, weak tab, weak view = tab.built] () -> Tab? in
+            guard let self else { return nil }
+            self.sleepingTabs.remove(tabID)
+            guard let tab, tab.built === view, tab.touched == touched, tab.address == address else {
+                done?("page changed")
+                return nil
             }
+            if let reason = self.awake(because: tab, allowIdlePinned: allowIdlePinned) {
+                done?(reason)
+                return nil
+            }
+            return tab
+        }
+        sleepingTabs.insert(tabID)
+        tab.unsaved { [weak self] typed in
+            guard let self, let tab = recheck() else { return }
             if typed {
-                self.sleepingTabs.remove(tabID)
                 done?("holding something typed")
                 return
             }
-            if let reason = self.awake(because: tab, allowIdlePinned: allowIdlePinned) {
-                self.sleepingTabs.remove(tabID)
-                done?(reason)
-                return
-            }
-            tab.snapshot { [weak self, weak tab] picture in
-                guard let self else { return }
-                self.sleepingTabs.remove(tabID)
-                guard let tab else { return }
-                if let reason = self.awake(because: tab, allowIdlePinned: allowIdlePinned) {
-                    done?(reason)
-                    return
-                }
+            self.sleepingTabs.insert(tabID)
+            tab.snapshot { picture in
+                guard let tab = recheck() else { return }
                 tab.sleep(picture: picture)
                 done?("asleep")
             }

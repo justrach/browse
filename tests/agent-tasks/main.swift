@@ -16,6 +16,15 @@ func expect(_ value: Bool, _ message: String) {
         expect(tasks.all.isEmpty && !FileManager.default.fileExists(atPath: file.path), "Opening a library must not create tasks")
         expect(tasks.save(title: "  Compare sources  ", prompt: "  Keep citations.\nMark uncertainty.  "), "Could not save")
         let saved = tasks.all[0]
+        let insert = DiaSkill.insertion(in: "Start with my notes.\n$comp")
+        expect(insert?.prefix == "Start with my notes.\n" && insert?.query == "comp", "Insertion changed preceding text")
+        let choices = DiaSkill.suggestions(for: "comp", customTasks: tasks.all)
+        expect(choices.first?.prompt == saved.prompt && choices.contains { $0.slug == "compare" }, "Missing saved or built-in instructions")
+        expect(DiaSkill.suggestions(for: "compare", customTasks: tasks.all).first?.slug == "compare", "Exact skill hidden")
+        expect(DiaSkill.suggestions(for: "", customTasks: tasks.all).count == 7, "Keyboard and visible rows must agree")
+        for text in ["$42", "cost$estimate", "check $cost today", "foo$"] {
+            expect(DiaSkill.insertion(in: text) == nil, "Unexpected insertion for ordinary text")
+        }
         let reloaded = AgentTasks(file: file)
         expect(reloaded.all == [saved] && saved.title == "Compare sources", "Saved task did not survive reopening")
         expect(saved.mentions("CITATIONS") && !saved.mentions("billing"), "Search did not cover instructions")

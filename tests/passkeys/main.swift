@@ -1,5 +1,6 @@
 import AuthenticationServices
 import Foundation
+import JavaScriptCore
 import WebKit
 
 // Minimal stubs so Passkeys.swift compiles standalone without the full app.
@@ -111,6 +112,34 @@ struct PasskeysChecks {
         expect(PasskeyRelay.page.contains("writable: !!hidden"), "credential methods are writable")
         expect(PasskeyRelay.page.contains("conditionalGet: true, conditionalMediation: true"),
                "conditional mediation capabilities are advertised")
+
+        // 5. A sign-in page may check for the property before reading its methods.
+        for extensions in [false, true] {
+            guard let js = JSContext() else { fatalError("couldn't start JavaScriptCore") }
+            js.evaluateScript("""
+            var window = this;
+            window.PublicKeyCredential = function () {};
+            function CredentialsContainer() {}
+            CredentialsContainer.prototype.get = function (options) {
+              return this === navigator.credentials && options.password;
+            };
+            var navigator = { credentials: new CredentialsContainer() };
+            """)
+            js.evaluateScript(PasskeyRelay.withoutPasskeys(extensions: extensions))
+            expect(js.exception == nil, "disabled passkey script loads")
+            expect(js.evaluateScript("typeof window.PublicKeyCredential === 'undefined'")?.toBool() == true,
+                   "passkeys are hidden until an extension claims them")
+            expect(js.evaluateScript("navigator.credentials.get({password: true})")?.toBool() == true,
+                   "ordinary password requests still reach the native handler")
+            if extensions {
+                js.evaluateScript("navigator.credentials.get = function () {};")
+                expect(js.evaluateScript("typeof window.PublicKeyCredential === 'function'")?.toBool() == true,
+                       "a password manager can take over passkeys")
+            } else {
+                expect(js.evaluateScript("!('PublicKeyCredential' in window)")?.toBool() == true,
+                       "feature detection skips passkeys when they are off")
+            }
+        }
 
         if failures > 0 { exit(1) }
         print("PASS passkey same-site frames, nil userHandle, committed origin, and page script checks")

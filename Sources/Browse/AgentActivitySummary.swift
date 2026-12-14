@@ -1,0 +1,52 @@
+import Foundation
+
+/// A turn's recorded pages outlive the agent's open windows. Keep their
+/// first-seen order and exact destinations, even on the same site.
+struct AgentActivitySummary {
+    struct Source: Identifiable {
+        let url: URL
+        let host: String
+        let title: String
+        var id: String { url.absoluteString }
+
+        var menuLabel: String {
+            let site = host.count > 40 ? String(host.prefix(16)) + "…" + String(host.suffix(23)) : host
+            guard !title.isEmpty, title != host else { return site }
+            return site + " · " + (title.count > 56 ? String(title.prefix(55)) + "…" : title)
+        }
+    }
+
+    private(set) var sources: [Source] = []
+    private(set) var running = 0
+    private(set) var pending = 0
+    private(set) var completed = 0
+
+    init(_ entries: [Agent.Entry]) {
+        var seen = Set<String>()
+        for entry in entries {
+            if entry.kind == .tool {
+                switch entry.status {
+                case "in_progress": running += 1
+                case "pending": pending += 1
+                case "completed": completed += 1
+                default: break
+                }
+            } else if entry.kind == .page,
+                      let url = URL(string: entry.key),
+                      let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                      let host = url.host(), !host.isEmpty, url.user == nil, url.password == nil,
+                      seen.insert(url.absoluteString).inserted {
+                let text = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = text.contains("://") ? "" : text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                sources.append(Source(url: url, host: host, title: title))
+            }
+        }
+    }
+
+    var toolStatus: String? {
+        if running > 0, pending > 0 { return "\(running) running · \(pending) pending" }
+        if running > 0 { return running == 1 ? "1 tool running" : "\(running) tools running" }
+        if pending > 0 { return pending == 1 ? "1 tool pending" : "\(pending) tools pending" }
+        return nil
+    }
+}

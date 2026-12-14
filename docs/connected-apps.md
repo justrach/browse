@@ -1,5 +1,69 @@
 # Connected apps
 
+## Use tools in Browse
+
+Open the agent sidebar and choose **… › MCP tools › Browser tools**. Browse
+checks its local server and lists the available tools by task. Expand a
+group or press **⌘F** to search by action, description or tool name. You can
+select the exact name to copy it. **Check again** refreshes the list without
+reading any pages. This works with **Allow connected apps** off.
+
+To give graff more tools, choose **Servers**. Use a trusted HTTPS URL,
+a local HTTP endpoint, or a local executable with one argument per line.
+The **Figma Desktop** preset fills in the local address. Enable the MCP server
+in Figma Desktop first. Browse saves these settings on this Mac in plain text.
+Keep secrets out of URLs and arguments. For servers with custom headers or
+sign-in, use an existing graff configuration. **Use all configured servers**
+lets graff import all its configured servers, including local commands.
+
+Enable only the servers you want. Start a new chat or reconnect the current
+one to apply changes. The current chat keeps its tools until then. Only the
+graff backend receives the individual entries over ACP. The browser check
+doesn't run those commands or test a third-party service.
+
+## Use Browse from another app
+
+Open **… › MCP tools** in the sidebar and choose an app under **Connected
+apps**. Turn on connected apps and keep Browse running. Each new pairing
+needs your approval.
+
+### CodeGraff
+
+1. Select **Open CodeGraff**. Select this Mac in CodeGraff and go to
+   **Settings › Accounts › browse › Connect**.
+2. Check that both apps show the same six digits. In Browse, review the
+   permissions and click **Connect** if you started the request.
+3. Start a new run in CodeGraff and ask it to open a page in Browse.
+
+CodeGraff pairs directly with its own key. You can also start here from
+**Settings › Agent › Connected apps › Set up…** in Browse before your first
+pairing. The built-in agent works with connected apps turned off.
+
+### Codex, Claude Code and other MCP clients
+
+1. For Codex or Claude Code, select **Copy command** and run it in Terminal.
+   For other clients, choose **Other apps › Copy JSON** and add the Browse
+   entry to the client’s MCP configuration. Use a distinct name per client.
+2. Start the client and compare the six-digit codes. If the client hides its
+   code, choose **Pair again or show the code in Terminal** and run the copied
+   pairing command with the same name.
+3. Approve only a matching request you started. Review the permissions and
+   click **Connect** in Browse.
+
+### Manage access
+
+The default permissions allow an app to see tab titles and addresses and
+act in its own pages using your sign-ins. Acting in existing tabs and
+running scripts are separate permissions. A checkmark beside an app means
+Browse has a saved pairing with that name. It does not indicate a live session.
+
+If discovery fails, look for **Retry** in Browse, then reconnect the client.
+Copy a fresh command if you move Browse. Turning the switch off blocks paired
+apps and closes their hidden pages. Select an app to change its permissions
+or revoke access. **App access** lists every pairing, including other clients.
+
+## Connection protocol
+
 Another app on the Mac, the CodeGraff app first, can use browse as its browser for
 agent web tasks: the same tools graff has (`search`, `read_pages`, `open`,
 `fill`, `drive`…), with the user's own sign-ins, limited to what the user
@@ -99,11 +163,12 @@ For coding agents that speak MCP over stdio (Antigravity, Claude Code, Codex,
 Cursor, etc.), `browse.app/Contents/MacOS/browse-mcp` is built on
 `modelcontextprotocol/swift-sdk`, speaks `v1-p256-sig` automatically, publishes
 MCP `Tool.Annotations`, and exposes MCP resources (`browse://tabs`,
-`browse://active`):
+`browse://active`).
 
-1. Turn on **Settings › Agent › Connected apps** in `browse` and click
-   **Copy JSON**, **Claude Code**, or **Codex**.
-2. Add it to your MCP client:
+Select **Claude Code** or **Codex** and run the copied command in Terminal.
+For other clients, **Other apps** gives you a JSON entry for their MCP settings.
+Use a distinct `--name` for each client and the same name with `--pair-only`.
+For example, a client named Antigravity can use this configuration.
 
 ```json
 {
@@ -116,14 +181,15 @@ MCP `Tool.Annotations`, and exposes MCP resources (`browse://tabs`,
 }
 ```
 
-On the first tool call, `browse-mcp` pairs once with a 6-digit confirmation in
+On first discovery or use, `browse-mcp` pairs once with a 6-digit confirmation in
 `browse`'s window (enable **Read and act in your tabs** there if you want the
 agent to inspect or screenshot your open tabs with `page: "active"`).
 
 ## Visibility and revocation
 
 A pill over the page names the app while it's driving, with its page count.
-Settings › Agent › Connected apps lists each app, its scopes (changeable),
-and when it was last used, with Revoke. An app unused for 30 days is
-forgotten. A revoked or forgotten app gets `401 unknown_client`, and pairs
-again.
+**MCP tools › App access** lists each app and when it was last used.
+Expand a row to change permissions or revoke access. An app unused for 30 days is
+forgotten. A revoked or forgotten app gets `401 unknown_client`. Pair again
+from CodeGraff Settings or run the matching `--pair-only` command for a
+stdio client. Normal tool requests won't start a new pairing after revocation.

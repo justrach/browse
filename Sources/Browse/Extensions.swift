@@ -310,9 +310,15 @@ final class Extensions: NSObject, ObservableObject {
     }
 
     private func activated(from old: Tab.ID?, to new: Tab.ID?) {
-        guard let new, let tab = browser?.tabs.first(where: { $0.id == new }), seen(tab) else { return }
-        let previous = old.flatMap { id in browser?.tabs.first(where: { $0.id == id }) }.map(adapter(for:))
-        controller.didActivateTab(adapter(for: tab), previousActiveTab: previous)
+        // A private tab excluded from the extension window must stay out
+        // even as the previous tab. It never enters the order follow() uses
+        // to clear its adapters.
+        func visibleAdapter(_ id: Tab.ID?) -> ExtensionTab? {
+            guard let id, let tab = browser?.tabs.first(where: { $0.id == id }), seen(tab) else { return nil }
+            return adapter(for: tab)
+        }
+        guard let current = visibleAdapter(new) else { return }
+        controller.didActivateTab(current, previousActiveTab: visibleAdapter(old))
         actionsChanged += 1
     }
 

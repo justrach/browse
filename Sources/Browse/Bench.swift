@@ -584,12 +584,20 @@ final class Bench {
                 } ?? false
                 out["peekFailure"] = browser.peekTab?.failure ?? ""
                 out["littleFailure"] = LittleWindow.all.last?.tab.failure ?? ""
+                out["connectedAppDriving"] = Connect.shared.driving != nil
                 out["agent"] = [
                     "shown": browser.consulting && browser.prefs.usesAgent,
                     "full": browser.agentFull,
                     "phase": browser.agent.phase.words,
                     "taskState": browser.agent.taskState.words,
                     "draft": browser.agent.draft,
+                    "hasDraft": browser.agent.hasDraft,
+                    "withPage": browser.agent.withPage,
+                    "images": browser.agent.pendingImages.count,
+                    "mentionedTabs": browser.agent.mentionedTabs.count,
+                    "mentionedHistory": browser.agent.mentionedHistory.count,
+                    "chatID": browser.agent.chatID?.uuidString ?? "",
+                    "waitingForTab": browser.agent.waitingForTab,
                     "passage": browser.agent.passage.map { ["text": $0.text, "title": $0.title, "url": $0.url.absoluteString] } ?? [:],
                     "openPages": AgentTools.shared.openPages.map { ["id": $0.id, "title": $0.title, "url": $0.url.absoluteString] },
                     "connected": browser.agent.started,
@@ -977,6 +985,19 @@ final class Bench {
         case "agent-context":
             guard Store.testing else { answer(["error": "agent-context only works on a --test run"]); return }
             switch request["action"] as? String {
+            case "check-mcp":
+                Task {
+                    let names = try? await AgentTools.shared.checkBrowserTools()
+                    answer(["tools": names ?? [], "failed": AgentTools.shared.startupProblem != nil])
+                }
+                return
+            case "toggle-mcp":
+                if let name = request["server"] as? String, let enabled = request["on"] as? Bool,
+                   let i = browser.prefs.agentMCPServers.firstIndex(where: { $0.name == name }) {
+                    browser.prefs.agentMCPServers[i].enabled = enabled
+                }
+                answer(["pending": browser.agent.needsMCPReconnect])
+                return
             case "selection":
                 guard let tab = browser.active, let web = tab.built else { answer(["error": "no active page"]); return }
                 web.evaluateJavaScript(PageView.selected, in: nil, in: .defaultClient) { result in
@@ -987,6 +1008,17 @@ final class Bench {
             case "remove": browser.agent.passage = nil
             case "send": browser.agent.send(page: browser.agent.withPage && !browser.agentFull ? browser.active : nil)
             case "pin": browser.agent.pin(request["on"] as? Bool == true ? browser.active : nil)
+            case "attachments":
+                guard let tab = find(request, in: browser) else { answer(missing(request)); return }
+                browser.agent.mentionTab(tab)
+                browser.agent.mentionHistory(title: "Sample", url: URL(string: "https://example.test/sample")!)
+                browser.agent.attachImages([Agent.PastedImage(
+                    mimeType: "image/png", base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                    label: "Sample", width: 1, height: 1
+                )])
+            case "editQueue":
+                if let first = browser.agent.queue.first { browser.agent.edit(first.id) }
+            case "cancelEdit": browser.agent.cancelQueueEdit()
             case "inspect":
                 if let id = request["id"] as? String { AgentTools.shared.inspectPage(id) }
             default: break
@@ -995,6 +1027,7 @@ final class Bench {
             if let on = request["withPage"] as? Bool { browser.agent.withPage = on }
             if let on = request["enabled"] as? Bool { browser.prefs.agentSelection = on }
             if let on = request["drafts"] as? Bool { browser.prefs.agentDrafts = on }
+            if let on = request["tabChats"] as? Bool { browser.prefs.agentTabChats = on }
             if let words = request["prepare"] as? String { browser.agent.prepareDraft(words) }
             answer(["ok": true])
 
@@ -2065,6 +2098,12 @@ final class Bench {
                 if let code = request["syncjoin"] as? String { Task { _ = await Sync.shared.join(code) } }
                 // A connected app's question, pairing or tabs, answered.
                 if let said = request["connect"] as? String { Connect.shared.answer(said == "yes") }
+                if let on = request["connectedApps"] as? Bool { Connect.shared.switchOn(on) }
+                if request["retryConnect"] as? Bool == true { Connect.shared.retry() }
+                if let name = request["revokeApp"] as? String,
+                   let client = Connect.shared.clients.first(where: { $0.name == name }) {
+                    Connect.shared.revoke(client.id)
+                }
                 // A login saved, as if signed in with: "host|user|password".
                 if let spec = request["vault"] as? String {
                     let parts = spec.split(separator: "|", maxSplits: 2).map(String.init)

@@ -17,6 +17,20 @@ From macOS 27, Chrome, Brave and Edge (and Firefox) keep their folders to themse
 
 From Safari, use Safari's File › Export Browsing Data to File… and choose the zip it makes. Its passwords file is unencrypted, so delete the zip afterwards.
 
+## MCP tools and connected apps
+
+The built-in browser tools run locally. Checking the tool list reads no pages.
+When you add a server for graff, browse saves its URL or command and arguments
+on this Mac in plain text. Leave out tokens and passwords. The server can
+receive the data graff sends to its tools. A local command runs with your Mac
+permissions.
+
+[Connected apps](connected-apps.md) is off by default. An app you pair can
+use the permissions you grant it, including access to pages with your
+sign-ins. The initial choices include seeing tab titles and URLs and acting
+in the app's own pages. Review the checkboxes before connecting. To change
+access or revoke a pairing, open Settings › Agent › Connected apps.
+
 ## Sync, if you switch it on
 
 Sync is off until you switch it on in Settings › Sync. When it's on:

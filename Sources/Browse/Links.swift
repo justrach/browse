@@ -123,9 +123,8 @@ final class Links: NSObject, NSApplicationDelegate {
     ///
     /// Five addresses at launch used to mean five web views built before the
     /// first frame, and a window that took a second to appear instead of a
-    /// third of one. Now the window comes first; the first page goes into
-    /// the blank tab that is already there, and the others fill in behind
-    /// it, a few frames apart, in the order they came.
+    /// third of one. Now the window comes first and the links follow a few
+    /// frames apart, in the order they came.
     @MainActor static weak var browser: Browser?
 
     @MainActor
@@ -140,17 +139,33 @@ final class Links: NSObject, NSApplicationDelegate {
     @MainActor
     static func hand(to browser: Browser) {
         Links.browser = browser
-        deliver = { [weak browser] url in
-            if let command = BrowseScheme.parse(url) {
-                browser?.perform(command)
-                activateBrowserWindow()
-                return
+        deliver = { [weak browser] url in open(url, in: browser) }
+        flush = { [weak browser] in browser?.flushSession() }
+        let early = waiting
+        waiting = []
+        guard let first = early.first else { return }
+        onceShown { [weak browser] in
+            open(first, in: browser)
+            for (n, url) in early.dropFirst().enumerated() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(n + 1)) { [weak browser] in
+                    open(url, in: browser, following: true)
+                }
             }
-            // In a small window of its own, for whoever chose that.
-            if let browser, browser.prefs.littleLinks {
-                LittleWindow.show(url, for: browser)
-                return
-            }
+        }
+    }
+
+    /// A link that launched the app goes where a later click would. Only
+    /// tabs following the first in a batch open in the background.
+    @MainActor
+    private static func open(_ url: URL, in browser: Browser?, following: Bool = false) {
+        if let command = BrowseScheme.parse(url) {
+            browser?.perform(command)
+            if !following { activateBrowserWindow() }
+        } else if let browser, browser.prefs.littleLinks {
+            LittleWindow.show(url, for: browser)
+        } else if following {
+            browser?.open(url, foreground: false, atEnd: true)
+        } else {
             browser?.arrive(url)
             // The window closed with the app still running: the link brings
             // it back, rather than landing in a tab nobody can see. The
@@ -162,27 +177,6 @@ final class Links: NSObject, NSApplicationDelegate {
                 _ = NSApp.delegate?.applicationOpenUntitledFile?(NSApp)
             }
             comeForward()
-        }
-        flush = { [weak browser] in browser?.flushSession() }
-        let early = waiting
-        waiting = []
-        guard let first = early.first else { return }
-        onceShown { [weak browser] in
-            if let command = BrowseScheme.parse(first) {
-                browser?.perform(command)
-            } else {
-                browser?.arrive(first)
-            }
-            comeForward()
-            for (n, url) in early.dropFirst().enumerated() {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(n + 1)) { [weak browser] in
-                    if let command = BrowseScheme.parse(url) {
-                        browser?.perform(command)
-                    } else {
-                        browser?.open(url, foreground: false, atEnd: true)
-                    }
-                }
-            }
         }
     }
 

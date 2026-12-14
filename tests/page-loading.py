@@ -246,6 +246,73 @@ def run(visible):
         until(lambda: active()["title"] == "Sign in", "retry")
         assert not ask("wait", id=kept, seconds=3).get("failure")
         print("PASS Failed callbacks surface in Peek and small windows and clear on retry")
+
+        # Use a regular tab. Tabs made with the bench's "open" command
+        # are deliberately exempt from sleep.
+        article = origin + "/sleep/log-in"
+        ask("ui", arrive=article)
+        until(lambda: "/sleep/form-ready" in site.requests and not active()["loading"], "ordinary page")
+        page = active()["id"]
+        assert ask("sleep", id=page)["said"] == "on screen"
+        ask("eval", id=page, js="document.querySelector('input').focus()")
+        ask("key", id=page, text="draft")
+        assert ask("eval", id=page, js="document.querySelector('input').value")["value"] == "draft"
+        ask("select", id=kept)
+        assert ask("sleep", id=page)["said"] == "holding something typed"
+        ask("eval", id=page, js="document.querySelector('input').value = ''")
+        result = ask("sleep", id=page)
+        assert result["asleep"] and result["said"] == "asleep", result
+        asleep = next(t for t in ask("tabs")["tabs"] if t["id"] == page)
+        assert not asleep["view"] and not asleep["process"], asleep
+        ask("select", id=page)
+        until(lambda: active()["view"] == article and not active()["loading"], "page to wake")
+        assert ask("eval", id=page, js="document.querySelector('input').offsetWidth > 0")["value"]
+        print("PASS Inactive tabs release their web view and wake again, while drafts stay awake")
+
+        # Count reads in the same isolated world as the form relay. Synthetic
+        # clicks on inert content shouldn't walk the input collection.
+        counts = ask("eval", id=page, world="search", js="""(() => {
+          const user = document.querySelector('input');
+          let types = 0, rects = 0;
+          Object.defineProperty(user, 'type', {get() { types++; return 'email' }, configurable: true});
+          const pass = document.createElement('input');
+          pass.type = 'password';
+          pass.getBoundingClientRect = function () {
+            rects++;
+            return Element.prototype.getBoundingClientRect.call(this);
+          };
+          document.body.appendChild(pass);
+          document.body.click();
+          const onClick = types;
+          user.focus();
+          if (!rects) user.dispatchEvent(new FocusEvent('focusin', {bubbles: true}));
+          const onFocus = rects;
+          user.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+          delete user.type;
+          pass.remove();
+          return [onClick, onFocus, rects - onFocus];
+        })()""")["value"]
+        assert counts == [0, 1, 1], counts
+        print("PASS Inert clicks skip input scans and form focus and Enter each measure the password once")
+
+        # After root variable isolation starts, a newly loaded rule using it
+        # must restore normal inheritance. Then repeat to exercise re-arming.
+        for prop in ("--first-motion", "--second-motion"):
+            ask("eval", id=page, js="""(() => {
+              const set = n => document.documentElement.style.setProperty('%s', String(n));
+              set(1);
+              queueMicrotask(() => { set(2); queueMicrotask(() => set(3)); });
+            })()""" % prop)
+            guard = "!!document.getElementById('__browse_root_var_opt')"
+            until(lambda: ask("eval", id=page, js=guard)["value"], "root property isolation")
+            ask("eval", id=page, js="""(() => {
+              const sheet = document.createElement('style');
+              sheet.textContent = 'input { z-index: var(%s); }';
+              document.head.appendChild(sheet);
+            })()""" % prop)
+            until(lambda: not ask("eval", id=page, js=guard)["value"], "stylesheet revalidation")
+            assert ask("eval", id=page, js="getComputedStyle(document.querySelector('input')).zIndex")["value"] == "3"
+        print("PASS Stylesheet watching resumes on demand and restores inherited variables used by new rules")
     finally:
         site.respond.set()
         site.release.set()

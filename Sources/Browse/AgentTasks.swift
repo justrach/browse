@@ -21,6 +21,8 @@ struct AgentTask: Codable, Identifiable, Equatable {
 
 @MainActor
 final class AgentTasks: ObservableObject {
+    static let shared = AgentTasks()
+
     @Published private(set) var all: [AgentTask] = []
     @Published private(set) var trouble: String?
     private let file: URL

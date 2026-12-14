@@ -319,6 +319,15 @@ final class Tab: ObservableObject, Identifiable {
     private var wakeToken: UInt64 = 0
     private var wakeCommitted = false
 
+    private enum PasskeyMode { case browser, extensions, off }
+    private var passkeyMode: PasskeyMode {
+        if FormRelay.passkeysOffered { return .browser }
+        if #available(macOS 15.4, *), carriesExtensions, Extensions.shared.installed.contains(where: \.enabled) {
+            return .extensions
+        }
+        return .off
+    }
+
     private struct ArmedSignature: Equatable {
         let scrollRelay: Bool
         let autoScroll: Bool
@@ -327,7 +336,7 @@ final class Tab: ObservableObject, Identifiable {
         let bench: Bool
         let hoveredLink: Bool
         let windowFullScreen: Bool
-        let passkeysOffered: Bool
+        let passkeys: PasskeyMode
         let css: String
     }
 
@@ -1049,13 +1058,15 @@ final class Tab: ObservableObject, Identifiable {
         static let videoKeys = WKUserScript(source: VideoKeys.script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Web.world)
         static let splitScrollSync = WKUserScript(source: SplitScrollSyncRelay.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Web.world)
         static let benchTiming = WKUserScript(source: "performance.setResourceTimingBufferSize(100000)", injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Web.world)
-        static let imageRelay = WKUserScript(source: ImageRelay.watch, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Web.world)
+        // Both relays need the same isolated world in every frame. Install
+        // them together so embeds pay for a single script evaluation.
+        static let frameRelays = WKUserScript(source: ImageRelay.watch + "\n" + PasskeyRelay.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Web.world)
         static let hoveredLink = WKUserScript(source: HoveredLink.script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient)
         static let windowFullScreenPage = WKUserScript(source: WindowFullScreen.page, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
         static let windowFullScreenBridge = WKUserScript(source: WindowFullScreen.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Web.world)
-        static let withoutPasskeys = WKUserScript(source: FormRelay.withoutPasskeys, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+        static let withoutPasskeys = WKUserScript(source: PasskeyRelay.withoutPasskeys(extensions: false), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+        static let extensionPasskeys = WKUserScript(source: PasskeyRelay.withoutPasskeys(extensions: true), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
         static let passkeyPage = WKUserScript(source: PasskeyRelay.page, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
-        static let passkeyBridge = WKUserScript(source: PasskeyRelay.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Web.world)
         static let webNotificationsPage = WKUserScript(source: WebNotifications.page, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)
     }
 
@@ -1070,7 +1081,7 @@ final class Tab: ObservableObject, Identifiable {
             bench: bench,
             hoveredLink: HoveredLink.on,
             windowFullScreen: WindowFullScreen.on,
-            passkeysOffered: FormRelay.passkeysOffered,
+            passkeys: passkeyMode,
             css: css
         )
         guard armedSignature != signature else { return }
@@ -1088,7 +1099,7 @@ final class Tab: ObservableObject, Identifiable {
         if signature.bench { controller.addUserScript(Scripts.benchTiming) }
         // Google's sign-in card without a white box round it (Frames.swift).
         controller.addUserScript(Scripts.frames)
-        controller.addUserScript(Scripts.imageRelay)
+        controller.addUserScript(Scripts.frameRelays)
         // Only while Settings says so: off, pages get nothing at all.
         if signature.hoveredLink {
             controller.addUserScript(Scripts.hoveredLink)
@@ -1101,12 +1112,11 @@ final class Tab: ObservableObject, Identifiable {
         // functions — and reach Search through a bridge in Search's, off or on:
         // an extension's page script can carry the patch either way (see
         // Passkeys.swift and ExtensionShims.passkeys).
-        if !signature.passkeysOffered {
-            controller.addUserScript(Scripts.withoutPasskeys)
-        } else {
-            controller.addUserScript(Scripts.passkeyPage)
+        switch signature.passkeys {
+        case .browser: controller.addUserScript(Scripts.passkeyPage)
+        case .extensions: controller.addUserScript(Scripts.extensionPasskeys)
+        case .off: controller.addUserScript(Scripts.withoutPasskeys)
         }
-        controller.addUserScript(Scripts.passkeyBridge)
         controller.addUserScript(Scripts.webNotificationsPage)
         guard !css.isEmpty else { return }
         controller.addUserScript(

@@ -96,7 +96,8 @@ struct AgentTaskStateView: View {
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(Palette.ink)
-                .padding(10)
+                .padding(.horizontal, 10)
+                .padding(.vertical, state == .finished ? 3 : 10)
                 .background(Palette.ink.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityElement(children: .contain)
             }
@@ -111,7 +112,7 @@ struct AgentTaskStateView: View {
         case .working: return agent.currentAction
         case .answer, .approval: return agent.asking?.title
         case .interrupted(let why): return why
-        case .finished: return "Ask a follow-up or start a fresh chat."
+        case .finished: return nil
         case .missing: return "Install graff or choose it in Settings › Agent."
         case .signedOut: return "Approve this Mac on codegraff.com to continue."
         case .stopped:
@@ -163,10 +164,6 @@ struct AgentTaskStateView: View {
         case .signedOut: control("Sign in") { agent.signIn() }
         case .finished:
             HStack(spacing: 8) {
-                control("New chat") {
-                    agent.startOver()
-                    focus()
-                }
                 control("Follow up") { focus() }
                 Button { dismissedFinished = true } label: {
                     Image(systemName: "xmark")

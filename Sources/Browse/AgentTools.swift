@@ -14,11 +14,8 @@ import WebKit
 // opens it as a real tab. It can see your tabs too, and read or act in one
 // when asked about it.
 //
-// graff doesn't take tool servers over ACP; it reads them from a .mcp.json
-// in the folder it works in. That folder is Search's (see Agent.folder), so
-// the file is written there, pointing at this server on 127.0.0.1 with a
-// token made fresh each launch. Nothing but this user can read the file,
-// and nothing but a request carrying the token is answered.
+// Browse supplies the server over ACP and in graff's own configuration
+// in Agent.folder. Both point to 127.0.0.1 with a fresh token each launch.
 
 @MainActor
 final class AgentTools: ObservableObject {
@@ -31,6 +28,8 @@ final class AgentTools: ObservableObject {
     private let token = UUID().uuidString + UUID().uuidString
     private var waiting: [CheckedContinuation<Bool, Never>] = []
     private let queue = DispatchQueue(label: "search.agent.tools")
+    @Published private(set) var startupProblem: String?
+    @Published private(set) var advertisedToolCount: Int?
 
     /// graff's own pages, out of sight, oldest first.
     private var pages: [Sheet] = []
@@ -57,11 +56,65 @@ final class AgentTools: ObservableObject {
 
     // MARK: - the server
 
-    /// Listening, and the file that tells graff where, written. False if the
-    /// port couldn't be had — graff then runs with its own tools only.
+    /// A connected app can start the listener on its own. Only announce the
+    /// browser tools to the sidebar once graff's configuration is ready too.
     func start() async -> Bool {
-        guard await listening() else { return false }
-        return announce()
+        guard await listening(), port != nil else { return false }
+        guard announce() else {
+            reportStartup("Browse couldn’t save its MCP configuration.")
+            return false
+        }
+        reportStartup(nil)
+        return true
+    }
+
+    private func reportStartup(_ problem: String?) {
+        let count = problem == nil ? Self.tools.count : nil
+        if advertisedToolCount != count { advertisedToolCount = count }
+        if startupProblem != problem { startupProblem = problem }
+    }
+
+    /// Check the same authenticated loopback route graff uses. No pages are
+    /// touched. Never follow a redirect or consult another app's MCP config.
+    func checkBrowserTools() async throws -> [String] {
+        if advertisedToolCount == nil {
+            guard await start() else {
+                Self.withdraw()
+                throw URLError(.cannotConnectToHost)
+            }
+        }
+        guard let port, let url = URL(string: "http://127.0.0.1:\(port)/mcp") else {
+            throw URLError(.cannotConnectToHost)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.httpBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForResource = 5
+        configuration.connectionProxyDictionary = [:]
+        configuration.httpShouldSetCookies = false
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let (data, response) = try await session.data(for: request, delegate: LocalCheck())
+        guard self.port == port, (response as? HTTPURLResponse)?.statusCode == 200,
+              let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = reply["result"] as? [String: Any],
+              let list = result["tools"] as? [[String: Any]] else { throw URLError(.badServerResponse) }
+        let names = list.compactMap { $0["name"] as? String }
+        guard !names.isEmpty, names.count == advertisedToolCount, Set(names).count == names.count else {
+            throw URLError(.badServerResponse)
+        }
+        return names.sorted()
+    }
+
+    private final class LocalCheck: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
     }
 
     private var passkeysWired = false
@@ -73,9 +126,13 @@ final class AgentTools: ObservableObject {
     func listening() async -> Bool {
         wirePasskeys()
         if port != nil { return true }
-        if listener == nil { listen() }
-        strip()
-        return await withCheckedContinuation { waiting.append($0) }
+        return await withCheckedContinuation { waiter in
+            // Even constructing a listener can fail synchronously.
+            waiting.append(waiter)
+            guard listener == nil else { return }
+            listen()
+            strip()
+        }
     }
 
     private func wirePasskeys() {
@@ -163,30 +220,57 @@ final class AgentTools: ObservableObject {
         parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
         parameters.allowLocalEndpointReuse = true
         guard let listener = try? NWListener(using: parameters) else {
-            settle(false)
+            listenerFailed()
             return
         }
         self.listener = listener
-        listener.newConnectionHandler = { [weak self] connection in
-            self?.serve(connection)
-        }
-        listener.stateUpdateHandler = { [weak self] state in
+        listener.newConnectionHandler = { [weak self, weak listener] connection in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, let listener, self.listener === listener else {
+                    connection.cancel()
+                    return
+                }
+                self.serve(connection)
+            }
+        }
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            Task { @MainActor in
+                guard let self, let listener, self.listener === listener else { return }
                 switch state {
                 case .ready:
-                    self.port = listener.port?.rawValue
-                    self.settle(self.port != nil)
+                    guard let port = listener.port?.rawValue, port != 0 else {
+                        self.listenerFailed()
+                        return
+                    }
+                    self.port = port
+                    self.settle(true)
                 case .failed, .cancelled:
-                    self.listener = nil
-                    self.port = nil
-                    self.settle(false)
+                    self.listenerFailed()
+                case .waiting where self.port != nil:
+                    self.listenerFailed()
                 default:
                     break
                 }
             }
         }
         listener.start(queue: queue)
+        // Network.framework can sit in .waiting indefinitely. A retry may
+        // already have a different listener by the time this timer fires.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak listener] in
+            guard let self, let listener, self.listener === listener, self.port == nil else { return }
+            self.listenerFailed()
+        }
+    }
+
+    private func listenerFailed() {
+        let failed = listener
+        listener = nil
+        port = nil
+        Connect.shared.listenerFailed()
+        failed?.cancel()
+        if advertisedToolCount != nil { Self.withdraw() }
+        reportStartup("Browse couldn’t run its local MCP server.")
+        settle(false)
     }
 
     private func settle(_ ok: Bool) {
@@ -283,13 +367,14 @@ final class AgentTools: ObservableObject {
     /// Nothing to connect to: the lean config says so, and the folder's
     /// .mcp.json goes, so no graff comes knocking on a closed port.
     static func withdraw() {
-        try? FileManager.default.removeItem(at: Agent.folder.appendingPathComponent(".mcp.json"))
+        _ = unlink(Agent.folder.appendingPathComponent(".mcp.json").path)
         _ = write(["mcpServers": [String: Any]()], to: own)
     }
 
     private static func write(_ config: [String: Any], to file: URL) -> Bool {
         guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .withoutEscapingSlashes]) else { return false }
         do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: file, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
             return true
@@ -389,23 +474,28 @@ final class AgentTools: ObservableObject {
             let params = message["params"] as? [String: Any] ?? [:]
             let session = (params["_meta"] as? [String: Any])?["browse/session"] as? String
             guard let owner = AgentTools.owner(caller, session) else { return json(400, ["error": "bad_session"], signed: nonce) }
-            if message["method"] as? String == "tools/call" {
+            var activeURL: URL?
+            let isCall = message["method"] as? String == "tools/call"
+            if isCall {
                 let name = params["name"] as? String ?? ""
                 let scope = Connect.scope(of: name)
                 guard let scope, caller.may(scope) else {
                     return json(403, ["error": "out_of_scope", "tool": name, "scope": scope?.rawValue ?? "none"], signed: nonce)
                 }
+                // Tool discovery and MCP handshakes don't drive a page.
+                let clientPages = pages.filter { $0.owner.hasPrefix(caller.id) }
+                activeURL = clientPages.last?.web.url ?? browser?.active?.address
+                connect.drove(caller, pages: clientPages.count, action: AgentTools.actionLabel(name), url: activeURL)
             }
-            let toolName = (message["method"] as? String == "tools/call") ? (params["name"] as? String) : nil
-            let clientPages = pages.filter { $0.owner.hasPrefix(caller.id) }
-            let activeURL = clientPages.last?.web.url ?? browser?.active?.address
-            connect.drove(caller, pages: clientPages.count, action: toolName.map(AgentTools.actionLabel), url: activeURL)
-            guard let reply = await rpc(message, owner: owner, caller: caller) else {
+            let response = await rpc(message, owner: owner, caller: caller)
+            if isCall {
+                let afterPages = pages.filter { $0.owner.hasPrefix(caller.id) }
+                connect.drove(caller, pages: afterPages.count, action: nil, url: afterPages.last?.web.url ?? activeURL)
+            }
+            guard let reply = response else {
                 // A notification: nothing to say, and that is signed too.
                 return HTTPRequest.reply(202, Data(), headers: ["X-Signature": connect.sign(Data(), nonce: nonce)])
             }
-            let afterPages = pages.filter { $0.owner.hasPrefix(caller.id) }
-            connect.drove(caller, pages: afterPages.count, action: nil, url: afterPages.last?.web.url ?? activeURL)
             if let result = reply["result"] as? [String: Any], let refusal = result[AgentTools.refusal] as? [String: Any] {
                 return json(403, refusal, signed: nonce)
             }
@@ -1235,6 +1325,9 @@ final class AgentTools: ObservableObject {
         let ref = (arguments["page"] as? String ?? "").lowercased()
         let mine = pages.filter { $0.owner == owner }
         if ref == "active" {
+            if caller == nil, browser.agent.waitingForTab {
+                return AgentTools.failed("The user switched tabs. Use the original tab id for this task.")
+            }
             guard let active = browser.active else { return AgentTools.failed("No active tab") }
             if let refused = await refusedTabs(caller) { return refused }
             return await act(TabTarget(tab: active))

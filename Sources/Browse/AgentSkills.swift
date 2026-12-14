@@ -116,6 +116,26 @@ struct DiaSkill: Identifiable, Equatable {
         return String(out.prefix(28))
     }
 
+    /// A trailing $word opens the insertion menu. Ordinary prices, variables
+    /// embedded in a word and text following a completed token stay literal.
+    static func insertion(in text: String) -> (prefix: String, query: String)? {
+        guard let marker = text.lastIndex(of: "$"),
+              marker == text.startIndex || text[text.index(before: marker)].isWhitespace else { return nil }
+        let query = text[text.index(after: marker)...]
+        guard query.first?.isNumber != true,
+              query.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return nil }
+        return (String(text[..<marker]), query.lowercased())
+    }
+
+    static func suggestions(for query: String, customTasks: [AgentTask]) -> [DiaSkill] {
+        let skills = all(customTasks: customTasks)
+        let matches = skills.filter {
+            query.isEmpty || $0.slug.contains(query) || $0.title.localizedCaseInsensitiveContains(query)
+        }
+        let ordered = matches.filter(\.isCustom) + matches.filter { !$0.isCustom }
+        return Array((ordered.filter { $0.slug == query } + ordered.filter { $0.slug != query }).prefix(7))
+    }
+
     /// Expands a leading `/skill [optional extra instructions]` into the full
     /// prompt sent to the agent. Returns `nil` if `text` is not a known skill.
     static func expand(_ text: String, customTasks: [AgentTask]) -> (skill: DiaSkill, prompt: String)? {

@@ -261,6 +261,7 @@ final class AgentEngine {
     private var discoveryTask: Task<[Agent.Backend], Never>?
 
     func invalidateBinaries() {
+        resolvedShell = false
         binaryCache = [:]
         discoveredBackends = []
         discoveryTask?.cancel()
@@ -274,6 +275,7 @@ final class AgentEngine {
             cachedCustomGraff = customGraff
             binaryCache.removeValue(forKey: .graff)
             discoveredBackends = []
+            discoveryTask?.cancel()
             discoveryTask = nil
         }
         if !discoveredBackends.isEmpty { return discoveredBackends }
@@ -294,6 +296,7 @@ final class AgentEngine {
                 }
                 return (shell, map, found)
             }.value
+            guard !Task.isCancelled else { return [] }
             self.cachedShellPath = result.0
             self.resolvedShell = true
             self.binaryCache = result.1
@@ -315,12 +318,32 @@ final class AgentEngine {
 
     // MARK: - Multi-Backend Warm Worker Pool
 
-    /// A parked, already-initialized ACP subprocess ready for 0 ms checkout.
+    /// The process inherits the import policy at launch. A running session
+    /// also remembers the MCP endpoint from its initial handshake.
+    struct Launch: Equatable {
+        let path: String
+        let imports: Bool
+        let servers: [AgentMCPServer]
+        let port: UInt16?
+
+        @MainActor init(_ prefs: Preferences, backend: Agent.Backend) {
+            path = prefs.agentPath
+            imports = prefs.agentAllTools
+            servers = backend == .graff ? prefs.agentMCPServers.filter(\.enabled) : []
+            port = AgentTools.shared.listeningPort
+        }
+
+        var canPrewarm: Bool { !imports && servers.isEmpty }
+    }
+
+    /// A parked, already-initialized ACP subprocess.
     final class WarmWorker {
+        let launch: Launch
         let backend: Agent.Backend
         let pipe: AcpPipe
         let program: URL
         var session: String?
+        var conversation: UUID?
         var models: [Agent.Model] = []
         var model: Agent.Model?
         var effort: Agent.Effort?
@@ -334,7 +357,8 @@ final class AgentEngine {
         /// Callers waiting on an in-flight background pre-warm to finish.
         var waiters: [(Bool) -> Void] = []
 
-        init(backend: Agent.Backend, pipe: AcpPipe, program: URL) {
+        init(backend: Agent.Backend, pipe: AcpPipe, program: URL, launch: Launch) {
+            self.launch = launch
             self.backend = backend
             self.pipe = pipe
             self.program = program
@@ -385,14 +409,24 @@ final class AgentEngine {
 
     /// Immediately checks out a warm, alive worker for `backend` if one is
     /// parked in the pool (0 ms warm time!).
-    func checkout(_ backend: Agent.Backend) -> WarmWorker? {
+    func checkout(_ backend: Agent.Backend, for conversation: UUID?, prefs: Preferences) -> WarmWorker? {
         guard let worker = pool[backend] else { return nil }
+        guard worker.launch == Launch(prefs, backend: backend) else {
+            shutdown(backend: backend)
+            return nil
+        }
         if !worker.isAlive {
             pool.removeValue(forKey: backend)
             return nil
         }
         if worker.ready {
             pool.removeValue(forKey: backend)
+            // A parked session can already contain prompts from another tab.
+            // Only a fresh prewarm is interchangeable between conversations.
+            if let owner = worker.conversation, owner != conversation {
+                worker.pipe.stop()
+                return nil
+            }
             worker.lastUsed = Date()
             return worker
         }
@@ -410,13 +444,13 @@ final class AgentEngine {
     /// spawning the ACP process, running `initialize` + `session/new`, and
     /// caching its live model catalog) so switching to it takes 0 ms.
     func prewarm(backend: Agent.Backend, prefs: Preferences) {
-        guard prefs.usesAgent else { return }
+        // Opening the browser alone must not start third-party servers.
+        guard prefs.usesAgent, Launch(prefs, backend: backend).canPrewarm else { return }
         if let existing = pool[backend], existing.isAlive {
             existing.lastUsed = Date()
             return
         }
         let custom = prefs.agentPath
-        let lean = !prefs.agentAllTools
         let savedModel = prefs.agentModel(for: backend.rawValue)
         let savedEffort = prefs.agentEffort
 
@@ -426,6 +460,8 @@ final class AgentEngine {
                 AgentTools.withdraw()
             }
             guard let resolved = await self.binary(for: backend, customGraff: custom) else { return }
+            let launch = Launch(prefs, backend: backend)
+            guard prefs.usesAgent, launch.canPrewarm, launch.path == custom else { return }
             // Re-check in case another prewarm or foreground start beat us.
             if let existing = self.pool[backend], existing.isAlive { return }
             if backend == .graff { Agent.leaveKuriOut() }
@@ -437,10 +473,10 @@ final class AgentEngine {
             let pipe = AcpPipe(
                 program: resolved.program,
                 arguments: args,
-                environment: Agent.environment(for: resolved.program, path: resolved.shellPath, lean: lean),
+                environment: Agent.environment(for: resolved.program, path: resolved.shellPath, lean: !launch.imports),
                 folder: Agent.folder
             )
-            let worker = WarmWorker(backend: backend, pipe: pipe, program: resolved.program)
+            let worker = WarmWorker(backend: backend, pipe: pipe, program: resolved.program, launch: launch)
             var pending: [Int: (Result<Any, Agent.Failure>) -> Void] = [:]
 
             func sendCall(_ method: String, _ params: [String: Any], then: @escaping (Result<Any, Agent.Failure>) -> Void) {
