@@ -292,6 +292,30 @@ struct PageOverlays: View {
             if let failure = tab.failure {
                 Trouble(message: failure, url: tab.address) { tab.reload() }
                     .transition(.opacity)
+            } else if tab.firstPageStatus == .waiting || tab.firstPageStatus == .renderingSignIn,
+                      let host = tab.address?.host() {
+                HStack(spacing: 9) {
+                    ProgressView().controlSize(.small)
+                    Text(tab.firstPageStatus == .waiting ? "Waiting for \(host)…" : "Loading sign-in…")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.muted)
+                }
+                .padding(.horizontal, 24)
+                .allowsHitTesting(false)
+            } else if tab.firstPageStatus == .emptySignIn {
+                HStack(spacing: 12) {
+                    Text("Sign-in page still blank?")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.ink)
+                    Pill("Try again") { tab.reload(fromOrigin: true) }
+                }
+                .padding(12)
+                .background(Palette.ground, in: Capsule())
+                .overlay(Capsule().strokeBorder(Palette.hairline))
+                .padding(.bottom, 24)
+                .frame(maxHeight: .infinity, alignment: .bottom)
             }
 
             if tab.loading && !tab.isBlank {
@@ -491,6 +515,13 @@ final class StageView: NSView {
             endLiveResize()
             unbackPage()
         }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // SwiftUI may already have laid out this stage before the hosting
+        // view joined its window. In that case settle() deferred the mount.
+        if window != nil, let wanted, wanted.superview == nil { settle() }
     }
 
     override func layout() {
