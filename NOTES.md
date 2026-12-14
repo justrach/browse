@@ -1,3 +1,5 @@
+Sign-in forms that need keyboard focus now open in Little Window. If another app keeps focus, click the window to continue. ⌘R reloads Little Window while it’s in front.
+
 Slow sign-ins now show which site browse is waiting for in both windows. Moving a sign-in into the main window keeps the same request running. If the page comes back empty, you can try again. This update also refreshes the ad and tracker blocking rules.
 
 Sign-in forms no longer stay hidden while a script stalls. Links from other apps bring the page to the front even when Ask fills the window. If a page fails to load in Peek, a small window or another space, you can try again. This update also refreshes the ad and tracker lists and updates CodeGraff naming.
