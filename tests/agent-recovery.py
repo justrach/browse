@@ -154,9 +154,16 @@ def run_checks():
             assert ask("probe")["keys"] == tab[:8].lower()
             ask("ui", agent=True)
             until(lambda: ask("probe")["agent"]["connected"])
-            time.sleep(0.5)
-            requests = [json.loads(line) for line in log.read_text().splitlines()]
-            servers = next(r["params"]["mcpServers"] for r in requests if r.get("method") == "session/new")
+            # The agent can connect before the mock has logged its first session.
+            def new_session():
+                for line in log.read_text().splitlines(keepends=True):
+                    if line.endswith("\n"):
+                        request = json.loads(line)
+                        if request.get("method") == "session/new":
+                            return request
+
+            until(new_session)
+            servers = new_session()["params"]["mcpServers"]
             assert len(servers) == 1 and servers[0]["type"] == "http" and servers[0]["name"] == "browse"
             assert servers[0]["url"].startswith("http://127.0.0.1:")
             assert servers[0]["headers"][0]["name"] == "Authorization"

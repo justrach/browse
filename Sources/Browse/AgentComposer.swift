@@ -267,6 +267,30 @@ struct AgentComposer: View {
 
     // MARK: - the foot
 
+    /// Use the same picker as a typed prefix. Nothing runs until a choice
+    /// is made, and these shortcuts never replace a draft.
+    private func pickerShortcut(_ key: String, _ label: String) -> some View {
+        Button {
+            guard composer.text.isEmpty else { return }
+            slashDismissed = false
+            slashSelection = 0
+            agent.prepareDraft(key)
+            localFocusToken &+= 1
+        } label: {
+            HStack(spacing: 5) {
+                ShortcutBadge(keys: key)
+                Text(label)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Palette.ink.opacity(0.68))
+            }
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(TactilePress())
+        .accessibilityLabel("Show \(label.lowercased())")
+        .help("Show \(label.lowercased())   \(key)")
+    }
+
     private var foot: some View {
         let radius: CGFloat = full ? 18 : 16
         let minH: CGFloat = full ? 48 : 30
@@ -283,6 +307,14 @@ struct AgentComposer: View {
         let isAnyCompletionOpen = isSlashOpen || isMentionOpen
 
         return VStack(alignment: .leading, spacing: 8) {
+            if !full, agent.entries.isEmpty, !agent.hasDraft, agent.asking == nil,
+               agent.phase == .ready, agent.passage == nil, composer.editingQueueID == nil {
+                HStack(spacing: 18) {
+                    pickerShortcut("$", "Instructions")
+                    pickerShortcut("/", "Commands")
+                }
+                .padding(.horizontal, 9)
+            }
             if full, agent.pinned == nil, let tab = browser.active, !tab.isBlank, agent.asking == nil {
                 Button { agent.pin(tab) } label: {
                     Label("Attach current page", systemImage: "plus")
@@ -334,7 +366,7 @@ struct AgentComposer: View {
                         if composer.text.isEmpty {
                             Text(prompt)
                                 .font(.system(size: full ? 14.5 : 13.5))
-                                .foregroundStyle(Palette.muted.opacity(0.7))
+                                .foregroundStyle(Palette.ink.opacity(0.65))
                                 .padding(.top, 1)
                                 .allowsHitTesting(false)
                         }
@@ -462,8 +494,13 @@ struct AgentComposer: View {
                 .padding(.top, full ? 12 : 10)
                 .padding(.bottom, 8)
             }
-            .background(dark ? Color.white.opacity(0.05) : Color.white)
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .background {
+                let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+                shape.fill(Palette.ground)
+                    .overlay(shape.fill(Palette.ink.opacity(dark ? 0.05 : 0)))
+                    .shadow(color: .black.opacity(dark ? 0.18 : 0.06), radius: 9, y: 3)
+            }
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(
@@ -471,13 +508,11 @@ struct AgentComposer: View {
                             ? Palette.accent.opacity(0.85)
                             : (editorFocused
                                 ? Palette.accent.opacity(dark ? 0.55 : 0.45)
-                                : (dark ? Color.white.opacity(0.10) : Color.black.opacity(0.10))),
+                                : Palette.ink.opacity(0.15)),
                         lineWidth: imageDropTargeted ? 1.5 : 0.75
                     )
             )
             .onDrop(of: [.image, .fileURL], isTargeted: $imageDropTargeted, perform: handleImageDrop)
-            .shadow(color: .black.opacity(dark ? 0.22 : 0.045), radius: 3, y: 1)
-            .shadow(color: .black.opacity(dark ? 0.20 : 0.055), radius: 14, y: 5)
             .animation(Motion.quick, value: editorFocused)
             .animation(Motion.quick, value: imageDropTargeted)
         }
@@ -491,147 +526,162 @@ struct AgentComposer: View {
         .padding(.bottom, full ? 12 : 14)
     }
 
-    private func slashMenu(matches: [NanoSlashCommand]) -> some View {
-        let inserting = DiaSkill.insertion(in: composer.text) != nil
-        return VStack(alignment: .leading, spacing: 2) {
-            if inserting {
-                Text("Insert instructions")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Palette.muted)
-                    .padding(.horizontal, 9)
-                    .padding(.top, 4)
-            }
-            ForEach(Array(matches.enumerated()), id: \.element.id) { index, cmd in
-                let lit = index == min(slashSelection, max(0, matches.count - 1))
-                Button { acceptSlashCommand(cmd) } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: cmd.icon)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(lit ? Palette.accent : Palette.muted)
-                            .frame(width: 16)
-                        Text(verbatim: inserting ? cmd.name : "/\(cmd.name)")
-                            .font(.system(size: 12, weight: .medium, design: inserting ? .default : .monospaced))
-                            .foregroundStyle(Palette.ink)
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                        Text(cmd.description)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Palette.muted)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 4)
+    /// Keep the editor and send button in view in short windows. Only the
+    /// overflowing list needs its own scroll view and keyboard tracking.
+    private func picker<Rows: View>(selected: Int, @ViewBuilder rows: () -> Rows) -> some View {
+        let content = rows()
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return ViewThatFits(in: .vertical) {
+            content.fixedSize(horizontal: false, vertical: true)
+            ScrollViewReader { proxy in
+                ScrollView { content }
+                    .frame(minHeight: 88, idealHeight: 144, maxHeight: 150)
+                    .onChange(of: selected, initial: true) { _, index in
+                        proxy.scrollTo(index)
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(lit ? Palette.hover : .clear)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(lit ? .isSelected : [])
-                .onHover { over in if over { slashSelection = index } }
             }
         }
         .padding(5)
-        .background(Palette.ground, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(Palette.hairline, lineWidth: 0.75)
-        )
-        .shadow(color: .black.opacity(0.14), radius: 14, y: 4)
+        .background {
+            shape.fill(Palette.ground)
+                .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
+        }
+        .overlay(shape.strokeBorder(Palette.hairline, lineWidth: 0.75))
+    }
+
+    private func slashMenu(matches: [NanoSlashCommand]) -> some View {
+        let inserting = DiaSkill.insertion(in: composer.text) != nil
+        return picker(selected: min(slashSelection, max(0, matches.count - 1))) {
+            VStack(alignment: .leading, spacing: 2) {
+                if inserting {
+                    Text("Insert instructions")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Palette.ink.opacity(0.68))
+                        .padding(.horizontal, 9)
+                        .padding(.top, 4)
+                }
+                ForEach(Array(matches.enumerated()), id: \.element.id) { index, cmd in
+                    let lit = index == min(slashSelection, max(0, matches.count - 1))
+                    Button { acceptSlashCommand(cmd) } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: cmd.icon)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(lit ? Palette.accent : Palette.ink.opacity(0.68))
+                                .frame(width: 16)
+                            Text(verbatim: inserting ? cmd.name : "/\(cmd.name)")
+                                .font(.system(size: 12, weight: .medium, design: inserting ? .default : .monospaced))
+                                .foregroundStyle(Palette.ink)
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                            Text(cmd.description)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Palette.ink.opacity(0.68))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(lit ? Palette.hover : .clear)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .id(index)
+                    .accessibilityAddTraits(lit ? .isSelected : [])
+                    .onHover { over in if over { slashSelection = index } }
+                }
+            }
+        }
     }
 
     private func mentionMenu(items: [AgentMention], selected: Int) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Add tabs, groups or @history")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(Palette.muted.opacity(0.75))
-                .padding(.horizontal, 9)
-                .padding(.top, 4)
-                .padding(.bottom, 2)
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, candidate in
-                let lit = index == selected
-                Button { acceptMentionCandidate(candidate) } label: {
-                    HStack(spacing: 8) {
-                        switch candidate {
-                        case .tab(let tab):
-                            let host: String = {
-                                guard let h = tab.address?.host(), !h.isEmpty else { return "" }
-                                return h.hasPrefix("www.") ? String(h.dropFirst(4)) : h
-                            }()
-                            Mark(icon: tab.icon, letter: tab.monogram, size: 14)
-                            Text(tab.label)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Palette.ink)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            if !host.isEmpty {
-                                Text(host)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Palette.muted)
+        picker(selected: selected) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Add tabs, groups or @history")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Palette.ink.opacity(0.68))
+                    .padding(.horizontal, 9)
+                    .padding(.top, 4)
+                    .padding(.bottom, 2)
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, candidate in
+                    let lit = index == selected
+                    Button { acceptMentionCandidate(candidate) } label: {
+                        HStack(spacing: 8) {
+                            switch candidate {
+                            case .tab(let tab):
+                                let host: String = {
+                                    guard let h = tab.address?.host(), !h.isEmpty else { return "" }
+                                    return h.hasPrefix("www.") ? String(h.dropFirst(4)) : h
+                                }()
+                                Mark(icon: tab.icon, letter: tab.monogram, size: 14)
+                                Text(tab.label)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Palette.ink)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
-                            }
-                        case .group(let group, let members):
-                            let dotColor = Spaces.toned(group.colour ?? 0, dark: scheme == .dark)
-                            Circle()
-                                .fill(dotColor)
-                                .frame(width: 9, height: 9)
-                                .frame(width: 14, height: 14)
-                            Text(group.name)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Palette.ink)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 0)
-                            Text("Add \(members.count) \(members.count == 1 ? "tab" : "tabs")")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(Palette.muted)
-                                .fixedSize()
-                        case .history(let trace):
-                            let host = (trace.url.host() ?? "").replacingOccurrences(of: "www.", with: "")
-                            Image(systemName: "clock")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(Palette.muted)
-                                .frame(width: 14, height: 14)
-                            Text(trace.title.isEmpty ? host : trace.title)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Palette.ink)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            if !host.isEmpty, !trace.title.isEmpty, trace.title != host {
-                                Text(host)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Palette.muted)
+                                if !host.isEmpty {
+                                    Text(host)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Palette.ink.opacity(0.68))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                            case .group(let group, let members):
+                                let dotColor = Spaces.toned(group.colour ?? 0, dark: scheme == .dark)
+                                Circle()
+                                    .fill(dotColor)
+                                    .frame(width: 9, height: 9)
+                                    .frame(width: 14, height: 14)
+                                Text(group.name)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Palette.ink)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
+                                Spacer(minLength: 0)
+                                Text("Add \(members.count) \(members.count == 1 ? "tab" : "tabs")")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(Palette.ink.opacity(0.68))
+                                    .fixedSize()
+                            case .history(let trace):
+                                let host = (trace.url.host() ?? "").replacingOccurrences(of: "www.", with: "")
+                                Image(systemName: "clock")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(Palette.ink.opacity(0.68))
+                                    .frame(width: 14, height: 14)
+                                Text(trace.title.isEmpty ? host : trace.title)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Palette.ink)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                if !host.isEmpty, !trace.title.isEmpty, trace.title != host {
+                                    Text(host)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Palette.ink.opacity(0.68))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(lit ? Palette.hover : .clear)
+                        )
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(lit ? Palette.hover : .clear)
-                    )
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .id(index)
+                    .accessibilityAddTraits(lit ? .isSelected : [])
+                    .accessibilityLabel(mentionLabel(candidate))
+                    .onHover { over in if over { mentionSelection = index } }
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(lit ? .isSelected : [])
-                .accessibilityLabel(mentionLabel(candidate))
-                .onHover { over in if over { mentionSelection = index } }
             }
         }
-        .padding(5)
-        .background(Palette.ground, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(Palette.hairline, lineWidth: 0.75)
-        )
-        .shadow(color: .black.opacity(0.14), radius: 14, y: 4)
     }
 
     private func mentionLabel(_ candidate: AgentMention) -> String {

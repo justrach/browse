@@ -161,11 +161,11 @@ struct AgentMCPPanel: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if paired {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Palette.ink.opacity(0.72))
-                        .accessibilityLabel("Saved pairing")
-                        .help("Saved pairing")
+                    let state = connect.pairingState
+                    state.icon
+                        .font(.system(size: 12, weight: .medium))
+                        .accessibilityLabel("Saved pairing, \(state.rawValue)")
+                        .help("Saved pairing · \(state.rawValue)")
                 } else if count > 0 {
                     Text("\(count)").monospacedDigit().font(.system(size: 12))
                         .foregroundStyle(Palette.ink.opacity(0.7))
@@ -214,16 +214,23 @@ private struct MCPBrowserTools: View {
                         ProgressView().controlSize(.small)
                         Text("Checking browser tools…")
                     } else if problem {
-                        Image(systemName: "exclamationmark.triangle").foregroundStyle(Palette.unsafe)
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(Palette.unsafe).accessibilityHidden(true)
                         Text(tools.startupProblem ?? "Couldn’t load the tool list.")
                             .fixedSize(horizontal: false, vertical: true)
                     } else if !names.isEmpty {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.safe)
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.safe).accessibilityHidden(true)
                         Text("\(names.count) tools available on this Mac")
                     }
                     Spacer(minLength: 4)
                     Button { attempt += 1 } label: {
-                        Label(problem ? "Retry" : "Check again", systemImage: "arrow.clockwise")
+                        if problem {
+                            Label("Retry", systemImage: "arrow.clockwise")
+                        } else {
+                            Label("Check browser tools again", systemImage: "arrow.clockwise")
+                                .labelStyle(.iconOnly)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
+                        }
                     }
                     .buttonStyle(.plain)
                     .disabled(checking)
@@ -372,6 +379,7 @@ private struct MCPBrowserTools: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Palette.ink.opacity(0.62))
                     .frame(width: 12)
+                    .accessibilityHidden(true)
             }
         }
         .padding(.trailing, 4)

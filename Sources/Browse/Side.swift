@@ -843,7 +843,7 @@ struct SideBar: View {
                 }
             }
             today(loose: !looseList.isEmpty)
-            NewTabRow(browser: browser)
+            NewTabRow(browser: browser, shortcut: shortcuts.key(for: .newTab)?.display)
                 .padding(.bottom, SideBar.gap)
             loose(
                 tabs: looseList,
@@ -925,7 +925,7 @@ struct SideBar: View {
         return HStack(spacing: 6) {
             Text(label)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Palette.muted.opacity(0.68))
+                .foregroundStyle(Palette.ink.opacity(0.64))
                 .lineLimit(1)
                 .padding(.leading, 10)
             Rectangle()
@@ -1056,14 +1056,8 @@ private struct PinSquare: View {
         Group {
             if editingPin {
                 PinField(browser: browser, tab: tab)
-            } else if showsIcon, let icon = tab.icon {
-                // In full colour asleep or awake: a pinned tile is mostly
-                // asleep, and a row of faded icons reads as switched off.
-                Mark(icon: icon, letter: tab.pin ?? "", size: scale * 16 / 34, dim: false)
             } else {
-                Text(tab.pin ?? "")
-                    .font(.system(size: scale * 12 / 34, weight: .medium))
-                    .foregroundStyle((live ? Palette.ink : Palette.muted).opacity(tab.asleep ? 0.45 : 1))
+                Mark.pin(tab, browser: browser, showsIcon: showsIcon, live: live, size: scale * 16 / 34)
             }
         }
         .frame(width: scale * 16 / 34, height: scale * 16 / 34)
@@ -1091,7 +1085,7 @@ private struct PinSquare: View {
         .overlay { MiddleClick { browser.close(tab) } }
         .onHover { hovering = $0 }
         .contextMenu { TabMenu(browser: browser, tab: tab, close: { browser.close(tab) }) }
-        .help(tab.label)
+        .help(tab.asleep ? "\(tab.label) — Sleeping" : tab.label)
         .animation(Motion.quick, value: hovering)
         .transition(.scale(scale: 0.8).combined(with: .opacity))
     }
@@ -1100,26 +1094,32 @@ private struct PinSquare: View {
 /// Arc-style "+ New Tab" action row tucked cleanly at the top of Today's tabs.
 private struct NewTabRow: View {
     let browser: Browser
+    let shortcut: String?
     @State private var hovering = false
 
     var body: some View {
         Button { browser.newTab() } label: {
             HStack(spacing: 9) {
                 Image(systemName: "plus")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(hovering ? Palette.ink.opacity(0.85) : Palette.muted.opacity(0.82))
+                    .font(.system(size: 12, weight: .medium))
                     .frame(width: 16, height: 16)
                 Text("New Tab")
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(hovering ? Palette.ink.opacity(0.9) : Palette.muted.opacity(0.85))
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                    .fixedSize()
                 Spacer(minLength: 4)
-                if hovering {
-                    Text("⌘T")
-                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(Palette.muted.opacity(0.75))
-                        .transition(.opacity)
+                if let shortcut {
+                    ViewThatFits(in: .horizontal) {
+                        Text(shortcut)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Palette.ink.opacity(0.64))
+                            .fixedSize()
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .accessibilityHidden(true)
                 }
             }
+            .foregroundStyle(Palette.ink.opacity(hovering ? 1 : 0.74))
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: SideBar.row)
@@ -1131,7 +1131,8 @@ private struct NewTabRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .chromeTooltip("New Tab   ⌘T", edge: .trailing)
+        .accessibilityLabel("New Tab")
+        .chromeTooltip("New Tab" + (shortcut.map { "   \($0)" } ?? ""), edge: .trailing)
         .animation(Motion.quick, value: hovering)
     }
 }
@@ -1170,8 +1171,8 @@ private struct SideRow: View {
                 TabAddressField(browser: browser)
                     .frame(height: 16)
             } else {
-                if showsIcon, !tab.isBlank {
-                    Mark(icon: tab.icon, letter: tab.monogram, size: 16, dim: tab.asleep)
+                if showsIcon {
+                    Mark.site(tab, size: 16)
                 }
                 if tab.bench {
                     // A script's tab, not yours.
