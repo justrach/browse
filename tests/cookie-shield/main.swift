@@ -9,7 +9,7 @@ struct CookieShieldTests {
         }
     }
 
-    static func main() {
+    static func main() throws {
         guard let spec = CookieShield.spec else {
             fputs("FAIL: CookieShield.spec must build\n", stderr)
             exit(1)
@@ -22,6 +22,8 @@ struct CookieShieldTests {
         }
         check(rules.count == CookieShield.thirdPartyPatterns.count + 1, "unexpected rule count \(rules.count)")
 
+        check(data == (try? JSONSerialization.data(withJSONObject: rules, options: .sortedKeys)),
+              "dictionary order must not affect the compiled rule cache key")
         var sawCosmetic = false
         for rule in rules {
             guard let trigger = rule["trigger"] as? [String: Any],
@@ -49,5 +51,6 @@ struct CookieShieldTests {
         }
         check(sawCosmetic, "missing cosmetic display-none rule")
         print("All CookieShield rule validation tests passed (\(rules.count) rules).")
+        try checkCosmetics()
     }
 }

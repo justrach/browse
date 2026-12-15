@@ -78,33 +78,80 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
       // The collection stays current when the page adds or removes fields.
       var liveInputs = document.getElementsByTagName('input');
 
-      // Only check types here. The next turn may change which fields are visible.
-      function hasPasswordInput() {
-        for (var i = 0; i < liveInputs.length; i++) {
-          if (liveInputs[i].type === 'password') return true;
+      // A click, focus and Enter can each walk the same fields. Reuse only
+      // a finding of no password inputs, until a mutation or a short timeout.
+      var emptyTimer = null;
+      var changes = new MutationObserver(forgetEmpty);
+      function forgetEmpty() {
+        changes.disconnect();
+        clearTimeout(emptyTimer);
+        emptyTimer = null;
+      }
+      function needsScan() {
+        // Synchronous edits can precede the observer callback. A deletion
+        // cannot introduce a password. Check only the inserted branches,
+        // falling back to the live list for batch renders or type changes.
+        var records = changes.takeRecords();
+        var password = 'input[type="password" i]';
+        if (records.length > 8) return true;
+        for (var i = 0; i < records.length; i++) {
+          var record = records[i];
+          if (record.type === 'attributes' || record.addedNodes.length > 8) return true;
+          for (var j = 0; j < record.addedNodes.length; j++) {
+            var node = record.addedNodes[j];
+            // Named controls can shadow nodeType and methods on their form.
+            if (typeof node.nodeType !== 'number') return true;
+            if (node.nodeType === 1 && (Element.prototype.matches.call(node, password) ||
+                Element.prototype.querySelector.call(node, password))) return true;
+          }
         }
         return false;
       }
+      function stillEmpty() {
+        if (emptyTimer === null) return false;
+        if (!needsScan()) return true;
+        forgetEmpty();
+        return false;
+      }
+      function passwordInput(visible, interactive) {
+        if (stillEmpty()) return null;
+        var count = liveInputs.length;
+        var hidden = false;
+        for (var i = 0; i < count; i++) {
+          var b = liveInputs[i];
+          if (b.type !== 'password') continue;
+          if (!visible) return b;
+          var r = b.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) return b;
+          hidden = true;
+        }
+        // Never cache a visibility result. A hidden password can become
+        // visible through CSS alone, without any change to the inputs.
+        // On small forms, wait for repeated activity or a sign-in that's
+        // still settling. Large sheets benefit from the first focus onward.
+        if (interactive && !hidden && (count >= 64 || (count > 1 && (told || clickTimer)))) {
+          changes.observe(document, {subtree: true, childList: true, attributeFilter: ['type']});
+          emptyTimer = setTimeout(forgetEmpty, 600);
+        }
+        return null;
+      }
+
+      // Discovery does not need to find a username or inspect its label.
+      function hasPassword() { return !!passwordInput(true, false); }
 
       // The password box, and the last box before it that could hold a name.
-      function pair() {
-        if (!liveInputs.length) return null;
-        var pass = null;
-        for (var p = 0; p < liveInputs.length; p++) {
-          var b = liveInputs[p];
-          if (b.type !== 'password') continue;
-          var r = b.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) { pass = b; break; }
-        }
+      function pair(interactive) {
+        var pass = passwordInput(true, interactive);
         if (!pass) return null;
         var scope = pass.form || (pass.closest && pass.closest('form')) || document;
-        var all = scope === document ? liveInputs : scope.querySelectorAll('input');
+        var all = scope === document ? liveInputs : Element.prototype.querySelectorAll.call(scope, 'input');
         function caption(el) {
           var up = el;
           for (var k = 0; up && k < 3; k++, up = up.parentElement) {
             var before = up.previousElementSibling;
             if (!before) continue;
-            if (before.matches('input, select, textarea, button') || before.querySelector('input, select, textarea, button')) return '';
+            var controls = 'input, select, textarea, button';
+            if (Element.prototype.matches.call(before, controls) || Element.prototype.querySelector.call(before, controls)) return '';
             var said = (before.textContent || '').replace(/\\s+/g, ' ').trim();
             return said.length <= 40 ? said.toLowerCase() : '';
           }
@@ -175,7 +222,7 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
         },
         // Whether there is still a sign-in on the page. Asked after a
         // password went out, to tell a sign-in that took from one refused.
-        hasPassword: function () { return !!pair(); }
+        hasPassword: hasPassword
       };
 
       // What is in the boxes when they are sent. Said every time — a click
@@ -196,21 +243,24 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
         if (e.key !== 'Enter') return;
         var el = document.activeElement;
         if (!el || (el.tagName || '').toLowerCase() !== 'input') return;
-        var both = pair();
+        var both = pair(true);
         if (both && (el === both.pass || el === both.user)) offer(both);
       }, true);
       // Plenty of sign-in buttons aren't in a form and never fire submit.
       var clickTimer = null;
       document.addEventListener('click', function (e) {
+        if ((clickTimer || told) && stillEmpty()) return;
         var el = e.target;
         if (!el || !el.closest) return;
         // Most clicks cannot submit a password or reveal a sign-in form.
         // Check the target before reading the page's live input collection.
-        var action = el.closest('button, input[type="submit"], [role="button"], a, [role="link"]');
+        var button = el.localName === 'button';
+        var action = button ? el : el.closest('button, input[type="submit"], [role="button"], a, [role="link"]');
         if (!action) return;
-        var submit = action.closest('button, input[type="submit"], [role="button"]');
+        var submit = button || action.closest('button, input[type="submit"], [role="button"]');
         if (!submit && (told || clickTimer)) return;
-        if (hasPasswordInput()) {
+        // A click can change visibility before the next turn. Avoid layout here.
+        if (passwordInput(false, true)) {
           if (submit) setTimeout(offerCurrent, 0);
           return;
         }
@@ -221,9 +271,7 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
 
       var told = false;
       var observing = false;
-      // Only observe DOM mutations while a login form is actively on screen
-      // (`told === true`), disconnecting immediately when it settles — zero
-      // MutationObserver work during infinite scrolling on heavy SPAs.
+      // Track the lifetime of an announced login form only while on screen.
       var settling = null;
       var scanTimer = null;
       var observer = new MutationObserver(function () {
@@ -246,7 +294,7 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
         window.webkit.messageHandlers.officeForms.postMessage({ kind: 'form' });
       }
       function tell() {
-        if (!told && pair()) announceForm();
+        if (!told && hasPassword()) announceForm();
       }
       if (document.readyState === 'complete') { tell(); }
       else { window.addEventListener('load', tell); }
@@ -257,12 +305,12 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
       function scanMutation() {
         scanTimer = null;
         if (!told) return;
-        if (pair()) return;
+        if (hasPassword()) return;
         told = false;
         stopSettled();
         clearTimeout(settling);
         settling = setTimeout(function () {
-          if (pair()) {
+          if (hasPassword()) {
             told = true;
             watchSettled();
             return;
@@ -306,7 +354,7 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
       function caret(scrolled) {
         var el = document.activeElement;
         var isInput = !!(el && (el.tagName || '').toLowerCase() === 'input');
-        var both = isInput ? pair() : null;
+        var both = isInput ? pair(true) : null;
         if (!told && both) announceForm();
         var rect = null;
         var passwords = !!(both && (el === both.user || el === both.pass));
@@ -327,7 +375,9 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
         }
         var typing = editable(el);
         var now = typing + (rect ? ' ' + passwords + ' ' + rect.x + ' ' + rect.y + ' ' + rect.w + ' ' + rect.h : '');
-        if (scrolled === true && now === said) return;
+        // The native side needs a new anchor when a sign-in field regains
+        // focus. Ordinary fields only need to report changes in typing state.
+        if ((scrolled === true || !rect) && now === said) return;
         said = now;
         window.webkit.messageHandlers.officeForms.postMessage({
           kind: 'focus',
@@ -375,12 +425,22 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
         });
 
       var lastActive = null;
+      var caretTimer = null;
+      function checkCaretSoon() {
+        if (caretTimer !== null) return;
+        caretTimer = setTimeout(function () { caretTimer = null; caret(); }, 0);
+      }
+      // A restored document keeps its JavaScript state, but navigation
+      // clears the tab's native typing state.
+      window.addEventListener('pageshow', function (e) {
+        if (e.persisted) { said = null; caret(); }
+      });
       document.addEventListener('focusin', caret, true);
-      document.addEventListener('focusout', function () { setTimeout(caret, 0); }, true);
+      document.addEventListener('focusout', checkCaretSoon, true);
       document.addEventListener('mouseup', function () {
         if (document.activeElement === lastActive && !trackingRect) return;
         lastActive = document.activeElement;
-        setTimeout(caret, 0);
+        checkCaretSoon();
       }, true);
       caret();
     })();

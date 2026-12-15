@@ -71,7 +71,8 @@ enum CookieShield {
                 "selector": cosmeticSelectors.joined(separator: ", "),
             ],
         ])
-        guard let data = try? JSONSerialization.data(withJSONObject: rules),
+        // Keep the digest used for WebKit's compiled list stable across launches.
+        guard let data = try? JSONSerialization.data(withJSONObject: rules, options: .sortedKeys),
               let json = String(data: data, encoding: .utf8)
         else { return nil }
         let digest = SHA256.hash(data: data).prefix(6).map { String(format: "%02x", $0) }.joined()

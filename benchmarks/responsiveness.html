@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Browse performance lab</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 24px auto; width: 800px; background: #f5f5f4; color: #212327; font: 15px system-ui }
+  header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 14px }
+  h1 { font-size: 19px; letter-spacing: -.5px; margin: 0 }
+  output { color: #464f59 }
+  main, iframe { display: block; width: 800px; height: 480px; border: 0; overflow: hidden; background: white }
+  main { border-radius: 12px; box-shadow: 0 0 0 1px #0001 }
+  p { padding: 12px 18px }
+</style>
+<header><h1>Browse performance lab</h1><output>Preparing…</output></header>
+<main><p>Keep this window in front until the test finishes.</p></main>
+<script>
+'use strict';
+const stage = document.querySelector('main'), label = document.querySelector('output');
+const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const background = location.pathname.endsWith('/background');
+const samples = {};
+function check(ok, message) { if (!ok) throw new Error(message); }
+
+// Warm up twice. Time the same amount of work, excluding the wait for a frame.
+async function measure(name, work) {
+  const values = [];
+  for (let i = -2; i < 9; ++i) {
+    if (!background) await frame();
+    const start = performance.now();
+    await work();
+    if (i >= 0) values.push(performance.now() - start);
+  }
+  samples[name] = values;
+}
+
+async function cadence(name, update) {
+  const values = [];
+  let last = await frame();
+  for (let i = 0; i < 54; i++) {
+    update(i);
+    const now = await frame();
+    if (i >= 6) values.push(now - last);
+    last = now;
+  }
+  samples[name] = values;
+}
+
+async function sorting() {
+  label.value = 'Sorting records';
+  const data = Array.from({length: 4096}, (_, i) => ({id: i, score: i * 1777 % 4096}));
+  await measure('sort', () => {
+    let sum = 0;
+    for (let i = 0; i < 36; ++i) {
+      const rows = data.slice().sort((a, b) => (a.score ^ i) - (b.score ^ i));
+      sum += rows[i].id + rows[4095 - i].score;
+    }
+    check(sum === 36 * 4095, 'Incorrect sort');
+  });
+}
+
+// Like web app suites that run inside frames, keep this DOM separate from the
+// browser's top-level page helpers. Each filter forces the final layout.
+async function listing() {
+  label.value = 'Filtering an embedded list';
+  const embed = document.createElement('iframe');
+  const ready = new Promise(resolve => embed.onload = resolve);
+  embed.srcdoc = '<style>body{margin:0;font:14px system-ui}article{display:flex;justify-content:space-between;' +
+    'padding:8px 16px;border-bottom:1px solid #eee}b{color:#286147}article[hidden]{display:none}</style><body>';
+  stage.replaceChildren(embed);
+  await ready;
+  const root = embed.contentDocument.body;
+  const html = Array.from({length: 500}, (_, i) =>
+    '<article><span>Order ' + (1300 + i) + '</span><b>' + (i % 2 ? 'Packed' : 'In transit') + '</b></article>').join('');
+  await measure('list', () => {
+    root.innerHTML = html;
+    const rows = Array.from(root.children);
+    const height = root.offsetHeight;
+    for (let i = 0; i < 4; i++) {
+      rows.forEach((row, j) => { row.hidden = (i + j) % 4 === 0; });
+      check(root.offsetHeight > 480 && root.offsetHeight < height, 'Filter did not change layout');
+    }
+    check(rows.length === 500 && !rows[0].hidden && rows[1].hidden, 'Incorrect filter');
+  });
+}
+
+// Buttons update their own row. A dense sheet and a long document with few
+// controls exercise different costs for browser features like form detection.
+async function editing(dense) {
+  label.value = dense ? 'Updating an editable grid' : 'Updating a long document';
+  const area = document.createElement('section');
+  area.innerHTML = '<style>section{font:14px system-ui}section div{display:flex;align-items:center;gap:18px;' +
+    'height:40px;border-bottom:1px solid #eee;padding:0 18px}section input{flex:1;font:inherit;border:0}' +
+    'section button{color:#264836;background:#e9f4ed;border:0;border-radius:5px;padding:5px 12px}</style>' +
+    Array.from({length: dense ? 512 : 24}, (_, i) =>
+      '<div><span>' + (i+1) + '</span><input value="Draft ' + (i+1) + '"><button>Revise</button></div>').join('') +
+    (dense ? '' : '<article><b>Order</b><span>Ready</span></article>'.repeat(3000));
+  stage.replaceChildren(area);
+  const buttons = area.querySelectorAll('button');
+  let edits = 0;
+  area.onclick = e => { e.target.previousElementSibling.value = 'Revision ' + ++edits; };
+  const count = dense ? 1152 : 3456;
+  await measure(dense ? 'grid' : 'document', () => {
+    const before = edits;
+    for (let i = 0; i < count; ++i) buttons[(i * 7) % buttons.length].click();
+    check(area.offsetHeight > 480 && edits === before + count, 'Lost an edit');
+  });
+  if (!dense) return;
+  // Unlike value-only edits, replacing rows invalidates live DOM collections.
+  label.value = 'Reordering a changing grid';
+  area.onclick = e => {
+    const row = e.target.parentElement;
+    row.firstChild.textContent = String(++edits);
+    area.appendChild(row);
+  };
+  await measure('reorder', () => {
+    const before = edits;
+    for (let i = 0; i < 192; ++i) buttons[i].click();
+    check(area.offsetHeight > 480 && edits === before + 192 &&
+          area.lastChild === buttons[191].parentElement, 'Lost a row');
+  });
+}
+
+async function motion() {
+  label.value = 'Scrolling and updating a chart';
+  const board = document.createElement('section');
+  board.style.cssText = 'height:480px;overflow:auto';
+  board.innerHTML = Array.from({length: 256}, (_, i) =>
+    '<div style="height:20px;padding:3px 0"><div style="height:14px;border-radius:0 4px 4px 0;' +
+    'background:hsl(' + (170 + i % 60) + ' 40% 45%);width:' + (100 + (i * 173) % 600) + 'px"></div></div>').join('');
+  stage.replaceChildren(board);
+  await cadence('motion', i => {
+    board.scrollTop = i * 20;
+    for (let j = i; j < i + 24; ++j) {
+      board.children[j].firstChild.style.transform = 'translateX(' + (i + j) % 40 + 'px)';
+    }
+  });
+  check(board.scrollTop === 1060, 'Scroll did not complete');
+}
+
+// End-to-end queue time, including JS submission and completion. Compile the
+// pipeline once, fence every batch and read back two lanes outside the timer.
+async function compute() {
+  label.value = 'Checking WebGPU';
+  if (!navigator.gpu) return 'no API';
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) return 'no adapter';
+  const device = await adapter.requestDevice();
+  try {
+    const size = 512 * 512 * 4;
+    const data = device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
+    const module = device.createShaderModule({code:
+      '@group(0) @binding(0) var<storage, read_write> outData: array<u32>;' +
+      '@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3<u32>) {' +
+      'var x = id.x; for (var j = 0u; j < 128u; j++) {' +
+      'x = ((x ^ (x >> 13u)) * 1664525u) + 1013904223u; } outData[id.x] = x; }'});
+    const pipeline = await device.createComputePipelineAsync({layout: 'auto', compute: {module, entryPoint:'main'}});
+    const group = device.createBindGroup({layout: pipeline.getBindGroupLayout(0),
+      entries: [{binding: 0, resource: {buffer: data}}]});
+    function submit() {
+      const commands = device.createCommandEncoder();
+      const pass = commands.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, group);
+      pass.dispatchWorkgroups(size / 4 / 64);
+      pass.end();
+      device.queue.submit([commands.finish()]);
+    }
+    await measure('webgpu', async () => {
+      for (let i = 0; i < 12; ++i) {
+        submit();
+        await device.queue.onSubmittedWorkDone();
+      }
+    });
+    await verify(data, size);
+    // Submit the same twelve independent jobs. Change only how often
+    // JavaScript waits for the GPU, keeping this result separate.
+    const clear = device.createCommandEncoder();
+    clear.clearBuffer(data);
+    device.queue.submit([clear.finish()]);
+    await measure('queued', async () => {
+      for (let i = 0; i < 12; ++i) submit();
+      await device.queue.onSubmittedWorkDone();
+    });
+    await verify(data, size);
+    return 'verified';
+  } finally { device.destroy(); }
+
+  async function verify(data, size) {
+    const read = device.createBuffer({size: 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+    const commands = device.createCommandEncoder();
+    commands.copyBufferToBuffer(data, 0, read, 0, 4);
+    commands.copyBufferToBuffer(data, size - 4, read, 4, 4);
+    device.queue.submit([commands.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const actual = new Uint32Array(read.getMappedRange());
+    for (const [lane, index] of [0, size / 4 - 1].entries()) {
+      let x = index;
+      for (let i = 0; i < 128; ++i) x = (Math.imul(x ^ (x >>> 13), 1664525) + 1013904223) >>> 0;
+      check(actual[lane] === x, 'Incorrect GPU result');
+    }
+    read.unmap();
+    read.destroy();
+  }
+}
+
+// Move actual DOM focus so the browser must update its editing state.
+// Keep layout and scrolling independent from the other grid workloads.
+async function moveFocus() {
+  label.value = 'Moving between fields';
+  const sheet = document.createElement('section');
+  sheet.innerHTML = '<input aria-label="Item" autocomplete="off">'.repeat(512);
+  stage.replaceChildren(sheet);
+  const fields = sheet.querySelectorAll('input');
+  let moves = 0;
+  sheet.addEventListener('focusin', () => ++moves);
+  await measure('focus', () => {
+    const before = moves;
+    for (let i = 0; i < 128; ++i) fields[i].focus({preventScroll:true});
+    check(moves === before + 128 && document.activeElement === fields[127], 'Lost a focus change');
+  });
+}
+
+async function run() {
+  const focused = () => !document.hidden && document.hasFocus();
+  if (!background) {
+    await sleep(600);
+    check(focused(), 'Window did not take focus');
+  }
+  const hidden = document.hidden;
+  const viewport = [innerWidth, innerHeight, devicePixelRatio];
+  check(innerWidth >= 800 && innerHeight >= stage.getBoundingClientRect().bottom, 'Window too small ' + viewport);
+  let reason;
+  const interrupted = e => {
+    reason ||= e.type;
+    // A hidden page may never get another animation callback.
+    report({error: 'Interrupted by ' + reason});
+  };
+  document.addEventListener('visibilitychange', interrupted);
+  window.addEventListener('resize', interrupted);
+  if (!background) {
+    window.addEventListener('blur', interrupted);
+    await cadence('idle', () => {});
+  }
+  await sorting();
+  await listing();
+  await editing(true);
+  await editing(false);
+  if (!background) await motion();
+  const gpu = await compute();
+  if (!background) await moveFocus();
+  check(!reason && (background || focused()) && document.hidden === hidden && devicePixelRatio === viewport[2],
+        'Interrupted by ' + (reason || 'focus or scale change'));
+  label.value = 'Complete';
+  return {viewport, hidden, gpu, samples};
+}
+
+let reported = false;
+function report(result) {
+  if (reported) return;
+  reported = true;
+  if (result.error) label.value = result.error;
+  return fetch(location.href, {method:'POST', body:JSON.stringify(result), keepalive:true});
+}
+// Start after document-end browser helpers are installed, even without rAF.
+window.addEventListener('load', () => run().catch(e => ({error: String(e)})).then(report));
+</script>
+</html>

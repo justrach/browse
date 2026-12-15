@@ -45,6 +45,7 @@ enum Frames {
       const STYLE_ID = '__browse_root_var_opt';
       const lastValues = new Map();
       const bursts = new Map();
+      const candidates = new Set();
       const decided = new Set();
       const isolated = new Set();
       const watched = new Set();
@@ -120,23 +121,31 @@ enum Frames {
         cachedCssText = parts.join('\n');
       }
 
-      function isReferenced(prop, targets) {
-        if (hasPendingLinkSheets()) return true;
-        if (currentSheetSig() !== sheetSig || cachedCssText === null) scanAllCSS();
-        if (hasUnreadable || cachedCssText === null) return true;
-        const esc = prop.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
-        const varRe = new RegExp('var\\(\\s*' + esc + '\\s*[,)]');
-        if (varRe.test(cachedCssText)) return true;
-        const propRe = new RegExp('@property\\s+' + esc + '(?![a-zA-Z0-9_-])');
-        if (propRe.test(cachedCssText)) return true;
-        const styled = document.querySelectorAll('[style]');
-        for (let i = 0; i < styled.length; i++) {
-          const el = styled[i];
-          if (targets.has(el)) continue;
-          const txt = el.getAttribute('style');
-          if (txt && txt.indexOf(prop) !== -1 && varRe.test(txt)) return true;
+      // Several root variables can change together in one frame. Check all
+      // candidates against the same sheets and read each inline style once.
+      function unreferenced(props, refresh = false) {
+        const safe = new Map();
+        if (refresh || currentSheetSig() !== sheetSig || cachedCssText === null) scanAllCSS();
+        if (hasUnreadable || cachedCssText === null) return safe;
+        for (const prop of props) {
+          const esc = prop.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+          const varRe = new RegExp('var\\(\\s*' + esc + '\\s*[,)]');
+          if (varRe.test(cachedCssText)) continue;
+          const propRe = new RegExp('@property\\s+' + esc + '(?![a-zA-Z0-9_-])');
+          if (!propRe.test(cachedCssText)) safe.set(prop, varRe);
         }
-        return false;
+        if (!safe.size) return safe;
+        const styled = document.querySelectorAll('[style]');
+        for (let i = 0; i < styled.length && safe.size; i++) {
+          const el = styled[i];
+          if (watched.has(el)) continue;
+          const txt = el.getAttribute('style');
+          if (!txt || !txt.includes('var(')) continue;
+          for (const [prop, re] of safe) {
+            if (txt.includes(prop) && re.test(txt)) safe.delete(prop);
+          }
+        }
+        return safe;
       }
 
       // Most pages never need isolation. Until one does, let them change
@@ -218,23 +227,17 @@ enum Frames {
               continue;
             }
             b.count++;
-            if (b.count < 2) continue;
-            if (hasPendingLinkSheets()) continue;
-            decided.add(name);
-            if (!isReferenced(name, watched)) {
-              isolated.add(name);
-              rebuildStyle();
-            }
+            if (b.count >= 2) candidates.add(name);
           }
         }
       }
 
       function revalidate() {
         if (isolated.size === 0) return;
-        scanAllCSS();
+        const safe = hasPendingLinkSheets() ? new Map() : unreferenced(isolated, true);
         let changed = false;
-        for (const p of Array.from(isolated)) {
-          if (isReferenced(p, watched)) {
+        for (const p of isolated) {
+          if (!safe.has(p)) {
             isolated.delete(p);
             changed = true;
           }
@@ -249,6 +252,7 @@ enum Frames {
           // Each record sees the final inline style. Only html and body
           // are observed, so at most two distinct targets need inspection.
           let first;
+          candidates.clear();
           for (let i = 0; i < records.length; i++) {
             const target = records[i].target;
             if (target === first) continue;
@@ -256,6 +260,12 @@ enum Frames {
             if (first) break;
             first = target;
           }
+          if (!candidates.size || hasPendingLinkSheets()) return;
+          for (const name of candidates) decided.add(name);
+          const safe = unreferenced(candidates);
+          if (!safe.size) return;
+          for (const name of safe.keys()) isolated.add(name);
+          rebuildStyle();
         });
         function watch(el) {
           if (!el || watched.has(el)) return;

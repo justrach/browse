@@ -6,6 +6,13 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Improved
+
+- Browse skips repeated checks of unchanged fields as you type and move between inputs.
+- Updating a recent page title no longer requires scanning your entire history.
+- Browse groups compatible ad filters and reuses unchanged ad and cookie banner rules across launches. This release also updates EasyList and EasyPrivacy.
+- Embedded frames skip unnecessary extension checks. Pages that animate several CSS variables at once now share a single scan for inline styles.
+
 ## 1.16.0 — 14 December 2026
 
 ### Added
