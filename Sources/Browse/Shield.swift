@@ -8,7 +8,7 @@ import WebKit
 // is made and before a stylesheet is applied, so this costs nothing at run time
 // in the way a JavaScript blocker does.
 //
-// Three lists. A short one of our own, compiled at every launch in a moment,
+// Three lists. A short one of our own, restored or compiled first,
 // so blocking starts with the first page. Then EasyList and EasyPrivacy, as
 // ./shield-lists converts them and the app carries them (Resources/Shield): one
 // list of what's never fetched, one of what's hidden. Those are 130,000 rules,
@@ -257,7 +257,9 @@ final class Shield: ObservableObject {
             "trigger": ["url-filter": ".*", "if-domain": ["*reddit.com"]],
             "action": ["type": "css-display-none", "selector": Shield.reddit.joined(separator: ", ")],
         ])
-        guard let data = try? JSONSerialization.data(withJSONObject: rules),
+        // WebKit indexes compiled rules by the digest below. Dictionary
+        // iteration order varies across launches even when every rule matches.
+        guard let data = try? JSONSerialization.data(withJSONObject: rules, options: .sortedKeys),
               let json = String(data: data, encoding: .utf8)
         else { return nil }
         let digest = SHA256.hash(data: data).prefix(6).map { String(format: "%02x", $0) }.joined()
@@ -341,7 +343,8 @@ final class Shield: ObservableObject {
                 .trimmingCharacters(in: .whitespacesAndNewlines),
               !version.isEmpty
         else { return }
-        // v5 cosmetic list preserves 100% of domain-scoped rules while
+        // v6 batches adjacent simple selectors with the same host exemptions.
+        // As in v5, the list preserves 100% of domain-scoped rules while
         // structurally restricting global (non-`if-domain`) rules to fast,
         // unambiguous, explicitly ad-named `#id`/`.class` selectors (>= 10
         // chars, no `unless-domain` breakage history, no unindexed CSS). This
@@ -351,7 +354,7 @@ final class Shield: ObservableObject {
         // cuts global StyleResolver work ~7.5x.
         let wanted = [
             ("network", "shield-network-\(version)"),
-            ("cosmetic", "shield-cosmetic-v5-\(version)"),
+            ("cosmetic", "shield-cosmetic-v6-\(version)"),
         ]
 
         store.getAvailableContentRuleListIdentifiers { kept in
@@ -409,7 +412,7 @@ final class Shield: ObservableObject {
     ///   `advertis`, etc.), shrinking global rules from ~14,000 to ~1,800.
     /// - Also exempts ultra-heavy hashed-class web apps from global cosmetic
     ///   overhead while keeping all 106k+ network ad/tracker rules active.
-    private nonisolated static func pruneSlowGlobalCosmetics(_ data: Data) -> String? {
+    nonisolated static func pruneSlowGlobalCosmetics(_ data: Data) -> String? {
         guard let rules = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
         let slowChars: Set<Character> = ["[", " ", ">", "+", "~", ":"]
         let safeMarkers = [
@@ -430,14 +433,31 @@ final class Shield: ObservableObject {
         ]
         var lean: [[String: Any]] = []
         lean.reserveCapacity(rules.count)
+
+        // WebKit's ContentExtensionCompiler leaves conditional actions separate.
+        // Avoid repeating the same unless-domain check per selector. A malformed
+        // selector can invalidate a whole CSS list, so only group plain IDs and
+        // classes. Keep all other rules in place, including exception boundaries.
+        let simple = #/[.#][A-Za-z_][A-Za-z0-9_-]*/#
+        var pending: [String] = []
+        func flush() {
+            guard !pending.isEmpty else { return }
+            lean.append([
+                "trigger": ["url-filter": ".*", "unless-domain": exemptGlobalHosts],
+                "action": ["type": "css-display-none", "selector": pending.joined(separator: ",")],
+            ])
+            pending.removeAll(keepingCapacity: true)
+        }
         for var rule in rules {
             if let action = rule["action"] as? [String: Any],
                action["type"] as? String == "ignore-previous-rules" {
+                flush()
                 lean.append(rule)
                 continue
             }
             var trigger = rule["trigger"] as? [String: Any] ?? [:]
             if trigger["if-domain"] != nil {
+                flush()
                 lean.append(rule)
                 continue
             }
@@ -459,10 +479,19 @@ final class Shield: ObservableObject {
             let low = body.lowercased()
             guard safeMarkers.contains(where: { low.contains($0) }) else { continue }
 
+            if rule.count == 2, trigger.count == 1, trigger["url-filter"] as? String == ".*",
+               action.count == 2, action["type"] as? String == "css-display-none",
+               selector.utf8.count <= 128, selector.wholeMatch(of: simple) != nil {
+                pending.append(selector)
+                if pending.count == 64 { flush() }
+                continue
+            }
+            flush()
             trigger["unless-domain"] = exemptGlobalHosts
             rule["trigger"] = trigger
             lean.append(rule)
         }
+        flush()
         guard let encoded = try? JSONSerialization.data(withJSONObject: lean) else { return nil }
         return String(data: encoded, encoding: .utf8)
     }

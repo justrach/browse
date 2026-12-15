@@ -174,7 +174,9 @@ autoscroll_src = read("Sources/Browse/AutoScroll.swift")
 selection_src = read("Sources/Browse/SelectionBar.swift")
 stage_src = read("Sources/Browse/Stage.swift")
 check(
-    "function hasPasswordInput()" in forms_src
+    "function passwordInput(visible, interactive)" in forms_src
+    and "var liveInputs = document.getElementsByTagName('input')" in forms_src
+    and "var count = liveInputs.length" in forms_src
     and 'querySelectorAll(\'input[type="password"]\')' not in all_swift,
     "No full-DOM querySelectorAll('input[type=\"password\"]') anywhere in Sources/Browse/",
 )

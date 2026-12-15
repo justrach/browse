@@ -45,7 +45,8 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         }
 
         // A website returning to a public extension page needs another view.
-        if #available(macOS 15.4, *), routeExtensionReturn(action, from: webView) {
+        if #available(macOS 15.4, *), action.targetFrame?.isMainFrame == true,
+           routeExtensionReturn(action, from: webView) {
             decisionHandler(.cancel)
             return
         }

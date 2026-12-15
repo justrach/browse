@@ -295,6 +295,108 @@ def run(visible):
         assert counts == [0, 1, 1], counts
         print("PASS Inert clicks skip input scans and form focus and Enter each measure the password once")
 
+        # A burst of actions on an unchanged grid should scan it once. A
+        # sign-in in that grid must still be found as soon as it appears.
+        grid = ask("eval", id=page, world="search", js="""(() => {
+          const rows = document.createElement('div');
+          rows.innerHTML = '<input type=checkbox>'.repeat(256) +
+            '<button type=button>Update</button><form><input type=email><input type=text></form>';
+          document.body.appendChild(rows);
+          let reads = 0;
+          for (const box of rows.querySelectorAll('[type=checkbox]')) {
+            Object.defineProperty(box, 'type', {get() { reads++; return 'checkbox' }});
+          }
+          const button = rows.querySelector('button');
+          button.click();
+          rows.appendChild(rows.firstElementChild);
+          button.textContent = 'Updated';
+          button.click();
+          const [user, field] = rows.querySelectorAll('form input');
+          user.focus();
+          user.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+          const has = window.__officeForms.hasPassword;
+          const result = [has(), reads];
+          field.setAttribute('type', 'PaSsWoRd');
+          result.push(has());
+          field.hidden = true;
+          result.push(has());
+          button.click();
+          field.hidden = false;
+          result.push(has());
+          field.remove();
+          button.click();
+          const pass = document.createElement('input');
+          pass.type = 'password';
+          user.after(pass);
+          result.push(has());
+          pass.remove();
+          button.click();
+          const panel = document.createElement('section');
+          panel.innerHTML = '<div><input type="PASSWORD"></div>';
+          rows.appendChild(panel);
+          result.push(has());
+          rows.remove();
+          return result;
+        })()""")["value"]
+        assert grid == [False, 256, True, False, True, True, True], grid
+        print("PASS Large grids skip repeat scans and immediately detect changed or added password fields")
+
+        # Repeated interactions on shorter forms should stop re-reading types.
+        # A form can also shadow DOM methods with its named inputs.
+        small = ask("eval", id=page, world="search", js="""(() => {
+          const root = document.createElement('section');
+          root.innerHTML = '<button>Review</button>' + '<input type=checkbox>'.repeat(12);
+          document.body.append(root);
+          const button = root.querySelector('button');
+          let reads = 0;
+          for (const box of root.querySelectorAll('input')) {
+            Object.defineProperty(box, 'type', {get() { reads++; return 'checkbox' }});
+          }
+          for (let i = 0; i < 20; i++) button.click();
+          const result = [reads];
+          const form = document.createElement('form');
+          form.innerHTML = '<input name=nodeType><input name=matches><input name=querySelector>' +
+            '<input name=querySelectorAll><input type=email><input type=password>';
+          root.append(form);
+          const forms = window.__officeForms;
+          result.push(forms.hasPassword(), forms.hasPassword());
+          // Only the synthetic inputs in this isolated test page are filled.
+          result.push(forms.fill('sample', 'example'));
+          result.push(root.querySelector('[type=email]').value === 'sample');
+          root.remove();
+          return result;
+        })()""")["value"]
+        assert 0 < small[0] <= 24 and small[1:] == [True, True, True, True], small
+        print("PASS Short forms skip repeated scans and named controls cannot hide a new sign-in")
+
+        # A grid operated by keyboard should synchronously report the new
+        # caret and schedule at most one end-of-turn check across a burst.
+        focus = ask("eval", id=page, world="search", js="""(() => {
+          const grid = document.createElement('section');
+          grid.innerHTML = '<input>'.repeat(100);
+          document.body.append(grid);
+          const fields = grid.querySelectorAll('input');
+          let reads = 0, deferred = 0;
+          Object.defineProperty(fields[99], 'type', {get() { reads++; return 'text' }});
+          const original = window.setTimeout;
+          window.setTimeout = function(fn, ms) {
+            if (ms === 0) deferred++;
+            return original.call(window, fn, ms);
+          };
+          try {
+            for (let i = 0; i < 20; ++i) fields[i].focus({preventScroll:true});
+            const result = [reads, deferred, document.activeElement === fields[19]];
+            fields[90].type = 'password';
+            result.push(window.__officeForms.hasPassword());
+            return result;
+          } finally {
+            window.setTimeout = original;
+            grid.remove();
+          }
+        })()""")["value"]
+        assert focus[0] == 1 and focus[1] <= 1 and focus[2:] == [True, True], focus
+        print("PASS Rapid keyboard focus changes share a scan and a single deferred caret check")
+
         # After root variable isolation starts, a newly loaded rule using it
         # must restore normal inheritance. Then repeat to exercise re-arming.
         for prop in ("--first-motion", "--second-motion"):
@@ -313,6 +415,37 @@ def run(visible):
             until(lambda: not ask("eval", id=page, js=guard)["value"], "stylesheet revalidation")
             assert ask("eval", id=page, js="getComputedStyle(document.querySelector('input')).zIndex")["value"] == "3"
         print("PASS Stylesheet watching resumes on demand and restores inherited variables used by new rules")
+
+        # One burst across html and body must share the inline-style scan.
+        # A child still needs to inherit the variable it actively uses.
+        ask("eval", id=page, world="search", js="""(() => {
+          const child = document.createElement('div');
+          child.style.zIndex = 'var(--used-motion)';
+          document.body.append(child);
+          const original = document.querySelectorAll;
+          let scans = 0;
+          document.querySelectorAll = function(selector) {
+            if (selector === '[style]') scans++;
+            return original.call(this, selector);
+          };
+          const set = n => {
+            document.documentElement.style.setProperty('--horizontal', String(n));
+            document.body.style.setProperty('--vertical', String(n));
+            document.body.style.setProperty('--used-motion', String(n));
+            if (n < 3) queueMicrotask(() => set(n + 1));
+            else queueMicrotask(() => {
+              document.querySelectorAll = original;
+              const css = document.getElementById('__browse_root_var_opt')?.textContent || '';
+              window.batchResult = [scans, css.includes('--horizontal'), css.includes('--vertical'),
+                                    css.includes('--used-motion'), getComputedStyle(child).zIndex];
+              child.remove();
+            });
+          };
+          set(1);
+        })()""")
+        batch = ask("eval", id=page, world="search", js="window.batchResult")["value"]
+        assert batch == [1, True, True, False, "3"], batch
+        print("PASS Root variables share a single scan and preserve inline references")
     finally:
         site.respond.set()
         site.release.set()
