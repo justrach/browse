@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.16.1 — 15 December 2026
+
 ### Improved
 
 - Browse skips repeated checks of unchanged fields as you type and move between inputs.
