@@ -1,3 +1,5 @@
+Browse does less work as you type in forms, switch fields, and revisit pages. Pages with embedded content and animations also skip repeated checks. This update includes refreshed ad and tracker filters.
+
 Compare selected tabs in graff, sort the results, and jump from a citation to the highlighted passage. Review duplicate or unused tabs before closing them, test MCP connections, and add Figma Desktop in one click. Browse also does less work when restoring sessions and switching tabs.
 
 Search now fits beside graff or moves above the chat in small windows. Open Instructions and Commands directly from an empty chat, see wrapped drafts as you type, and check whether a connected app is ready or paused.
