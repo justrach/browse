@@ -51,6 +51,11 @@ private struct Visit: Codable {
     var title: String
     var count: Int
     var last: Date
+
+    // A deep page also credits its domain for address completion. That
+    // untitled entry belongs in History only once the home page gets a title.
+    var showsInHistory: Bool { !title.isEmpty || key.contains("/") }
+
     /// Visits by Mac, when history syncs (see Sync.swift): each Mac only
     /// ever raises its own number, so the same visit synced back and forth
     /// is still counted once. `count` is their sum. Nil in a history from
@@ -172,18 +177,20 @@ final class History: ObservableObject {
     func retitle(_ url: URL, _ title: String) {
         let key = History.key(for: url)
         guard !title.isEmpty, var seen = visits[key], seen.title != title else { return }
-        seen.title = title
-        // Preserve the compiled `searched` index (a page title never changes
-        // search query URLs) and avoid redundant SwiftUI churn when the
-        // retitled page isn't in the top-8 History menu.
+        // A title change keeps the same search URL and visit date. Update
+        // the eight cached rows without scanning the whole history, unless
+        // this title makes a previously hidden domain eligible for the menu.
         let preservedSearched = searched
-        let preservedRecent = recentCache
-        let inRecent = preservedRecent?.contains { $0.key == key } ?? true
+        let preservedRecent = seen.showsInHistory ? recentCache : nil
+        seen.title = title
         visits[key] = seen
         searched = preservedSearched
-        if !inRecent {
-            // Restore recentCache since a non-top-8 title edit cannot alter top-8 order.
-            recentCache = preservedRecent
+        if var rows = preservedRecent {
+            if let i = rows.firstIndex(where: { $0.key == key }) {
+                let row = rows[i]
+                rows[i] = Trace(key: key, title: title, url: row.url, last: row.last, count: row.count)
+            }
+            recentCache = rows
         }
         save()
     }
@@ -209,11 +216,7 @@ final class History: ObservableObject {
     func everything(matching typed: String = "") -> [Trace] {
         let needle = typed.trimmingCharacters(in: .whitespaces).lowercased()
         return visits.values
-            // Every visit to a page also credits its domain, so the address
-            // field can offer the front door. Those credits have no title of
-            // their own, and in a list of where you have been they are a second
-            // copy of every line.
-            .filter { !($0.title.isEmpty && !$0.key.contains("/")) }
+            .filter(\.showsInHistory)
             .filter {
                 needle.isEmpty
                     || $0.key.contains(needle)
@@ -247,7 +250,7 @@ final class History: ObservableObject {
         var top: [Visit] = []
         top.reserveCapacity(9)
         for visit in visits.values {
-            if visit.title.isEmpty && !visit.key.contains("/") { continue }
+            if !visit.showsInHistory { continue }
             if top.count == 8, let tail = top.last, visit.last <= tail.last { continue }
             let idx = top.firstIndex { visit.last > $0.last } ?? top.endIndex
             top.insert(visit, at: idx)
@@ -561,16 +564,17 @@ final class History: ObservableObject {
             let file = History.file
             let stampURL = History.stampFile
             DispatchQueue.global(qos: .utility).async {
-                // A cap, so the file can't grow without end: room for another
-                // browser's history brought in whole. What goes is what has
-                // been visited least and longest ago — sorted here, off the
-                // main thread, as ten thousand of them take a moment.
-                // Precompute frecency once in O(N) instead of O(N log N) exp() calls inside sort.
-                let scored = all.map { (visit: $0, score: History.frecency($0, now: now)) }
-                let list = scored
-                    .sorted { $0.score > $1.score }
-                    .prefix(History.kept)
-                    .map(\.visit)
+                // Loading restores a dictionary. File order only matters when
+                // choosing which visits to keep, so skip ranking if all fit.
+                let list: [Visit]
+                if all.count <= History.kept {
+                    list = all
+                } else {
+                    list = all.map { (visit: $0, score: History.frecency($0, now: now)) }
+                        .sorted { $0.score > $1.score }
+                        .prefix(History.kept)
+                        .map(\.visit)
+                }
                 guard let data = try? JSONEncoder().encode(list) else { return }
                 try? FileManager.default.createDirectory(
                     at: folder, withIntermediateDirectories: true
