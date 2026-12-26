@@ -16,6 +16,7 @@ struct VisualBounds: PreferenceKey {
 
 struct VisualSlot: View {
     var building: Bool
+    var saved = false
 
     var body: some View {
         RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -33,9 +34,10 @@ struct VisualSlot: View {
             .anchorPreference(key: VisualBounds.self, value: .bounds) {
                 building ? VisualBounds() : VisualBounds(card: $0)
             }
-            .aspectRatio(1.6, contentMode: .fit)
-            .containerRelativeFrame(.vertical) { height, _ in min(535, max(270, height - 146)) }
             .frame(maxWidth: .infinity)
+            .containerRelativeFrame(.vertical) { height, _ in
+                saved ? min(560, max(260, height - 80)) : min(535, max(270, height - 146))
+            }
             .transition(Motion.reduced ? .opacity : .opacity.combined(with: .offset(y: 7)))
     }
 }
@@ -43,14 +45,16 @@ struct VisualSlot: View {
 struct InlineVisual: ViewModifier {
     let browser: Browser
     let session: FrontendSession?
-    @State private var expanded = false
+    let artifact: ChatArtifact?
+    @Binding var expanded: Bool
 
     func body(content: Content) -> some View {
         content
             .allowsHitTesting(!expanded)
+            .disabled(expanded)
             .accessibilityHidden(expanded)
             .overlayPreferenceValue(VisualBounds.self) { bounds in
-                if let html = session?.html, let card = bounds.card, let viewport = bounds.viewport {
+                if artifact != nil || session?.html != nil, let card = bounds.card, let viewport = bounds.viewport {
                     GeometryReader { box in
                         let room = CGRect(origin: .zero, size: box.size)
                         let rect = expanded ? expandedRect(in: room) : box[card]
@@ -63,13 +67,7 @@ struct InlineVisual: ViewModifier {
                                     .onTapGesture { toggle() }
                                     .transition(.opacity)
                             }
-                            VisualCard(html: html, expanded: expanded, toggle: toggle, visit: { url in
-                                if expanded { toggle() }
-                                browser.openChatLink(url)
-                            }) {
-                                browser.agent.frontend?.inline = false
-                            }
-                            .id(session?.revision)
+                            preview(width: rect.width)
                             .frame(width: rect.width, height: rect.height)
                             .position(x: rect.midX - visible.minX, y: rect.midY - visible.minY)
                             .frame(width: visible.width, height: visible.height)
@@ -86,12 +84,37 @@ struct InlineVisual: ViewModifier {
                     .onDisappear { expanded = false }
                 }
             }
+            .onChange(of: artifact) { _, _ in expanded = false }
             .animation(Motion.fade, value: session?.revision)
     }
 
+    @ViewBuilder private func preview(width: CGFloat) -> some View {
+        if let artifact {
+            let shape = RoundedRectangle(cornerRadius: expanded ? 20 : 12, style: .continuous)
+            SavedVisual(artifact: artifact, expanded: expanded, compact: width < Metrics.chat,
+                        toggle: toggle, visit: visit)
+                .id(artifact.id)
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(Palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
+                .shadow(color: .black.opacity(expanded ? 0.16 : 0), radius: expanded ? 22 : 0, y: 10)
+        } else if let html = session?.html {
+            VisualCard(html: html, expanded: expanded, toggle: toggle, visit: visit) {
+                browser.agent.frontend?.inline = false
+            }
+            .id(session?.revision)
+        }
+    }
+
+    private func visit(_ url: URL) {
+        if expanded { toggle() }
+        browser.openChatLink(url)
+    }
+
     private func expandedRect(in room: CGRect) -> CGRect {
-        let inset = min(32, room.width * 0.04)
-        let width = min(1080, room.width - 2 * inset)
+        // At compact sizes share the normal chat gutter between the
+        // backdrop and the document, so expanding never narrows the page.
+        let inset = min(54, room.height * 0.072, max(10, (room.width - Metrics.chat) / 2))
+        let width = min(1024, room.width - 2 * inset)
         return CGRect(x: (room.width - width) / 2, y: inset, width: width, height: max(1, room.height - 2 * inset))
     }
 

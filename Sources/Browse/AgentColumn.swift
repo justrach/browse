@@ -33,9 +33,14 @@ struct AgentColumn: View {
     @FocusState private var typing: Bool
     @State private var confirmingReconnect = false
     @State private var showingGuide = false
-    @State private var showingTasks = false
+    private struct TaskSheet: Identifiable {
+        let id = UUID()
+        var prompt: String?
+    }
+    @State private var taskSheet: TaskSheet?
     @State private var showingBrowserChat = false
     @State private var artifact: ChatArtifact?
+    @State private var visualExpanded = false
     @State private var showingMCP = false
     @State private var menuHover = false
     @State private var scrolledUp = false
@@ -160,7 +165,10 @@ struct AgentColumn: View {
             if !full && !stacked { edge }
         }
         .animation(Motion.settle, value: agent.asking?.id)
-        .modifier(InlineVisual(browser: browser, session: chatPage && agent.frontend?.inline == true ? agent.frontend : nil))
+        .modifier(InlineVisual(browser: browser,
+                               session: chatPage && agent.frontend?.inline == true ? agent.frontend : nil,
+                               artifact: agent.inlineArtifact(full: full)?.artifact,
+                               expanded: $visualExpanded))
         // Timestamps seek the current video. Web links share the same
         // destination as the source cards and the list of visited pages.
         .environment(\.openURL, OpenURLAction { url in
@@ -174,7 +182,11 @@ struct AgentColumn: View {
                     browser.announce("This local link isn’t a saved HTML preview.")
                     return .discarded
                 }
-                artifact = view
+                if agent.inlineArtifact(full: full)?.artifact == view {
+                    withAnimation(Motion.reduced ? nil : Motion.glide) { visualExpanded = true }
+                } else {
+                    artifact = view
+                }
                 return .handled
             }
             guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return .systemAction }
@@ -183,6 +195,7 @@ struct AgentColumn: View {
         })
         .onChange(of: agent.chatID) { _, _ in
             artifact = nil
+            visualExpanded = false
             if full, browser.chatSource != nil { browser.closePeek() }
         }
         .onAppear {
@@ -196,8 +209,8 @@ struct AgentColumn: View {
         .sheet(item: $browser.agentFeedback) { draft in
             AgentFeedbackView(draft: draft)
         }
-        .sheet(isPresented: $showingTasks) {
-            AgentTaskLibrary(agent: agent, tasks: agent.tasks, focus: browser.focusAgent)
+        .sheet(item: $taskSheet) { request in
+            AgentTaskLibrary(agent: agent, tasks: agent.tasks, focus: browser.focusAgent, prompt: request.prompt)
         }
         .sheet(isPresented: $agent.choosingComparison) {
             AgentComparison(browser: browser, agent: agent, full: full)
@@ -354,7 +367,7 @@ struct AgentColumn: View {
                             Text((full ? "Beside the page" : "Expand full view") + (expandKey.map { "   \($0)" } ?? ""))
                         }
                         if prefs.agentTasks {
-                            Button("Task library…") { showingTasks = true }
+                            Button("Task library…") { taskSheet = TaskSheet() }
                         }
                         if prefs.agentFrontends, agent.frontend == nil {
                             Button("Build a frontend") { browser.showFrontend() }
@@ -531,6 +544,7 @@ struct AgentColumn: View {
                                             .padding(.top, 6)
                                     }
                                     let turns = Turn.split(agent.entries)
+                                    let previewEntry = agent.inlineArtifact(full: full)
                                     let visualTurn = turns.last { $0.answer.contains { $0.frontend == true } }?.id
                                     let seed = agent.chatID?.uuidString ?? "draft"
                                     let busy = agent.phase == .working || agent.phase == .starting
@@ -556,6 +570,9 @@ struct AgentColumn: View {
                                             previewing: agent.frontend != nil,
                                             inline: agent.frontend?.inline == true,
                                             visualID: agent.frontend?.revision,
+                                            inlineArtifact: previewEntry.flatMap { entry in
+                                                turn.work.contains { $0.id == entry.id } ? entry.artifact : nil
+                                            },
                                             showVisual: chatPage && prefs.agentFrontends && agent.frontend == nil && !busy
                                                 && (turn.id == visualTurn || (turn.id == turns.last?.id && turn.canRecoverVisual))
                                                 ? {
@@ -581,6 +598,7 @@ struct AgentColumn: View {
                                                 agent.prepareDraft(prompt)
                                                 browser.focusAgent()
                                             },
+                                            onSavePrompt: prefs.agentTasks ? { taskSheet = TaskSheet(prompt: $0) } : nil,
                                             onReconnect: { confirmingReconnect = true },
                                             onReportProblem: { browser.reportAgentProblem(kind: .stalled) },
                                             feedback: { browser.reportAgentProblem(kind: .answer) }
@@ -1755,10 +1773,12 @@ private struct TurnView: View, Equatable {
     let previewing: Bool
     let inline: Bool
     let visualID: UUID?
+    let inlineArtifact: ChatArtifact?
     let showVisual: (() -> Void)?
     var onRetry: (() -> Void)? = nil
     var onBranch: ((UUID) -> Void)? = nil
     var onEditPrompt: ((String) -> Void)? = nil
+    var onSavePrompt: ((String) -> Void)? = nil
     var onReconnect: (() -> Void)? = nil
     var onReportProblem: (() -> Void)? = nil
 
@@ -1772,8 +1792,10 @@ private struct TurnView: View, Equatable {
             && lhs.busy == rhs.busy
             && lhs.previewing == rhs.previewing
             && lhs.inline == rhs.inline && lhs.visualID == rhs.visualID
+            && lhs.inlineArtifact == rhs.inlineArtifact
             && (lhs.showVisual == nil) == (rhs.showVisual == nil)
             && (lhs.onBranch == nil) == (rhs.onBranch == nil)
+            && (lhs.onSavePrompt == nil) == (rhs.onSavePrompt == nil)
             && lhs.lastUpdate == rhs.lastUpdate
             && lhs.chatSeed == rhs.chatSeed
             && lhs.waiting == rhs.waiting
@@ -1784,7 +1806,8 @@ private struct TurnView: View, Equatable {
             && FrontendDocument.startsPage(turn.answer.last?.text ?? "")
         VStack(alignment: .leading, spacing: full ? 12 : 10) {
             if let you = turn.you {
-                EntryRow(entry: you, full: full, visit: visit, openPassage: openPassage, onEditPrompt: onEditPrompt)
+                EntryRow(entry: you, full: full, visit: visit, openPassage: openPassage,
+                         onEditPrompt: onEditPrompt, onSavePrompt: onSavePrompt)
                     .equatable()
             }
             if turn.work.contains(where: { $0.kind != .thought }) || live {
@@ -1824,7 +1847,11 @@ private struct TurnView: View, Equatable {
                 }
             }
             ForEach(turn.artifacts) { artifact in
-                ChatArtifactButton(artifact: artifact)
+                if artifact == inlineArtifact {
+                    VisualSlot(building: false, saved: true)
+                } else {
+                    ChatArtifactButton(artifact: artifact)
+                }
             }
             if inline && page {
                 VisualSlot(building: true)
@@ -1914,22 +1941,26 @@ struct EntryRow: View, Equatable {
     let visit: (URL) -> Void
     let openPassage: (AgentPassage) -> Void
     var onEditPrompt: ((String) -> Void)? = nil
+    var onSavePrompt: ((String) -> Void)? = nil
 
     @State private var hoveringPrompt = false
     @State private var copiedPrompt = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.entry == rhs.entry && lhs.full == rhs.full && lhs.live == rhs.live
+            && (lhs.onSavePrompt == nil) == (rhs.onSavePrompt == nil)
     }
 
     init(entry: Agent.Entry, full: Bool = false, live: Bool = false, visit: @escaping (URL) -> Void,
-         openPassage: ((AgentPassage) -> Void)? = nil, onEditPrompt: ((String) -> Void)? = nil) {
+         openPassage: ((AgentPassage) -> Void)? = nil, onEditPrompt: ((String) -> Void)? = nil,
+         onSavePrompt: ((String) -> Void)? = nil) {
         self.entry = entry
         self.full = full
         self.live = live
         self.visit = visit
         self.openPassage = openPassage ?? { visit($0.url) }
         self.onEditPrompt = onEditPrompt
+        self.onSavePrompt = onSavePrompt
     }
 
     var body: some View {
@@ -2008,6 +2039,17 @@ struct EntryRow: View, Equatable {
                                 }
                                 .buttonStyle(.plain)
                                 .help("Edit in composer")
+                            }
+                            if let onSavePrompt {
+                                Button { onSavePrompt(entry.text) } label: {
+                                    Image(systemName: "bookmark")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .frame(width: 16, height: 16)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Save as task…")
+                                .accessibilityLabel("Save prompt as task")
                             }
                         }
                         .foregroundStyle(Palette.muted)

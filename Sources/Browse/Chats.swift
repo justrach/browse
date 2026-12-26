@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 /// Every conversation had with Codegraff, newest first, kept so the page
 /// the Ask tab opens on can offer them again (see AgentHome.swift). Each
@@ -24,14 +25,20 @@ struct Chat: Codable, Identifiable, Equatable {
     var pinned: Bool?
     /// An app-managed chat must never silently resume on the default ACP model.
     var nanoModel: String?
+    var project: String?
+    var unread: Bool?
+    var archived: Bool?
 
     var isPinned: Bool { pinned == true }
+    var isUnread: Bool { unread == true }
+    var isArchived: Bool { archived == true }
 
-    /// Whether the words appear in its title or anywhere in what was said.
+    /// Whether the words appear in its title, project or anything said.
     func mentions(_ words: String) -> Bool {
         let wanted = words.trimmingCharacters(in: .whitespaces)
         guard !wanted.isEmpty else { return true }
         return title.localizedCaseInsensitiveContains(wanted)
+            || project?.localizedCaseInsensitiveContains(wanted) == true
             || entries.contains { $0.text.localizedCaseInsensitiveContains(wanted) }
     }
 
@@ -55,7 +62,7 @@ struct Chat: Codable, Identifiable, Equatable {
 final class Chats: ObservableObject {
     @Published private(set) var all: [Chat] = []
 
-    /// Kept to this many; the oldest go first.
+    /// Pinned and archived conversations stay outside the recent history limit.
     private static let most = 200
     /// A tool's output kept with a chat. The whole of it was for the turn it
     /// was used in; a reminder is enough after.
@@ -67,6 +74,13 @@ final class Chats: ObservableObject {
 
     func keep(_ chat: Chat, preserving original: UUID? = nil) {
         var chat = chat
+        // The agent rebuilds a chat from its transcript on each save.
+        // Keep the choices made in history even when a reply arrives later.
+        if let previous = all.first(where: { $0.id == chat.id }) {
+            chat.project = previous.project
+            chat.unread = previous.unread
+            chat.archived = previous.archived
+        }
         chat.entries = chat.entries.map { entry in
             var entry = entry
             if entry.output.count > Chats.kept { entry.output = String(entry.output.prefix(Chats.kept)) + "\n…" }
@@ -75,8 +89,10 @@ final class Chats: ObservableObject {
         all.removeAll { $0.id == chat.id }
         all.insert(chat, at: 0)
         // A branch must never displace its source, even at the history limit.
-        while all.count > Chats.most, let oldest = all.lastIndex(where: { !$0.isPinned && $0.id != original }) {
+        var excess = all.lazy.filter { !$0.isArchived && !$0.isPinned }.count - Chats.most
+        while excess > 0, let oldest = all.lastIndex(where: { !$0.isArchived && !$0.isPinned && $0.id != original && $0.id != chat.id }) {
             all.remove(at: oldest)
+            excess -= 1
         }
         save()
     }
@@ -86,9 +102,48 @@ final class Chats: ObservableObject {
         save()
     }
 
-    /// Pinned first, then newest first: the order every list of them shows.
-    var ordered: [Chat] {
-        all.filter(\.isPinned) + all.filter { !$0.isPinned }
+    var ordered: [Chat] { ordered(archived: false) }
+    var archived: [Chat] { ordered(archived: true) }
+
+    private func ordered(archived: Bool) -> [Chat] {
+        let matches = all.filter { $0.isArchived == archived }
+        return matches.filter(\.isPinned) + matches.filter { !$0.isPinned }
+    }
+
+    var projects: [String] {
+        Set(all.compactMap(\.project)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    func move(_ id: UUID, to project: String?) {
+        guard let index = all.firstIndex(where: { $0.id == id }) else { return }
+        var name = project?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmed = name {
+            guard !trimmed.isEmpty, trimmed.count <= 60, !trimmed.contains(where: \.isNewline) else { return }
+            name = all.lazy.compactMap(\.project).first { $0.localizedCaseInsensitiveCompare(trimmed) == .orderedSame } ?? trimmed
+        }
+        guard all[index].project != name else { return }
+        all[index].project = name
+        save()
+    }
+
+    func markUnread(_ id: UUID, _ on: Bool) {
+        guard let index = all.firstIndex(where: { $0.id == id }), all[index].isUnread != on else { return }
+        all[index].unread = on ? true : nil
+        save()
+    }
+
+    func archive(_ id: UUID, _ on: Bool) {
+        guard let index = all.firstIndex(where: { $0.id == id }), all[index].isArchived != on else { return }
+        if on {
+            all[index].archived = true
+        } else {
+            // A restored chat is recent even if its last turn was years ago.
+            var restored = all.remove(at: index)
+            restored.archived = nil
+            restored.updated = Date()
+            all.insert(restored, at: 0)
+        }
+        save()
     }
 
     /// A title of its own; an empty one hands the title back to the first
@@ -150,6 +205,26 @@ final class Chats: ObservableObject {
             guard let data = try? encoder.encode(list) else { return }
             try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: file, options: .atomic)
+        }
+    }
+}
+
+struct ChatFilter {
+    enum Scope: String, CaseIterable { case chats = "Chats", unread = "Unread", archived = "Archived" }
+    var scope: Scope = .chats
+    var project: String?
+
+    @MainActor func matches(_ chats: Chats, query: String) -> [Chat] {
+        let list = scope == .archived ? chats.archived : chats.ordered
+        return list.filter { (scope != .unread || $0.isUnread)
+            && (project == nil || project == $0.project) && $0.mentions(query) }
+    }
+
+    var emptyMessage: String {
+        switch scope {
+        case .chats: return "No chats here."
+        case .unread: return "No unread chats."
+        case .archived: return "No archived chats."
         }
     }
 }

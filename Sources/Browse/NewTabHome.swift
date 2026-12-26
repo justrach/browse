@@ -345,8 +345,8 @@ extension Browser {
                 announce("Send or remove the attached context before switching chats")
                 return false
             }
-            agent.resume(chat)
         }
+        agent.resume(chat)
         if talkOnStage { focusAgent() } else { takeStage() }
         return true
     }

@@ -1058,6 +1058,7 @@ struct ContentView: View {
             // Anonymous stats, if they have been switched on (Stats.swift).
             Stats.shared.start(for: browser)
             Sync.shared.start(for: browser)
+            ScheduledBriefs.shared.start(for: browser)
             ICloudSync.shared.attach(browser: browser)
         }
     }

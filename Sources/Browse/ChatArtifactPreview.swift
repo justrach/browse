@@ -83,60 +83,115 @@ struct PreviewToolbar<Content: View>: View {
     }
 }
 
-/// The same sheet works in the sidebar and in a full-page conversation.
-/// Keep the preview independent of the current tab and any design in progress.
+/// Links to older revisions and sidebar previews get a separate window
+/// surface, sized from the host window rather than the default form width.
 struct ChatArtifactPreview: View {
     let artifact: ChatArtifact
     let visit: (URL) -> Void
     @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let room = Links.window?.contentLayoutRect.size ?? CGSize(width: 1024, height: 800)
+        SavedVisual(artifact: artifact, expanded: true, toggle: { dismiss() }) { url in
+            dismiss()
+            visit(url)
+        }
+        .frame(width: min(1024, max(300, room.width - 80)),
+               height: min(820, max(300, room.height - 110)))
+    }
+}
+
+/// Keep a single WebKit instance as the reader switches between the reply
+/// and a larger view. Only a change of saved document replaces the page.
+struct SavedVisual: View {
+    let artifact: ChatArtifact
+    let expanded: Bool
+    var compact = false
+    let toggle: () -> Void
+    let visit: (URL) -> Void
     @State private var html: String?
+    @State private var title = "HTML preview"
     @State private var unavailable = false
     @State private var link: URL?
 
     var body: some View {
-        let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1024, height: 800)
+        let inset: CGFloat = expanded ? (compact ? 10 : 20) : 0
         VStack(spacing: 0) {
-            PreviewToolbar(link: $link, visit: { url in
-                dismiss()
-                visit(url)
-            }) {
-                HStack(spacing: 8) {
-                    Image(systemName: "doc.richtext").foregroundStyle(Palette.muted)
-                    Text(verbatim: html.flatMap(FrontendDocument.title(in:)) ?? "HTML preview")
-                        .lineLimit(1)
-                        .font(.system(size: 13, weight: .medium))
-                    Spacer()
-                    Button("Done") { dismiss() }
+            if expanded || link != nil {
+                PreviewToolbar(link: $link, visit: visit) {
+                    HStack(spacing: 8) {
+                        Text(verbatim: title)
+                            .lineLimit(1)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Palette.muted)
+                        Spacer()
+                        Button(action: toggle) {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(Palette.muted)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(TactilePress())
+                        .help("Close expanded preview")
+                        .accessibilityLabel("Close expanded preview")
                         .keyboardShortcut(.cancelAction)
+                    }
+                    .padding(.leading, inset)
+                    .padding(.trailing, 9)
                 }
-                .padding(.horizontal, 16)
+                .frame(height: expanded ? Metrics.chatHeader : 36)
             }
-            .frame(height: Metrics.chatHeader)
-            .overlay(alignment: .bottom) { Palette.hairline.frame(height: 1) }
-            if let html {
-                FrontendWebView(html: html, picking: false, selected: nil, offerLink: { link = $0 }) { _, _ in }
-            } else if unavailable {
-                VStack(spacing: 8) {
-                    Image(systemName: "doc.questionmark").font(.title)
-                    Text("Preview unavailable").font(.headline)
-                    Text("Browse couldn’t read this saved page. Ask graff to recreate it in this chat.")
-                        .foregroundStyle(Palette.muted)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 310)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            document
+                .padding(.horizontal, inset)
+                .padding(.bottom, inset)
         }
         .background(Palette.ground)
-        .frame(minWidth: 360, idealWidth: min(980, screen.width * 0.85), maxWidth: .infinity,
-               minHeight: 300, idealHeight: min(760, screen.height * 0.78), maxHeight: .infinity)
+        .overlay(alignment: .topTrailing) {
+            if !expanded, link == nil, html != nil {
+                Button(action: toggle) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Palette.ink)
+                        .frame(width: 26, height: 26)
+                        .background(Palette.ground, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.hairline))
+                        .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(TactilePress())
+                .padding(7)
+                .help("Expand preview")
+                .accessibilityLabel("Expand preview of \(title)")
+            }
+        }
         .task(id: artifact.id) {
-            let snapshot = await Task.detached(priority: .userInitiated) { artifact.readHTML() }.value
+            let result = await Task.detached(priority: .userInitiated) {
+                let page = artifact.readHTML()
+                return (page, page.flatMap(FrontendDocument.title(in:)))
+            }.value
             guard !Task.isCancelled else { return }
-            html = snapshot
-            unavailable = snapshot == nil
+            html = result.0
+            title = result.1 ?? "HTML preview"
+            unavailable = result.0 == nil
+        }
+    }
+
+    @ViewBuilder private var document: some View {
+        if let html {
+            FrontendWebView(html: html, picking: false, selected: nil, offerLink: { link = $0 }) { _, _ in }
+        } else if unavailable {
+            VStack(spacing: 8) {
+                Image(systemName: "doc.questionmark").font(.title)
+                Text("Preview unavailable").font(.headline)
+                Text("Browse couldn’t read this saved page. Ask graff to recreate it in this chat.")
+                    .foregroundStyle(Palette.muted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 310)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

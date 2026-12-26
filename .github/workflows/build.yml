@@ -32,6 +32,8 @@ jobs:
           bash tests/safari-import.sh
           bash tests/chromium-import.sh
           bash tests/agent-tasks.sh
+          bash tests/chat-organization.sh
+          bash tests/scheduled-briefs.sh
           bash tests/agent-mentions.sh
           bash tests/agent-comparison.sh
           bash tests/agent-evidence.sh

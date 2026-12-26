@@ -6,6 +6,16 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Added
+
+- Schedule a saved task to deliver an unread brief daily, on weekdays or weekly. Browse catches up once after a missed run. Editing the prompt stops the schedule until you review it again.
+- Group chats into local projects, mark conversations unread and archive finished work. Filter history by project, search the archive and restore a chat by replying.
+- Choose **Work** on a new tab to review a contract, check a budget or compare vendors. You can also type `$law`, `$finance` or `$vendor` in chat. With Task library enabled, use the bookmark on a sent question to save its text for later.
+
+### Improved
+
+- Use the latest HTML preview directly in a full-page conversation. Expand it for more room and return with your filters and draft intact.
+
 ## 1.17.3 — 26 December 2026
 
 ### Fixed

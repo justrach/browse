@@ -5,7 +5,7 @@ struct ChatHeading: View {
     @ObservedObject var agent: Agent
     @ObservedObject var chats: Chats
     let announce: (String) -> Void
-    @State private var renaming: Chat?
+    @State private var naming: ChatNamePrompt?
 
     var body: some View {
         let chat = chats.all.first { $0.id == agent.chatID }
@@ -13,18 +13,36 @@ struct ChatHeading: View {
         Group {
             if let chat {
                 Menu {
-                    Button("Rename…") { renaming = chat }
-                    Button(chat.isPinned ? "Unpin" : "Pin to Top") { chats.pin(chat.id, !chat.isPinned) }
+                    ChatMenu(chat: chat, agent: agent, naming: $naming, inHeading: true)
                     Divider()
                     Button("Copy conversation as Markdown", action: copyConversation)
                 } label: {
                     HStack(spacing: 6) {
-                        if chat.isPinned {
+                        if chat.isUnread { UnreadMark() }
+                        if chat.isArchived {
+                            Image(systemName: "archivebox")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Palette.muted)
+                                .accessibilityLabel("Archived")
+                        } else if chat.isPinned {
                             Image(systemName: "pin.fill")
                                 .font(.system(size: 11))
                                 .foregroundStyle(Palette.muted)
                         }
-                        Text(verbatim: title.isEmpty ? "Untitled" : title)
+                        let name = title.isEmpty ? "Untitled" : title
+                        ViewThatFits(in: .horizontal) {
+                            if let project = chat.project {
+                                HStack(spacing: 6) {
+                                    Text(verbatim: project).foregroundStyle(Palette.muted)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9, weight: .medium))
+                                        .foregroundStyle(Palette.muted)
+                                    Text(verbatim: name)
+                                }
+                                .fixedSize()
+                            }
+                            Text(verbatim: name)
+                        }
                         Image(systemName: "chevron.down")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(Palette.muted)
@@ -35,7 +53,8 @@ struct ChatHeading: View {
                 .menuStyle(.button)
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
-                .help("Rename, pin or copy this conversation")
+                .help(chat.isArchived ? "Archived · Restore or send a reply to return to Chats" :
+                      chat.project.map { "Project · " + $0 } ?? "Organize or copy this conversation")
             } else {
                 Text(verbatim: title.isEmpty ? "New conversation" : title)
             }
@@ -43,7 +62,7 @@ struct ChatHeading: View {
         .font(.system(size: 13.5, weight: .medium))
         .foregroundStyle(Palette.ink)
         .lineLimit(1)
-        .modifier(ChatRenamer(chats: chats, chat: $renaming))
+        .modifier(ChatNaming(chats: chats, prompt: $naming))
     }
 
     /// Copy just the messages. Tool output and attached page context stay local.
