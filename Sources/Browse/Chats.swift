@@ -15,6 +15,7 @@ struct Chat: Codable, Identifiable, Equatable {
     var entries: [Agent.Entry]
     /// Why the last turn didn't finish, when it didn't.
     var failed: String?
+    var signInTarget: String?
     /// The title is one somebody gave it, not the first thing asked, and
     /// stays through whatever is said next.
     var named: Bool?

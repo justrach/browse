@@ -191,6 +191,7 @@ final class AgentBrowserChat: ObservableObject {
         }
         switch agent.outcome {
         case .stopped: value["stopped"] = true
+        case .signIn(let target): value["error"] = target.title
         case .interrupted(let message): value["error"] = Self.excerpt(message)
         default: break
         }

@@ -33,6 +33,11 @@ def mock_agent():
                 "sessionId": session, "update": value}}), flush=True)
 
         if method in ("session/new", "session/load"):
+            if method == "session/load" and log.with_suffix(".expired").exists():
+                log.with_suffix(".expired").unlink()
+                print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {
+                    "code": -32000, "message": "Sign in again (graff login chatgpt-new)"}}), flush=True)
+                continue
             if login := os.environ.get("BROWSE_AGENT_REQUIRE_LOGIN"):
                 if not Path(login).exists():
                     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {
@@ -53,6 +58,16 @@ def mock_agent():
                 continue
             if words == "FAILED":
                 print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32001, "message": "Test connection interrupted"}}), flush=True)
+                continue
+            if words in ("EXPIRED", "REAUTH", "KEY REJECTED"):
+                error = {"code": -32000, "message": "ChatGPT plan (new sign-in) sign-in has expired: sign in again (graff login chatgpt-new)"}
+                if words == "REAUTH":
+                    error.update(message="Authentication required", data={
+                        "kind": "reauth_required", "provider": "chatgpt-new",
+                        "login": {"command": "ignored", "args": ["do-not-run"]}})
+                elif words == "KEY REJECTED":
+                    error.update(message="Authentication required", data={"kind": "api_key_rejected", "provider": "openai"})
+                print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": error}), flush=True)
                 continue
             if words == "STOPPED":
                 print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"stopReason": "cancelled"}}), flush=True)
@@ -107,6 +122,76 @@ def mock_agent():
                 reply = {"jsonrpc": "2.0", "id": request["id"], "error": {
                     "code": -32602, "message": "Session not found"}}
             print(json.dumps(reply), flush=True)
+
+
+def mock_login():
+    log = Path(os.environ["BROWSE_AGENT_TEST_LOG"])
+    with log.with_suffix(".login").open("a") as output:
+        output.write(json.dumps(sys.argv[1:]) + "\n")
+    if log.with_suffix(".wait").exists():
+        time.sleep(8)
+    if log.with_suffix(".grant").exists():
+        print("✓ signed in to ChatGPT as test; plan usage is on.")
+    else:
+        print("✓ signed in to ChatGPT as test, but plan usage was not allowed.")
+
+
+def check_sign_in(ask, until, log, chat_tab, login_tab):
+    def state():
+        return ask("probe")["agent"]
+
+    ask("ui", ask="KEY REJECTED")
+    until(lambda: state()["taskState"] == "Interrupted")
+    assert state()["signInTarget"] == ""
+    ask("ui", ask="EXPIRED")
+    until(lambda: state()["taskState"] == "Sign in to ChatGPT")
+    assert state()["signInTarget"] == "chatGPT"
+    chat = state()["chatID"]
+    ask("ui", chat="none")
+    until(lambda: not state()["chatID"] and state()["phase"] == "")
+    ask("ui", chat="0")
+    until(lambda: state()["chatID"] == chat and state()["signInTarget"] == "chatGPT")
+    sessions = log.read_text().count('"session/new"')
+    log.with_suffix(".expired").touch()
+    ask("ui", reconnect=True)
+    until(lambda: not log.with_suffix(".expired").exists() and state()["phase"] == "Signed out")
+    assert state()["signInTarget"] == "chatGPT" and log.read_text().count('"session/new"') == sessions
+    ask("ui", reconnect=True)
+    until(lambda: state()["taskState"] == "Ready to help")
+
+    ask("ui", ask="REAUTH")
+    until(lambda: state()["signInTarget"] == "chatGPT")
+    ask("agent-context", draft="Keep this draft")
+    before = log.read_text().count('"session/prompt"')
+    attempts = log.with_suffix(".login")
+    log.with_suffix(".wait").touch()
+    ask("agent-context", tabChats=True)
+    ask("ui", agentSignIn=True)
+    until(lambda: attempts.exists() and state()["signingIn"])
+    ask("select", id=login_tab)
+    until(lambda: state()["waitingForTab"])
+    assert state()["signingIn"] and state()["chatID"] == chat
+    ask("select", id=chat_tab)
+    until(lambda: not state()["waitingForTab"])
+    assert state()["signingIn"] and state()["draft"] == "Keep this draft"
+    ask("agent-context", tabChats=False)
+    ask("ui", cancelAgentSignIn=True)
+    log.with_suffix(".wait").unlink()
+    assert state()["signInTarget"] == "chatGPT" and not state()["signingIn"]
+    ask("ui", agentSignIn=True)
+    until(lambda: state()["loginFailed"])
+    assert state()["signInTarget"] == "chatGPT"
+    log.with_suffix(".grant").touch()
+    ask("ui", agentSignIn=True)
+    until(lambda: state()["taskState"] == "Ready to help")
+    assert [json.loads(line) for line in attempts.read_text().splitlines()] == [["login", "chatgpt-new"]] * 3
+    assert state()["chatID"] == chat and state()["draft"] == "Keep this draft"
+    assert log.read_text().count('"session/prompt"') == before
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+    loaded = [r["params"]["sessionId"] for r in records if r.get("method") == "session/load"]
+    sent = [r["params"]["sessionId"] for r in records if r.get("method") == "session/prompt"]
+    assert loaded[-1] == sent[-1]
+    ask("agent-context", draft="")
 
 
 def mock_nano():
@@ -840,6 +925,10 @@ def run_checks():
             ask("ui", ask="STOPPED")
             until(lambda: ask("probe")["agent"]["taskState"] == "Ready to continue")
             checks.append("Task status distinguishes working, questions, completion, interrupted and stopped turns")
+            check_sign_in(ask, until, log, other_tab, tab)
+            checks.append("Opening a sign-in tab keeps the ChatGPT callback and original per-tab draft alive")
+            checks.append("ChatGPT recovery follows the provider across reopening and keeps API key failures separate")
+            checks.append("Only confirmed ChatGPT plan access reconnects, preserving the draft without resending")
 
             # Use the real local MCP server; only the isolated world's token is read.
             config = json.loads((profile / "Agent/mcp.json").read_text())["mcpServers"]["browse"]
@@ -1124,7 +1213,9 @@ def run_checks():
 
 
 if __name__ == "__main__":
-    if "acp" in sys.argv:
+    if "login" in sys.argv:
+        mock_login()
+    elif "acp" in sys.argv:
         mock_agent()
     elif "mcp" in sys.argv:
         mock_nano()

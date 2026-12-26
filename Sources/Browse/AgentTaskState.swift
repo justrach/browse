@@ -2,7 +2,12 @@ import SwiftUI
 
 extension Agent {
     enum TaskState: Equatable {
-        case idle, starting, working, answer, approval, finished, stopped, interrupted(String), signedOut, missing
+        case idle, starting, working, answer, approval, finished, stopped, interrupted(String), signedOut(AgentSignIn), missing
+
+        var signIn: AgentSignIn? {
+            if case .signedOut(let target) = self { return target }
+            return nil
+        }
 
         var words: String {
             switch self {
@@ -14,7 +19,7 @@ extension Agent {
             case .finished: return "Finished"
             case .stopped: return "Ready to continue"
             case .interrupted: return "Interrupted"
-            case .signedOut: return "Sign in to continue"
+            case .signedOut(let target): return target.title
             case .missing: return "graff isn't installed"
             }
         }
@@ -26,16 +31,25 @@ extension Agent {
         case .starting: return .starting
         case .working: return .working
         case .broken(let why): return .interrupted(why)
-        case .signedOut: return .signedOut
+        case .signedOut(let target): return .signedOut(target)
         case .missing: return .missing
         case .ready, .asleep:
             switch outcome {
             case .finished: return .finished
             case .stopped: return .stopped
+            case .signIn(let target): return .signedOut(target)
             case .interrupted(let why): return .interrupted(why)
             case nil: return .idle
             }
         }
+    }
+
+    func signInDetail(_ target: AgentSignIn) -> String {
+        if target == .chatGPT {
+            if chatGPTLogin != nil { return "Finish signing in to ChatGPT in your browser." }
+            if loginFailed { return "Couldn’t confirm access. Try again or reconnect." }
+        }
+        return target.detail
     }
 
     var currentAction: String {
@@ -71,14 +85,14 @@ struct AgentTaskStateView: View {
     }
 
     private var shouldShow: Bool {
-        needsBanner && (!agent.entries.isEmpty || state == .missing || state == .signedOut || state == .approval || state == .answer)
+        needsBanner && (!agent.entries.isEmpty || state == .missing || state == .approval || state == .answer)
     }
 
     var body: some View {
         Group {
             if shouldShow {
                 HStack(alignment: .center, spacing: 9) {
-                    if state == .working || state == .starting {
+                    if state == .working || state == .starting || agent.chatGPTLogin != nil {
                         Ring(size: 10)
                     } else {
                         Image(systemName: icon)
@@ -115,7 +129,7 @@ struct AgentTaskStateView: View {
         case .interrupted(let why): return why
         case .finished: return nil
         case .missing: return "Install graff or choose it in Settings › Agent."
-        case .signedOut: return "Approve this Mac on codegraff.com to continue."
+        case .signedOut(let target): return agent.signInDetail(target)
         case .stopped:
             if agent.queue.isEmpty { return "Send a follow-up when you're ready." }
             return agent.queueHeld ? "Queued follow-ups are held until you send or resume." : "Queued follow-ups wait for your next send."
@@ -162,7 +176,23 @@ struct AgentTaskStateView: View {
                 }
                 control("Retry") { agent.restart() }
             }
-        case .signedOut: control("Sign in") { agent.signIn() }
+        case .signedOut(let target):
+            if agent.chatGPTLogin != nil {
+                control("Cancel") { agent.cancelSignIn() }
+            } else {
+                control("Sign in") { agent.signIn() }
+                if target == .chatGPT {
+                    Button { agent.reconnect() } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Palette.muted)
+                    .accessibilityLabel("Reconnect")
+                    .help("Already signed in? Reconnect this chat")
+                }
+            }
         case .finished:
             HStack(spacing: 8) {
                 control("Follow up") { focus() }

@@ -6,6 +6,14 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Added
+
+- Turn on **Update CodeGraff with browse** in Settings › About to keep the installed Mac app and standalone graff command current with each Browse release.
+
+### Fixed
+
+- Expired ChatGPT sessions now open ChatGPT sign-in and reconnect the conversation without resending the last message.
+
 ## 1.17.0 — 26 December 2026
 
 ### Added

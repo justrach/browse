@@ -50,6 +50,8 @@ jobs:
           bash tests/tab-cleanup.sh
           bash tests/ui-layout.sh
           bash tests/release-notes.sh
+          bash tests/graff-release/run.sh
+          bash tests/codegraff-update/run.sh
       - name: Build
         run: swift build -c release
       - name: Bundle, signed for this runner only
