@@ -1063,6 +1063,12 @@ final class Bench {
                 return
             case "remove": browser.agent.passage = nil
             case "explain": browser.runSelectionAction(.explain)
+            case "open-chat-link":
+                guard let text = request["url"] as? String, let url = URL(string: text), Browser.peekable(url)
+                else { answer(["error": "expected a web link"]); return }
+                browser.openChatLink(url)
+            case "keep-chat-link":
+                if browser.chatSource != nil { browser.keepPeek() }
             case "open-passage":
                 guard let passage = browser.agent.passage ?? browser.agent.entries.last(where: { $0.passage != nil })?.passage else {
                     answer(["error": "no selected passage"])

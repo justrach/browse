@@ -76,7 +76,7 @@ struct StepCard: View {
                         .foregroundStyle(Palette.muted)
                 }
                 .buttonStyle(.plain)
-                .help("Open in a tab")
+                .help("Open page")
             }
             mark
             if opens {

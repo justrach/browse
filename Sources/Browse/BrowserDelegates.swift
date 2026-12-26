@@ -79,6 +79,15 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
             decisionHandler(.cancel)
             return
         }
+        // News sites often open ordinary article links in a new window.
+        // Keep following them in the source pane, including its Back history.
+        if chatSource?.built === webView, action.sourceFrame.isMainFrame, action.navigationType == .linkActivated,
+           action.targetFrame == nil, action.request.httpMethod == "GET", Self.peekable(url),
+           action.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty {
+            decisionHandler(.cancel)
+            webView.load(action.request)
+            return
+        }
         // Pin links to new tabs, when Settings › Tabs asks for it.
         if prefs.pinLinksOpenTabs, action.navigationType == .linkActivated,
            action.targetFrame?.isMainFrame == true,
@@ -105,7 +114,8 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         if action.navigationType == .linkActivated,
            ["http", "https"].contains(scheme),
            action.modifierFlags.contains(.command) {
-            open(url, foreground: !action.modifierFlags.contains(.shift), from: tab(for: webView))
+            let source = chatSource?.built === webView ? chatSource : tab(for: webView)
+            open(url, foreground: !action.modifierFlags.contains(.shift), from: source)
             decisionHandler(.cancel)
             return
         }
@@ -469,6 +479,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         // A page with nothing to lay out never has a first frame. Done is
         // done, and it is shown.
         (webView as? PageView)?.showFirstFrame()
+        highlightChatSource(in: webView)
         guard let tab = anyTab(for: webView), let url = tab.address else { return }
         tab.uncover()
         tellStore(tab)
