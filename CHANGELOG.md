@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.17.0 — 26 December 2026
+
 ### Added
 
 - Use CodeGraff’s NanoAttention models in the model picker and dictate into Ask or chat on Apple silicon. Turn either feature on in **Settings › Agent**.
