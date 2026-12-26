@@ -79,11 +79,14 @@ check(
     "AgentColumn.said avoids offscreen ScrollView .mask(...) for 120 FPS chat scrolling",
 )
 
-# 5. AgentColumn.head must not render a wrapped 'harness' pill next to graff.
-head_match = re.search(r"private var head: some View \{.*?\n    \}", agent_col, re.S)
+# 5. Keep both chat titles on one line without a wrapping 'harness' pill.
+chat_heading = read("Sources/Browse/ChatHeading.swift")
+agent_heading = re.search(r"private func agentHeading\(.*?\n    \}", agent_col, re.S)
 check(
-    head_match is not None and 'Text("harness")' not in head_match.group(0),
-    "AgentColumn.head has no narrow-width-wrapping harness badge",
+    agent_heading is not None and ".lineLimit(1)" in agent_heading.group(0)
+    and ".lineLimit(1)" in chat_heading
+    and 'Text("harness")' not in agent_col + chat_heading,
+    "Sidebar and full-page chat headings stay on one line without a harness badge",
 )
 
 # 6. TabPaletteView must clip its card container and bound its preview height.
