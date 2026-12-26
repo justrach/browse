@@ -1,3 +1,5 @@
+Choose Work on a new tab to compare contract renewals, review a budget or shortlist vendors. Group chats into projects, mark them unread and find finished work in the archive. Save prompts and schedule recurring briefs from the Task library. Interactive HTML previews now open right in the conversation.
+
 Open interactive HTML previews from chat, including saved conversations. Earlier previews stay with their replies, grouped citations link to each source, and source pages line up neatly beside your chat. Follow a link inside a preview after checking its address.
 
 Open links and citations beside your chat without losing your place or your draft. In smaller windows, use Back to chat or press Escape to return. Choose Keep in tabs to save a page in the background.

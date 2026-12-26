@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.18.0 — 26 December 2026
+
 ### Added
 
 - Schedule a saved task to deliver an unread brief daily, on weekdays or weekly. Browse catches up once after a missed run. Editing the prompt stops the schedule until you review it again.
