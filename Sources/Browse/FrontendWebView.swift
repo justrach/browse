@@ -8,15 +8,17 @@ struct FrontendWebView: NSViewRepresentable {
     let picking: Bool
     let selected: String?
     var zoom: CGFloat = 1
+    var offerLink: ((URL) -> Void)? = nil
     let picked: (String, Int) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
-        context.coordinator.makeWebView()
+        context.coordinator.makeWebView(links: offerLink != nil)
     }
 
     func updateNSView(_ web: WKWebView, context: Context) {
+        context.coordinator.picker.offerLink = offerLink
         if abs(web.pageZoom - zoom) > 0.001 { web.pageZoom = zoom }
         context.coordinator.show(html, in: web)
         context.coordinator.picker.update(picking: picking, selected: selected, picked: picked)
@@ -34,7 +36,7 @@ struct FrontendWebView: NSViewRepresentable {
         private var source: String?
         private var ready = false
 
-        func makeWebView() -> WKWebView {
+        func makeWebView(links: Bool) -> WKWebView {
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
             config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -51,7 +53,7 @@ struct FrontendWebView: NSViewRepresentable {
                 source: noPeers, injectionTime: .atDocumentStart, forMainFrameOnly: false
             ))
             let web = WKWebView(frame: .zero, configuration: config)
-            picker.install(in: web)
+            picker.install(in: web, links: links)
             web.navigationDelegate = self
             web.uiDelegate = self
             web.allowsLinkPreview = false

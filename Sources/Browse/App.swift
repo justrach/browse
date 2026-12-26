@@ -619,7 +619,7 @@ struct ContentView: View {
     private var stage: some View {
         HStack(spacing: 0) {
             if consulting && browser.agentFull {
-                ChatWithSource(browser: browser) {
+                ChatWithSource(browser: browser, framed: arcFrame) {
                     AgentColumn(browser: browser, agent: browser.agent, prefs: browser.prefs,
                                 full: true, fullHeight: arcFrame, darkCanvas: darkCanvas)
                 }
@@ -695,7 +695,7 @@ struct ContentView: View {
     /// A tab's page, with what goes over the page in front: the link under
     /// the pointer, Find, the offer to fill a form, saved sign-ins.
     private func pane(_ tab: Tab, corner: CGFloat = 0, active: Bool = true) -> some View {
-        Page(tab: tab, corner: corner, active: active)
+        Page(tab: tab, corners: .init(radius: corner), active: active)
             .overlay { paneOverlays(tab, includePageOverlays: false) }
     }
 

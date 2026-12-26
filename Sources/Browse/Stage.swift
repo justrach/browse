@@ -1,6 +1,20 @@
 import SwiftUI
 import WebKit
 
+/// A toolbar inside the same card owns the two top corners. Keep the
+/// WebKit layer and its SwiftUI overlays flush against its bottom edge.
+struct PageCorners: Equatable {
+    var radius: CGFloat = 0
+    var belowToolbar = false
+
+    var shape: UnevenRoundedRectangle {
+        let top = belowToolbar ? 0 : radius
+        return UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: radius,
+                                      bottomTrailingRadius: radius, topTrailingRadius: top,
+                                      style: .continuous)
+    }
+}
+
 /// Everything below the strip: the page, the line that says it is coming, and
 /// the sentence that says it never did.
 ///
@@ -12,7 +26,7 @@ import WebKit
 struct Page: View {
     let tab: Tab
     /// Rounded, as a card in a split (Split.swift); square on its own.
-    var corner: CGFloat = 0
+    var corners = PageCorners()
     /// False while transitioning out in favor of `SplitStage` so an exiting
     /// single-pane stage never reclaims a `WKWebView` mid-animation.
     var active: Bool = true
@@ -29,11 +43,11 @@ struct Page: View {
             // the tab stayed empty. Nothing, then the page, is a change.
             WebStage(
                 page: stage.showsLiveWeb ? tab.web : nil,
-                corner: corner,
+                corners: corners,
                 active: active
             )
             if stage.hasOverlay {
-                PageOverlays(tab: tab, corner: corner)
+                PageOverlays(tab: tab, corners: corners)
             }
         }
     }
@@ -261,7 +275,7 @@ struct BackdropShadowView: NSViewRepresentable {
 /// AppKit and layers these overlays separately so resizing never runs SwiftUI.
 struct PageOverlays: View {
     @ObservedObject var tab: Tab
-    var corner: CGFloat = 0
+    var corners = PageCorners()
 
     var body: some View {
         let content = ZStack {
@@ -330,8 +344,8 @@ struct PageOverlays: View {
         .animation(Motion.quick, value: tab.cover == nil)
         .animation(Motion.quick, value: tab.loading)
 
-        if corner > 0 {
-            content.clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        if corners.radius > 0 {
+            content.clipShape(corners.shape)
         } else {
             content
         }
@@ -430,12 +444,12 @@ private struct Disc: View {
 /// reload, no lost scroll position, no forgotten form.
 struct WebStage: NSViewRepresentable {
     let page: NSView?
-    var corner: CGFloat = 0
+    var corners = PageCorners()
     var active: Bool = true
 
     final class Coordinator {
         weak var lastPage: NSView?
-        var lastCorner: CGFloat = -1
+        var lastCorners: PageCorners?
         var hasUpdated = false
     }
 
@@ -446,13 +460,13 @@ struct WebStage: NSViewRepresentable {
     func updateNSView(_ view: StageView, context: Context) {
         guard active else { return }
         let coord = context.coordinator
-        let cornerChanged = !coord.hasUpdated || coord.lastCorner != corner
+        let cornerChanged = coord.lastCorners != corners
         let pageChanged = !coord.hasUpdated || coord.lastPage !== page || (page != nil && page?.superview !== view)
         guard cornerChanged || pageChanged else { return }
         coord.hasUpdated = true
         if cornerChanged {
-            coord.lastCorner = corner
-            view.round(corner)
+            coord.lastCorners = corners
+            view.round(corners.radius, belowToolbar: corners.belowToolbar)
         }
         coord.lastPage = page
         view.show(page)
@@ -467,10 +481,15 @@ struct WebStage: NSViewRepresentable {
 final class StageView: NSView {
     /// A page is an AppKit view, which SwiftUI's clipping doesn't reach:
     /// the corners are cut here, on the layer that holds it.
-    func round(_ corner: CGFloat) {
+    func round(_ corner: CGFloat, belowToolbar: Bool = false) {
+        // StageView is unflipped, so the bottom edge is at minY.
+        let mask: CACornerMask = belowToolbar
+            ? [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            : [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         let now = layer?.cornerRadius ?? 0
-        guard now != corner else { return }
+        guard now != corner || (corner > 0 && layer?.maskedCorners != mask) else { return }
         wantsLayer = true
+        layer?.maskedCorners = mask
         layer?.cornerRadius = corner
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = corner > 0

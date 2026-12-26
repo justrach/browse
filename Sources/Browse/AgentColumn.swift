@@ -35,6 +35,7 @@ struct AgentColumn: View {
     @State private var showingGuide = false
     @State private var showingTasks = false
     @State private var showingBrowserChat = false
+    @State private var artifact: ChatArtifact?
     @State private var showingMCP = false
     @State private var menuHover = false
     @State private var scrolledUp = false
@@ -117,8 +118,7 @@ struct AgentColumn: View {
         .clipShape(RoundedRectangle(cornerRadius: full && !fullHeight ? 0 : Split.corner, style: .continuous))
         .overlay {
             if full && fullHeight {
-                card.strokeBorder(Palette.hairline, lineWidth: 0.75)
-                    .allowsHitTesting(false)
+                ChatPaneBorder()
             } else if !full {
                 ZStack {
                     card.strokeBorder(
@@ -169,11 +169,20 @@ struct AgentColumn: View {
                 browser.active?.seekVideo(to: seconds)
                 return .handled
             }
+            if url.isFileURL || url.scheme == nil {
+                guard let view = ChatArtifact(link: url) else {
+                    browser.announce("This local link isn’t a saved HTML preview.")
+                    return .discarded
+                }
+                artifact = view
+                return .handled
+            }
             guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return .systemAction }
             browser.openChatLink(url)
             return .handled
         })
         .onChange(of: agent.chatID) { _, _ in
+            artifact = nil
             if full, browser.chatSource != nil { browser.closePeek() }
         }
         .onAppear {
@@ -181,6 +190,9 @@ struct AgentColumn: View {
             focusInput()
         }
         .onChange(of: browser.agentFocusRequest) { _, _ in focusInput() }
+        .sheet(item: $artifact) { view in
+            ChatArtifactPreview(artifact: view, visit: browser.openChatLink)
+        }
         .sheet(item: $browser.agentFeedback) { draft in
             AgentFeedbackView(draft: draft)
         }
@@ -394,9 +406,9 @@ struct AgentColumn: View {
                 }
                 .fixedSize()
             }
-            .padding(.horizontal, chatPage ? 12 : full ? 20 : (compact ? 9 : 14))
+            .padding(.horizontal, chatPage ? Metrics.chatHeaderInset : full ? 20 : (compact ? 9 : 14))
         }
-        .frame(height: chatPage ? 46 : full ? 52 : 42)
+        .frame(height: chatPage ? Metrics.chatHeader : full ? 52 : 42)
         .overlay(alignment: .bottom) {
             if !full {
                 Rectangle()
@@ -1666,22 +1678,25 @@ private struct Turn: Identifiable, Equatable {
     var work: [Agent.Entry] = []
     var answer: [Agent.Entry] = []
 
-    /// The answer is what it said last, after the last thing it did; all
-    /// that came before is work. While a reply is still coming it is the
-    /// answer, and moves into the work if graff goes on to do something.
+    /// Page titles, plans and thoughts can arrive after the answer. Keep
+    /// them in the activity list without folding away the reply. A saved
+    /// preview may also follow the text that introduces it.
     static func split(_ entries: [Agent.Entry]) -> [Turn] {
         var turns: [Turn] = []
         var said: [Agent.Entry] = []
         var asked: Agent.Entry?
         func close() {
             guard asked != nil || !said.isEmpty else { return }
-            let tail = said.reversed().prefix { $0.kind == .reply || $0.kind == .note }.count
-            turns.append(Turn(
-                id: asked?.id ?? said.first?.id ?? UUID(),
-                you: asked,
-                work: Array(said.dropLast(tail)),
-                answer: Array(said.suffix(tail))
-            ))
+            let boundary = said.lastIndex { $0.kind == .tool && $0.artifact == nil } ?? -1
+            var turn = Turn(id: asked?.id ?? said.first?.id ?? UUID(), you: asked)
+            for (index, entry) in said.enumerated() {
+                if index > boundary && (entry.kind == .reply || entry.kind == .note) {
+                    turn.answer.append(entry)
+                } else {
+                    turn.work.append(entry)
+                }
+            }
+            turns.append(turn)
         }
         for entry in entries {
             if entry.kind == .you {
@@ -1697,6 +1712,10 @@ private struct Turn: Identifiable, Equatable {
     }
 
     var started: Date? { you?.at ?? work.first?.at }
+    var artifacts: [ChatArtifact] {
+        var seen = Set<String>()
+        return work.compactMap(\.artifact).filter { seen.insert($0.id).inserted }
+    }
     var canRecoverVisual: Bool {
         you?.frontend == true && work.contains {
             guard let step = $0.step, $0.status == "completed", step.kind == .edit || step.kind == .write else { return false }
@@ -1712,6 +1731,12 @@ private struct Turn: Identifiable, Equatable {
         case let (nil, b?): return b
         case (nil, nil): return nil
         }
+    }
+}
+
+extension AgentColumn {
+    static func visibleReplies(in entries: [Agent.Entry]) -> [String] {
+        Turn.split(entries).flatMap { $0.answer.compactMap { $0.kind == .reply ? $0.text : nil } }
     }
 }
 
@@ -1797,6 +1822,9 @@ private struct TurnView: View, Equatable {
                     EntryRow(entry: entry, full: full, visit: visit)
                         .equatable()
                 }
+            }
+            ForEach(turn.artifacts) { artifact in
+                ChatArtifactButton(artifact: artifact)
             }
             if inline && page {
                 VisualSlot(building: true)

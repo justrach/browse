@@ -102,6 +102,27 @@ private func url(_ value: String) -> URL {
         check(literal.text == "Details.[\(marker)1](\(balanced))", "preserve balanced parentheses in the inline URL")
     }
 
+    static func groups() throws {
+        let a = "[Shipping](\(first))", b = "[Returns](\(second))"
+        for gap in [" · ", ", ", " ", "", "\u{a0}"] {
+            let result = Citations.mark("Terms apply. \(a)\(gap)\(b)")
+            check(result.sources.map(\.url) == [url(first), url(second)], "collect both sources with separator '\(gap)'")
+            let rich = try AttributedString(markdown: result.text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+            let styled = Citations.style(rich, size: 13)
+            check(String(styled.characters) == "Terms apply.1,\u{202f}2", "adjacent numbers must not read as 12")
+            check(styled.runs.compactMap(\.link) == [url(first), url(second)], "each footnote opens its exact passage")
+        }
+        let result = Citations.mark("Terms apply. (\(a), \(b) · \(a))")
+        check(result.sources.count == 2 && result.text.hasSuffix("](\(first))"), "grouped repeats reuse cards and consume parentheses")
+        let anchors = Citations.mark("Sections. [Intro](\(page)#intro) · [End](\(page)#end)")
+        check(anchors.sources.count == 1 && anchors.text.contains("](\(page)#end)"), "share a page card while retaining each anchor")
+        for text in ["See \(a) \(b)", "1. \(a), \(b)", "- \(a) · \(b)", "More. \(a) · \(b) are linked.", "See (\(a)) for terms.",
+                     "`Terms. \(a) · \(b)`", "| Terms. \(a) · \(b) |"] {
+            let marked = Citations.mark(text)
+            check(marked.sources.isEmpty && marked.text == text, "keep prose, list links, code and tables intact")
+        }
+    }
+
     static func untouched() {
         let unchanged = """
         Read [the guide](\(first)) for details.
@@ -124,6 +145,7 @@ private func url(_ value: String) -> URL {
     static func main() throws {
         fragments()
         try citations()
+        try groups()
         untouched()
         print("PASS evidence fragments, source numbering, link destinations, labels and Markdown exclusions")
     }
