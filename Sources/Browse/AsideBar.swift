@@ -25,6 +25,7 @@ struct AsideBar: View {
 
     @State private var addressHover = false
     @State private var askHover = false
+    @State private var running = false
 
     private var tint: PageTint? {
         browser.prefs.sideTint ? PageTint(browser.activeHue, over: scheme) : nil
@@ -89,6 +90,7 @@ struct AsideBar: View {
 
                 // Right-side utility doors + top-right graff pill (always visible, never clipped).
                 HStack(spacing: 4) {
+                    if browser.prefs.usesAgent { AgentTabsButton(browser: browser) }
                     if !sidebarOpen {
                         UpdateChip(browser: browser)
                         if browser.activeDownloadCount > 0 || !browser.loot.active.isEmpty {
@@ -130,6 +132,7 @@ struct AsideBar: View {
                                     ShortcutBadge(keys: keyHint)
                                 }
                             }
+                            .modifier(AgentRunLabel(agent: browser.agentLoaded ? browser.agent : nil, running: $running))
                             .padding(.leading, 9)
                             .padding(.trailing, !agentOpen ? 6 : 10)
                             .frame(height: 28)
@@ -154,8 +157,10 @@ struct AsideBar: View {
                             .contentShape(Capsule())
                         }
                         .buttonStyle(TactilePress())
+                        .accessibilityLabel(agentOpen ? "Hide graff" : "Open graff")
+                        .accessibilityValue(running ? "Running" : "")
                         .onHover { askHover = $0 }
-                        .chromeTooltip((agentOpen ? "Hide graff" : "Open graff") + "   \(keyHint)  ·  Press . while reading", edge: .bottom)
+                        .chromeTooltip((running ? "Task running  ·  " : "") + (agentOpen ? "Hide graff" : "Open graff") + "   \(keyHint)  ·  Press . while reading", edge: .bottom)
                         .padding(.leading, 4)
                     }
                 }

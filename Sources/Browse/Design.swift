@@ -161,7 +161,7 @@ enum Metrics {
     static let agentMax: CGFloat = 640
     /// The measure its talk is held to when it fills the stage (see
     /// AgentColumn.swift).
-    static let chat: CGFloat = 680
+    static let chat: CGFloat = 868
 }
 
 // One spring for anything that moves between two places, one for anything that

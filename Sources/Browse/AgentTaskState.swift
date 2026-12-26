@@ -49,6 +49,7 @@ extension Agent {
 /// A persistent place to see why work paused and what can happen next.
 struct AgentTaskStateView: View {
     @ObservedObject var agent: Agent
+    var showFinished = true
     let focus: () -> Void
     var onOpenSettings: (() -> Void)? = nil
     var onReportProblem: (() -> Void)? = nil
@@ -63,7 +64,7 @@ struct AgentTaskStateView: View {
         case .answer, .approval, .interrupted, .stopped, .signedOut, .missing:
             return true
         case .finished:
-            return !dismissedFinished && !agent.entries.isEmpty
+            return showFinished && !dismissedFinished && !agent.entries.isEmpty
         case .idle, .starting, .working:
             return false
         }

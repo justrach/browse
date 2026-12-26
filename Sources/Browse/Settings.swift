@@ -325,6 +325,7 @@ struct SettingsPanel: View {
         SearchEntry(.tabs, "Hide the sidebar until the pointer reaches the edge", "Auto-hide sidebar for full-width reading", keywords: "fold autohide edge peek"),
         SearchEntry(.tabs, "Colour the sidebar like the page", "Tint the frosted sidebar glass with the active page hue", keywords: "color tint glass theme ambient"),
         SearchEntry(.tabs, "Tint the title bar like the page", "Match the top title strip colour to the active page in top-tab mode", keywords: "color tint title bar top strip chrome"),
+        SearchEntry(.tabs, "Search and Ask on new tabs", "Switch with Tab and pick up recent chats or tasks", keywords: "home start page agent graff prompts starters"),
         SearchEntry(.tabs, "Compact top address bar", "Show the page address and Ask button in one row", keywords: "header toolbar url bar graff"),
         SearchEntry(.tabs, "Always keep address bar visible", "Keep a compact address bar visible above the page in top-tab and folded modes", keywords: "always visible address url toolbar bar"),
         SearchEntry(.tabs, "Tabs show", "Favicons or letters on tabs and pins", keywords: "icons favicons monogram letters glyph"),
@@ -349,6 +350,9 @@ struct SettingsPanel: View {
         SearchEntry(.agent, "Connected apps", "Let other apps use Browse with your permission", keywords: "mcp pair pairing codegraff codex claude bridge json permissions revoke"),
         SearchEntry(.agent, "Ask about selected text", "Right-click any selection to send it to graff", keywords: "selection passage context menu"),
         SearchEntry(.agent, "Task library", "Reusable prompt templates saved on this Mac", keywords: "prompts templates instructions"),
+        SearchEntry(.agent, "Frontend previews", "Build a web page beside graff", keywords: "frontend website design prototype html css javascript code mobile preview"),
+        SearchEntry(.agent, "NanoAttention", "Use local models from the CodeGraff Mac app", keywords: "on device local inference flint inkling qwen apple silicon download"),
+        SearchEntry(.agent, "On-device dictation", "Dictate into Ask and chat with CodeGraff", keywords: "voice speech microphone mic nanoattention transcribe"),
         SearchEntry(.agent, "Keep a draft per tab", "Remember unsent graff drafts independently for each tab", keywords: "drafts tabs composer"),
         SearchEntry(.agent, "Continue in browser", "Access this conversation from another device", keywords: "remote mobile browser chat"),
         SearchEntry(.agent, "Other accounts", "Sign into Codex, Kimi, and other providers via graff login", keywords: "providers models api key login"),
@@ -675,6 +679,13 @@ struct SettingsPanel: View {
 
     private var tabs: some View {
         Card {
+            Line("Search and Ask on new tabs", prefs.usesAgent
+                 ? "Press Tab to switch between web search and graff. Show recent chats and tasks on regular new tabs."
+                 : "Turn on graff in Settings › Agent to use this page.") {
+                Switch(on: $prefs.newTabHome)
+                    .disabled(!prefs.usesAgent)
+            }
+            Rule()
             Line("Tabs in a sidebar", "Down the left instead of across the top. Pull its edge to make it wider; double-click the edge to reset.") {
                 Switch(on: Binding(
                     get: { prefs.sidebar },

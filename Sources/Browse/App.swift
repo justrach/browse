@@ -823,11 +823,11 @@ struct ContentView: View {
                 Omnibox(browser: browser, over: over,
                         availableWidth: layout.width, stacked: stacked)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: stacked ? .top : .center)
-                    .padding(.top, stacked ? chrome.height + 2 * Split.gap : (over ? chrome.height : 0))
+                    .padding(.top, stacked ? chrome.height + 2 * Split.gap : (over || browser.newTabHomeShowing ? chrome.height : 0))
                     .padding(.leading, layout.leading)
                     .padding(.trailing, layout.trailing)
             }
-            .ignoresSafeArea(edges: stackedAddress || browser.active?.isBlank == false ? .top : [])
+            .ignoresSafeArea(edges: stackedAddress || browser.newTabHomeShowing || browser.active?.isBlank == false ? .top : [])
             .animation(Motion.panelSlide, value: consulting)
             .transition(.scale(scale: 0.97).combined(with: .opacity))
         }
@@ -1506,6 +1506,9 @@ struct ContentView: View {
     private static var lastAgentToggleTimestamp: TimeInterval = -1
 
     private func take(_ event: NSEvent) -> Bool {
+        // The new-tab picker owns Escape and Return even when AppKit
+        // routes the key through its parent window above an existing page.
+        if browser.omnibox.choosingModel { return false }
         // Let the active sheet handle its own Find, Escape and Return.
         // Otherwise searching MCP tools opens Find on the page underneath.
         if let panel = AgentMCPPanel.host, let target = event.window,
@@ -1552,6 +1555,22 @@ struct ContentView: View {
         // Escape puts the page back. On a blank tab there is no page to put
         // back, so it belongs to whatever else wants it.
         if event.keyCode == 53 {
+            if browser.talkOnStage, browser.chatHistoryShown, !browser.hasModalOverlay, event.window === Links.window {
+                browser.chatHistoryShown = false
+                browser.focusAgent()
+                return true
+            }
+            if browser.newTabHomeShowing, browser.omnibox.showingChats, event.window === Links.window {
+                browser.omnibox.showingChats = false
+                return true
+            }
+            if browser.newTabHomeShowing, event.window?.firstResponder is NanoTextView {
+                return false // Switch back to Search before dismissing ⌘T.
+            }
+            if browser.talkOnStage, browser.agent.frontend?.picking == true, !browser.hasModalOverlay {
+                browser.agent.frontend?.picking = false
+                return true
+            }
             if let web = browser.active?.built, WindowFullScreen.shared.fills(web) {
                 if browser.tabSwitcher != nil { browser.closeTabSwitcher() }
                 WindowFullScreen.shared.end(web)
@@ -1727,6 +1746,8 @@ struct ContentView: View {
                 return true
             }
             if browser.editingTab != nil { return true }
+            // The new tab field handles Tab itself. Arrows still walk completions.
+            if browser.newTabHomeShowing, !flags.contains(.shift) { return false }
             if browser.fieldShowing, !browser.offers.isEmpty, !(event.window?.firstResponder is NanoTextView) {
                 browser.walk(flags.contains(.shift) ? -1 : 1)
                 return true
@@ -1755,8 +1776,9 @@ struct ContentView: View {
 
         // ⌘↩ in the address field: the words go to Codegraff, not to a page.
         if flags.contains(.command), !flags.contains(.option), !flags.contains(.control),
-           event.keyCode == 36, browser.fieldShowing, !(event.window?.firstResponder is NanoTextView) {
-            browser.ask(browser.typed)
+           event.keyCode == 36, browser.fieldShowing, !browser.talkOnStage, !browser.omnibox.showingChats,
+           !(event.window?.firstResponder is NanoTextView) {
+            browser.askFromAddress(browser.typed)
             return true
         }
 

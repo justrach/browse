@@ -21,13 +21,38 @@ struct Step: Codable, Equatable {
     var kind: Kind
     /// The one line beside the label: the command, the path, the query.
     var detail: String
-    /// For `other`: the tool's own name, as Harness keeps it.
+    /// For `other`: the tool's own name. For browser actions with a
+    /// destination, the browser verb (never the raw arguments).
     var name = ""
+    /// Only the agent's own numbered pages can supply a live site label.
+    var browserPage: Int?
 
     /// The line beside the label. A tool Harness can't type shows its own
     /// name there ("Tool · mcp__x__y"); graff's agent controls name their
     /// target ("Waiting on · agent 2").
-    var shown: String { kind == .other && detail.isEmpty ? name : detail }
+    var shown: String {
+        if kind == .browse, let status = browserStatus() { return status }
+        return kind == .other && detail.isEmpty ? name : detail
+    }
+
+    /// Navigation has a destination from the outset. Reads and link checks
+    /// have only a page reference, resolved while that page is open.
+    func browserStatus(page: URL? = nil, completed: Bool = false) -> String? {
+        guard kind == .browse else { return nil }
+        let host = Steps.browserSite(page)
+        switch name {
+        case "open", "open_tab":
+            let destination = detail.isEmpty ? (name == "open_tab" ? "a tab" : "a page") : detail
+            return (completed ? "Opened " : "Opening ") + destination
+        case "go":
+            return (completed ? "Went to " : "Going to ") + (detail.isEmpty ? "a page" : detail)
+        case "links":
+            return (completed ? "Checked links" : "Checking links") + (host.map { " on \($0)" } ?? "")
+        case "read", "read_markdown":
+            return (completed ? "Read " : "Reading ") + (host ?? "the page")
+        default: return nil
+        }
+    }
 
     /// Harness's chip label.
     var label: String {
@@ -146,8 +171,18 @@ enum Steps {
         let graffTool = meta?["graff/toolName"] as? String
 
         // The browser's own tools, called through graff's MCP.
-        if let tool = [title, graffTool ?? ""].first(where: { Steps.browserTool($0) != nil }).flatMap(Steps.browserTool) {
-            return Step(kind: .browse, detail: tool)
+        if let tool = browserTool(graffTool ?? "") ?? browserTool(title) {
+            switch tool {
+            case "open", "open_tab", "go":
+                let site = browserSite(URL(string: input("url") ?? title))
+                return Step(kind: .browse, detail: site ?? "", name: tool)
+            case "read", "read_markdown", "links":
+                let ref = input("page")?.lowercased() ?? ""
+                let page = ref.hasPrefix("p") ? Int(ref.dropFirst()) : nil
+                return Step(kind: .browse, detail: "", name: tool, browserPage: page)
+            default:
+                return Step(kind: .browse, detail: browserLabel(tool))
+            }
         }
         // graff's background agents: the parent waiting on, messaging or
         // resuming one.
@@ -206,24 +241,36 @@ enum Steps {
 
     /// A step for a tool kept before steps were typed: from its title alone.
     static func fallback(_ entry: Agent.Entry) -> Step {
-        if let tool = browserTool(entry.text) { return Step(kind: .browse, detail: tool) }
-        return typed(["kind": entry.act.isEmpty ? "other" : entry.act, "title": entry.text])
+        typed(["kind": entry.act.isEmpty ? "other" : entry.act, "title": entry.text])
+    }
+
+    static func browserSite(_ url: URL?) -> String? {
+        guard let url, let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              url.user == nil, url.password == nil, let host = url.host(), !host.isEmpty else { return nil }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    private static func browserTool(_ title: String) -> String? {
+        // mcp__search__ in chats from before the app was browse.
+        guard let prefix = ["mcp__browse__", "mcp__search__"].first(where: title.hasPrefix) else { return nil }
+        return String(title.dropFirst(prefix.count))
     }
 
     /// The browser's tools, said as what they do.
-    static func browserTool(_ title: String) -> String? {
-        // mcp__search__ in chats from before the app was browse.
-        guard let prefix = ["mcp__browse__", "mcp__search__"].first(where: title.hasPrefix) else { return nil }
-        let tool = String(title.dropFirst(prefix.count))
-        return [
-            "search": "Searching the web", "read_pages": "Reading pages", "open": "Opening a page",
-            "read": "Reading the page", "links": "Looking at the links", "go": "Going to a page",
+    private static func browserLabel(_ tool: String) -> String {
+        [
+            "search": "Searching the web", "read_pages": "Reading pages",
+            "page_info": "Checking page details",
+            "console_logs": "Reading console messages", "network_requests": "Checking network requests",
             "back": "Going back", "forward": "Going forward", "reload": "Reloading",
-            "click": "Clicking", "type": "Typing", "submit": "Submitting a form",
+            "click": "Clicking", "click_at": "Clicking", "type": "Typing", "submit": "Submitting a form",
             "form_fields": "Reading the form", "fill": "Filling in the form", "drive": "Filling in with Jev",
+            "snapshot": "Checking page elements", "scroll": "Scrolling the page", "hover": "Hovering over an element",
+            "press_key": "Pressing a key", "wait_for": "Waiting for the page",
+            "theme": "Creating a theme",
             "run_js": "Running a script on the page", "screenshot": "Looking at the page",
             "tabs": "Looking at your tabs", "show": "Showing you a page", "close": "Closing a page",
-        ][tool] ?? tool
+        ][tool] ?? "Using the browser"
     }
 
     /// graff's plan, as Harness keeps it: each entry's words and whether

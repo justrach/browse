@@ -17,6 +17,20 @@ From macOS 27, Chrome, Brave and Edge (and Firefox) keep their folders to themse
 
 From Safari, use Safari's File › Export Browsing Data to File… and choose the zip it makes. Its passwords file is unencrypted, so delete the zip afterwards.
 
+## NanoAttention and dictation
+
+Both options start off. When you enable **NanoAttention**, Browse asks the CodeGraff app which local models are available. When you select one and send a message, Browse creates a new CodeGraff chat titled **Browse** on this Mac. It includes your message, up to 12,000 characters of recent conversation and the page context included in the composer. That chat uses CodeGraff’s permissions, history and sync settings. Deleting a conversation in Browse leaves the CodeGraff copies in place. If the selected model becomes unavailable, Browse stops the request. Choosing a different model can send recent conversation text to that provider on your next turn.
+
+**On-device dictation** uses CodeGraff’s installed speech model independently of the selected chat model. Clicking the microphone starts a recording of up to 105 seconds. Browse removes the temporary audio file after transcription, cancellation or an error. The words go into your draft. Sending that draft shares its text with the selected model.
+
+## Frontend previews
+
+When you choose **Design** or **Build a frontend**, graff receives your description and the attachments shown in the composer. The page behind the chat stays out unless you attach or pin it. The generated code stays in the conversation like other replies. If graff writes the page in its scratch folder and replies with notes, browse can save a copy of that turn’s HTML with the reply. Reopening a conversation leaves the code inactive until you open the preview.
+
+When you pick an element with **Select**, Browse adds its CSS path and the preview width to your draft. The path can include element IDs and class names. The picker leaves out page text and form values. Graff receives the selection only when you send the edit.
+
+Browse displays the page in a temporary WebKit view with separate website data. It blocks external resources and form submissions. The preview can run inline scripts. Files you export with **Save HTML…** run under the rules of whichever browser opens them.
+
 ## MCP tools and connected apps
 
 The built-in browser tools run locally. Checking the tool list reads no pages.

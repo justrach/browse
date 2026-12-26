@@ -90,6 +90,10 @@ struct ProviderMark: View {
                     .resizable()
                     .scaledToFit()
                     .foregroundStyle(tinted && asset == "claude" ? Color(red: 0.85, green: 0.47, blue: 0.34) : Palette.ink.opacity(0.82))
+            } else if key == NanoAttention.provider {
+                Image(systemName: "cpu")
+                    .font(.system(size: size * 0.9, weight: .medium))
+                    .foregroundStyle(Palette.ink.opacity(0.84))
             } else if key == "codegraff" || key == "graff" {
                 GraffMark(size: size, color: Palette.ink.opacity(0.86))
                     .font(.system(size: size * 0.82, weight: .semibold))

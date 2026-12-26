@@ -40,6 +40,18 @@ final class AgentTools: ObservableObject {
         let loading: Bool
     }
     @Published private(set) var openPages: [OpenPage] = []
+    /// Follow the last target without changing the order used by MCP and eviction.
+    @Published private(set) var activePageID: String?
+    @Published private(set) var readingSites: [String] = []
+    private var readers: [String: String] = [:]
+
+    struct PageClick {
+        let pageID: String
+        let url: URL
+        let point: CGPoint
+        let at = Date()
+    }
+    @Published private(set) var lastPageClick: PageClick?
     private var made = 0
     /// Off every screen: a page wants a window to be drawn and to run at
     /// full speed, and this is it.
@@ -558,7 +570,7 @@ final class AgentTools: ObservableObject {
 
     static let instructions = """
     These tools are a web browser — browse, the one the user is looking at. They work in \
-    pages of their own, out of the user's sight; each page read is listed for the user, who \
+    pages of their own, previewed beside the chat; each page read is listed for the user, who \
     can open it. For research, `search` first, then `read_pages` with every promising link at \
     once — it loads them in parallel — rather than one page at a time. Pages read that way \
     are closed once read; `open` one to keep it. `open` a page to act on \
@@ -750,11 +762,11 @@ final class AgentTools: ObservableObject {
                 return AgentTools.failed("search needs a query")
             }
             let sheet = await load(url, as: "Search: \(query)", reading: true, owner: owner)
+            defer { close(sheet) }
             let (text, error) = await sheet.run(Agent.pageTextScript(limit: 22_000))
             if let error { return AgentTools.failed(error) }
             let (found, _) = await sheet.run(AgentTools.results(excluding: url.host() ?? ""))
             // Read, so closed: it is named in the talk, a click from being a tab.
-            close(sheet)
             var said = "\(sheet.title)\n\n" + AgentTools.cut(text as? String ?? "", 20_000)
             if let found = found as? String, !found.isEmpty { said += "\n\nResults:\n" + found }
             return AgentTools.text(said)
@@ -916,11 +928,16 @@ final class AgentTools: ObservableObject {
         case "click", "submit":
             guard let selector = arguments["selector"] as? String else { return AgentTools.failed("\(name) needs a selector") }
             return await on(arguments, browser, owner, caller) { target in
-                let (value, error) = await target.run(Bench.act(name, selector: selector, text: arguments["text"] as? String ?? ""))
+                let location = name == "click" && owner == AgentTools.graff && target is Sheet
+                let url = target.web.url
+                let (value, error) = await target.run(Bench.act(name, selector: selector, text: arguments["text"] as? String ?? "", reportClick: location))
                 if let error { return AgentTools.failed(error) }
-                guard value as? String == "ok" else { return AgentTools.failed(value as? String ?? "didn't work") }
-                // A click or a submit may have sent the page somewhere.
-                await target.settledIfLoading()
+                if location, let point = value as? [Double], point.count == 2 {
+                    self.recordClick(target, url: url, x: point[0], y: point[1])
+                } else if value as? String != "ok" {
+                    return AgentTools.failed(value as? String ?? "didn't work")
+                }
+                await self.finishAction(on: target, from: url)
                 return AgentTools.said(["page": target.id, "title": target.title, "url": target.address])
             }
 
@@ -930,12 +947,14 @@ final class AgentTools: ObservableObject {
             guard let x, let y else { return AgentTools.failed("click_at needs numeric x and y coordinates") }
             let button = (arguments["button"] as? String ?? "left").lowercased()
             return await on(arguments, browser, owner, caller) { target in
+                let url = target.web.url
                 let (value, error) = await target.run(AgentTools.clickAtScript(x: x, y: y, button: button))
                 if let error { return AgentTools.failed(error) }
                 if let dict = value as? [String: Any], let err = dict["error"] as? String {
                     return AgentTools.failed(err)
                 }
-                await target.settledIfLoading()
+                self.recordClick(target, url: url, x: x, y: y)
+                await self.finishAction(on: target, from: url)
                 var out = (value as? [String: Any]) ?? [:]
                 out["page"] = target.id
                 out["title"] = target.title
@@ -1006,10 +1025,11 @@ final class AgentTools: ObservableObject {
             let selector = arguments["selector"] as? String
             let modifiers = (arguments["modifiers"] as? [Any] ?? []).compactMap { $0 as? String }
             return await on(arguments, browser, owner, caller) { target in
+                let url = target.web.url
                 let (value, error) = await target.run(AgentTools.pressKeyScript(key: key, selector: selector, modifiers: modifiers))
                 if let error { return AgentTools.failed(error) }
                 guard value as? String == "ok" else { return AgentTools.failed(value as? String ?? "press_key failed") }
-                await target.settledIfLoading()
+                await self.finishAction(on: target, from: url)
                 return AgentTools.said(["page": target.id, "key": key, "title": target.title, "url": target.address])
             }
 
@@ -1144,6 +1164,10 @@ final class AgentTools: ObservableObject {
     /// be read and closed, and loads without its pictures.
     private func load(_ url: URL, as label: String?, reading: Bool = false, owner: String) async -> Sheet {
         let sheet = make(reading: reading, owner: owner)
+        if reading, owner == Self.graff {
+            readers[sheet.id] = SiteCard.site(url)
+            readingSites = readers.values.sorted()
+        }
         sheet.go(url)
         await sheet.settled()
         seen(sheet, as: label)
@@ -1248,8 +1272,11 @@ final class AgentTools: ObservableObject {
 
     /// A page put away once it has been read, or when asked.
     private func close(_ sheet: Sheet) {
+        guard pages.contains(where: { $0 === sheet }) else { return }
         pages.removeAll { $0 === sheet }
         sheet.drop()
+        if readers.removeValue(forKey: sheet.id) != nil { readingSites = readers.values.sorted() }
+        if lastPageClick?.pageID == sheet.id { lastPageClick = nil }
         if !sheet.reading { publishPages() }
     }
 
@@ -1271,21 +1298,61 @@ final class AgentTools: ObservableObject {
         return sheet
     }
 
+    /// WebKit reports intermediate URLs to the live preview. Only add the
+    /// final destination to the conversation when an action navigated.
+    private func finishAction(on target: any Target, from previous: URL?) async {
+        await target.settledIfLoading()
+        guard let sheet = target as? Sheet, !sheet.reading,
+              let url = sheet.web.url, url != previous, url.user == nil, url.password == nil,
+              url.scheme == "https" || url.scheme == "http" else { return }
+        seen(sheet)
+    }
+
     /// Named in graff's column, where a click opens it as a tab of the
     /// user's. A connected app's pages aren't graff's to list.
     private func seen(_ sheet: any Target, as label: String? = nil) {
-        if let sheet = sheet as? Sheet, sheet.owner != AgentTools.graff { return }
+        if let sheet = sheet as? Sheet, sheet.owner != AgentTools.graff || !pages.contains(where: { $0 === sheet }) { return }
         guard let url = sheet.web.url else { return }
         browser?.agent.saw(url, title: label ?? sheet.title)
         publishPages()
     }
 
     private func publishPages() {
-        let current = pages.filter { $0.owner == AgentTools.graff && !$0.reading }.compactMap { sheet -> OpenPage? in
+        let visible = pages.filter { $0.owner == AgentTools.graff && !$0.reading && $0.web.url != nil }
+        let current = visible.compactMap { sheet -> OpenPage? in
             guard let url = sheet.web.url else { return nil }
             return OpenPage(id: sheet.id, title: sheet.title, url: url, loading: sheet.web.isLoading)
         }
         if openPages != current { openPages = current }
+        let active = visible.max { $0.lastUsed < $1.lastUsed }?.id
+        if activePageID != active { activePageID = active }
+    }
+
+    private func recordClick(_ target: any Target, url: URL?, x: Double, y: Double) {
+        guard let url, let sheet = target as? Sheet, sheet.owner == Self.graff, !sheet.reading,
+              pages.contains(where: { $0 === sheet }), sheet.web.url == url,
+              sheet.web.bounds.contains(CGPoint(x: x, y: y)) else { return }
+        lastPageClick = PageClick(pageID: sheet.id, url: url,
+                                  point: CGPoint(x: x / sheet.web.bounds.width, y: y / sheet.web.bounds.height))
+    }
+
+    /// Draw the existing viewport locally. No navigation, focus change, saved
+    /// screenshot or extension of the agent page's idle lifetime.
+    func preview(_ page: OpenPage, width: CGFloat) async -> NSImage? {
+        guard let sheet = pages.first(where: { $0.id == page.id && $0.owner == Self.graff && !$0.reading }),
+              sheet.web.url == page.url, sheet.web.window != nil, !Task.isCancelled else { return nil }
+        let shot = WKSnapshotConfiguration()
+        shot.afterScreenUpdates = false
+        shot.snapshotWidth = NSNumber(value: min(width, sheet.web.bounds.width))
+        let image = try? await sheet.web.takeSnapshot(configuration: shot)
+        guard !Task.isCancelled, sheet.web.url == page.url, pages.contains(where: { $0 === sheet }) else { return nil }
+        return image
+    }
+
+    func closeAgentPage(_ id: String) {
+        guard let sheet = pages.first(where: { $0.id == id && $0.owner == Self.graff && !$0.reading }) else { return }
+        close(sheet)
+        releaseRoomIfEmpty()
     }
 
     /// A deliberate UI action opens a copy, using the browser's sign-ins.
@@ -1337,8 +1404,11 @@ final class AgentTools: ObservableObject {
         if ref.isEmpty, caller == nil, let pinned = browser.agent.pinned, browser.tabs.contains(where: { $0 === pinned }) {
             return await act(TabTarget(tab: pinned))
         }
-        if ref.isEmpty, let latest = mine.last { latest.lastUsed = Date(); return await act(latest) }
-        if let sheet = mine.first(where: { $0.id == ref }) { sheet.lastUsed = Date(); return await act(sheet) }
+        if let sheet = ref.isEmpty ? mine.last : mine.first(where: { $0.id == ref }) {
+            sheet.lastUsed = Date()
+            if owner == Self.graff, !sheet.reading { publishPages() }
+            return await act(sheet)
+        }
         if let tab = tab(ref, browser) {
             if let refused = await refusedTabs(caller) { return refused }
             return await act(TabTarget(tab: tab))

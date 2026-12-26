@@ -40,6 +40,13 @@ private func url(_ value: String) -> URL {
         let limit = String(repeating: "x", count: 320)
         check(EvidenceLink(url("http://example.org/#:~:text=" + limit))?.passage == limit, "allow 320 characters")
 
+        let excerpt = EvidenceLink(page: url(section), selection: " \n C++\t&  café, %20\nNext paragraph.")
+        check(excerpt?.page.absoluteString == section, "keep a selected passage out of the source URL")
+        check(excerpt?.passage == "C++ & café, %20", "find the first line literally, without percent decoding")
+        check(EvidenceLink(page: url(page), selection: limit + "…")?.passage == limit, "bound local Find queries")
+        check(EvidenceLink(page: url(page), selection: " \n ") == nil, "no empty Find query")
+        check(EvidenceLink(page: url("file:///guide"), selection: "words") == nil, "local files keep normal navigation")
+
         for address in [
             page, page + "#delivery", page + "&q=:~:text=query",
             page + "#:~:other=x:~:text=quote",

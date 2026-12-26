@@ -573,8 +573,16 @@ final class Bench {
             }
             if let window = Links.window { out["lights"] = Bench.lights(of: window) }
             if Store.testing {
+                out["newTabHome"] = browser.newTabHomeShowing
+                out["chatHistoryShown"] = browser.chatHistoryShown || browser.omnibox.showingChats
+                out["newTabAsking"] = browser.newTabHomeShowing && Links.window?.firstResponder is NanoTextView
+                out["addressText"] = browser.typed
+                out["addressHasOffers"] = !browser.offers.isEmpty
                 out["pageRevealed"] = browser.active?.built.map { $0.window != nil && $0.alphaValue > 0 } ?? false
                 out["pageWaiting"] = browser.active?.firstPageStatus == .waiting
+                out["selectionReady"] = browser.pageSelection != nil
+                out["findQuery"] = browser.finding ? browser.needle : ""
+                out["findMatches"] = browser.findMatches
                 out["emptySignIn"] = browser.active?.firstPageStatus == .emptySignIn
                 let little = LittleWindow.all.last
                 out["littleWaiting"] = little?.tab.firstPageStatus == .waiting
@@ -588,6 +596,16 @@ final class Bench {
                 out["agent"] = [
                     "shown": browser.consulting && browser.prefs.usesAgent,
                     "full": browser.agentFull,
+                    "frontend": browser.agent.frontend != nil,
+                    "requestsPage": browser.agent.requestsPage,
+                    "streamingPage": browser.agent.streamingPage,
+                    "nanoModels": browser.agent.nanoModels,
+                    "nanoModel": browser.agent.nanoModel ?? "",
+                    "nanoStatus": browser.agent.nanoStatus,
+                    "frontendHTML": browser.agent.frontend?.html ?? "",
+                    "frontendMissing": browser.agent.frontend?.missingDocument ?? false,
+                    "pickingElement": browser.agent.frontend?.picking ?? false,
+                    "selectedElement": browser.agent.frontend?.target?.selector ?? "",
                     "phase": browser.agent.phase.words,
                     "taskState": browser.agent.taskState.words,
                     "draft": browser.agent.draft,
@@ -600,10 +618,12 @@ final class Bench {
                     "waitingForTab": browser.agent.waitingForTab,
                     "passage": browser.agent.passage.map { ["text": $0.text, "title": $0.title, "url": $0.url.absoluteString] } ?? [:],
                     "openPages": AgentTools.shared.openPages.map { ["id": $0.id, "title": $0.title, "url": $0.url.absoluteString] },
+                    "activePageID": AgentTools.shared.activePageID ?? "",
                     "connected": browser.agent.started,
                     "enabled": browser.prefs.usesAgent,
                     "browserChat": browser.agent.browserChat.probe,
                     "queue": browser.agent.queue.count,
+                    "queueHeld": browser.agent.queueHeld,
                     "entries": browser.agent.entries.count,
                     "feedback": browser.agentFeedback != nil,
                     "pendingTools": browser.agent.entries.filter {
@@ -999,7 +1019,25 @@ final class Bench {
 
         case "agent-context":
             guard Store.testing else { answer(["error": "agent-context only works on a --test run"]); return }
+            if let on = request["frontends"] as? Bool { browser.prefs.agentFrontends = on }
+            if let on = request["nanoEnabled"] as? Bool { browser.prefs.agentNanoAttention = on }
             switch request["action"] as? String {
+            case "nano-refresh": browser.agent.refreshNanoAttention()
+            case "nano-choose": browser.agent.chooseNanoAttention(request["model"] as? String ?? "")
+            case "nano-leave": browser.agent.leaveNanoAttention()
+            case "branch":
+                let replies = browser.agent.entries.filter { $0.kind == .reply }
+                let index = request["reply"] as? Int ?? 0
+                answer(["branched": replies.indices.contains(index) && browser.agent.branchChat(through: replies[index].id)])
+                return
+            case "frontend": browser.showFrontend()
+            case "inline-visual": browser.showFrontend(inline: true)
+            case "design-next": browser.agent.frontend?.designNext.toggle()
+            case "pick-element": browser.toggleFrontendPicker()
+            case "clear-element": browser.agent.frontend?.target = nil
+            case "parent-element":
+                if let parent = browser.agent.frontend?.target?.parent { browser.agent.frontend?.target = parent }
+            case "close-frontend": browser.agent.frontend = nil
             case "check-mcp":
                 Task {
                     let names = try? await AgentTools.shared.checkBrowserTools()
@@ -1021,6 +1059,13 @@ final class Bench {
                 }
                 return
             case "remove": browser.agent.passage = nil
+            case "explain": browser.runSelectionAction(.explain)
+            case "open-passage":
+                guard let passage = browser.agent.passage ?? browser.agent.entries.last(where: { $0.passage != nil })?.passage else {
+                    answer(["error": "no selected passage"])
+                    return
+                }
+                browser.openPassage(passage)
             case "compare":
                 let ids = request["ids"] as? [String] ?? []
                 let pages = ids.compactMap { find(["id": $0], in: browser) }
@@ -1030,7 +1075,9 @@ final class Bench {
                 let prepared = ids.count == pages.count && browser.agent.prepareComparison(selection, tabs: pages, focus: focus)
                 answer(["prepared": prepared])
                 return
-            case "send": browser.agent.send(page: browser.agent.withPage && !browser.agentFull ? browser.active : nil)
+            case "send":
+                browser.agent.send(page: browser.agent.withPage && !browser.agentFull ? browser.active : nil,
+                                   frontend: browser.agent.requestsPage)
             case "pin": browser.agent.pin(request["on"] as? Bool == true ? browser.active : nil)
             case "attachments":
                 guard let tab = find(request, in: browser) else { answer(missing(request)); return }
@@ -1043,6 +1090,7 @@ final class Bench {
             case "editQueue":
                 if let first = browser.agent.queue.first { browser.agent.edit(first.id) }
             case "cancelEdit": browser.agent.cancelQueueEdit()
+            case "resumeQueue": browser.agent.resumeHeldQueue()
             case "inspect":
                 if let id = request["id"] as? String { AgentTools.shared.inspectPage(id) }
             default: break
@@ -2497,7 +2545,7 @@ final class Bench {
     /// Click, type into, or submit the element a selector names. Typing goes
     /// through the field's own setter and fires the events a keystroke
     /// would, the same as the password filler, so frameworks notice.
-    static func act(_ verb: String, selector: String, text: String) -> String {
+    static func act(_ verb: String, selector: String, text: String, reportClick: Bool = false) -> String {
         let sel = (try? JSONSerialization.data(withJSONObject: [selector])).flatMap { String(data: $0, encoding: .utf8) }.map { String($0.dropFirst().dropLast()) } ?? "\"\""
         let txt = (try? JSONSerialization.data(withJSONObject: [text])).flatMap { String(data: $0, encoding: .utf8) }.map { String($0.dropFirst().dropLast()) } ?? "\"\""
         return """
@@ -2506,7 +2554,12 @@ final class Bench {
           if (!el) return 'nothing matches ' + \(sel);
           if (el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'nearest' });
           var verb = '\(verb)';
-          if (verb === 'click') { el.focus && el.focus(); el.click(); return 'ok'; }
+          if (verb === 'click') {
+            el.focus && el.focus();
+            var r = \(reportClick ? "el.getBoundingClientRect()" : "null");
+            el.click();
+            return r ? [r.left + r.width / 2, r.top + r.height / 2] : 'ok';
+          }
           if (verb === 'submit') {
             var form = el.tagName === 'FORM' ? el : el.form || el.closest('form');
             if (!form) return 'no form around ' + \(sel);

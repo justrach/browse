@@ -30,6 +30,7 @@ struct AgentComposer: View {
     @State private var mentionDismissed = false
     @State private var mentionHover = false
     @State private var modelOpenRequest = 0
+    @StateObject private var dictation = NanoDictation()
     @State private var writeHover = false
     @State private var attachHover = false
     @State private var imageDropTargeted = false
@@ -62,10 +63,16 @@ struct AgentComposer: View {
                 if focused { localFocusToken &+= 1 }
             }
             .onChange(of: agent.chatID) { _, _ in
+                dictation.cancel()
                 recall.reset()
                 slashDismissed = false
                 mentionDismissed = false
             }
+            .onChange(of: browser.activeID) { _, _ in dictation.cancel() }
+            .onChange(of: browser.consulting) { _, open in if !open { dictation.cancel() } }
+            .onChange(of: browser.tuning) { _, open in if open { dictation.cancel() } }
+            .onChange(of: browser.chatHistoryShown) { _, open in if open { dictation.cancel() } }
+            .onChange(of: composer.editingQueueID) { _, _ in dictation.cancel() }
     }
 
     // MARK: - slash completion
@@ -234,6 +241,7 @@ struct AgentComposer: View {
 
     private func openWriteMode() {
         guard agent.asking?.isQuestion != true, composer.editingQueueID == nil else { return }
+        if agent.frontend?.picking == true { agent.frontend?.picking = false }
         withAnimation(Motion.quick) { agent.writeMode = true }
     }
 
@@ -242,10 +250,10 @@ struct AgentComposer: View {
     @ViewBuilder
     private var choices: some View {
         HStack(spacing: 6) {
-            if let current = agent.model {
+            if let current = agent.pickerModel {
                 ModelPicker(agent: agent, current: current, openRequest: modelOpenRequest)
                     .help("Switch agent, model, or reasoning effort   /model")
-            } else if agent.availableBackends.count > 1 || agent.phase == .starting {
+            } else if agent.availableBackends.count > 1 || agent.phase == .starting || agent.nanoPreferences.agentNanoAttention {
                 let placeholder = Agent.Model(
                     provider: agent.backend.providerKey,
                     name: agent.backend.rawValue,
@@ -259,7 +267,9 @@ struct AgentComposer: View {
     }
 
     private var canSubmit: Bool {
+        guard !dictation.active else { return false }
         if composer.editingQueueID != nil { return true }
+        if agent.frontend?.picking == true, agent.asking == nil { return false }
         return AgentFeedbackDraft.command(composer.text) != nil || agent.canSend
     }
 
@@ -297,8 +307,8 @@ struct AgentComposer: View {
     }
 
     private var foot: some View {
-        let radius: CGFloat = full ? 18 : 16
-        let minH: CGFloat = full ? 48 : 30
+        let radius: CGFloat = full ? 22 : 16
+        let minH: CGFloat = full ? 36 : 30
         let maxH: CGFloat = full ? 210 : 156
         let dark = scheme == .dark
         let activeSlashMatches = slashMatches
@@ -320,7 +330,7 @@ struct AgentComposer: View {
                 }
                 .padding(.horizontal, 9)
             }
-            if full, agent.pinned == nil, let tab = browser.active, !tab.isBlank, agent.asking == nil {
+            if full, agent.entries.isEmpty, agent.pinned == nil, let tab = browser.active, !tab.isBlank, agent.asking == nil {
                 Button { agent.pin(tab) } label: {
                     Label("Attach current page", systemImage: "plus")
                         .font(.system(size: 11.5))
@@ -331,7 +341,7 @@ struct AgentComposer: View {
                 .help("Attach \(tab.label) to this conversation")
             }
             if let passage = agent.passage {
-                AgentPassageCard(passage: passage, remove: { agent.passage = nil }, visit: { browser.open($0, foreground: true) })
+                AgentPassageCard(passage: passage, remove: { agent.passage = nil }, visit: browser.openPassage)
                 if agent.asking?.isQuestion == true {
                     Text("Your words answer the question. Selected text stays for your next message.")
                         .font(.system(size: 11))
@@ -358,6 +368,9 @@ struct AgentComposer: View {
             VStack(alignment: .leading, spacing: 0) {
                 if let tab = contextTab {
                     AgentPageContext(tab: tab, agent: agent, embedded: true)
+                }
+                if agent.frontend != nil, agent.asking == nil, composer.editingQueueID == nil {
+                    FrontendTargetBar(agent: agent)
                 }
                 if agent.comparison != nil, agent.asking?.isQuestion != true, composer.editingQueueID == nil {
                     comparisonStrip
@@ -425,7 +438,8 @@ struct AgentComposer: View {
                             onTab: switchToSearch,
                             onPasteImages: { images in
                                 agent.attachImages(images)
-                            }
+                            },
+                            dictation: dictation
                         )
                         .frame(height: max(minH, min(maxH, measuredHeight)))
                     }
@@ -436,46 +450,74 @@ struct AgentComposer: View {
                     let narrow = !full && browser.prefs.agentWidth < 340
                     let toolSide: CGFloat = narrow ? 20 : 24
                     HStack(spacing: narrow ? 1 : 4) {
+                        if replyBox, agent.asking == nil, composer.editingQueueID == nil {
+                            attachmentMenu
+                        }
+                        if let preview = agent.frontend, preview.inline {
+                            Button {
+                                withAnimation(Motion.gentle) { agent.frontend?.designNext.toggle() }
+                                browser.focusAgent()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "paintpalette")
+                                    Text("Design").fixedSize()
+                                    if preview.designNext {
+                                        Image(systemName: "xmark").font(.system(size: 9, weight: .medium))
+                                    }
+                                }
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(preview.designNext ? Palette.onAccent : Palette.muted)
+                                .padding(.horizontal, 9)
+                                .frame(height: 25)
+                                .background(preview.designNext ? Palette.accent : Palette.wash, in: Capsule())
+                            }
+                            .buttonStyle(TactilePress())
+                            .help(preview.designNext ? "Send a normal reply" : "Request a design for the next message")
+                            .accessibilityLabel("Design")
+                            .accessibilityAddTraits(preview.designNext ? .isSelected : [])
+                        }
                         choices
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: full ? .trailing : .leading)
                             .layoutPriority(1)
                         if let ctx = agent.context, ctx.window > 0 {
                             ContextUsageRing(used: ctx.used, window: ctx.window, compact: narrow)
                         }
                         if agent.asking?.isQuestion != true, composer.editingQueueID == nil {
-                            Button(action: pickImageFiles) {
-                                Image(systemName: "photo.badge.plus")
-                                    .font(.system(size: narrow ? 10 : 11, weight: .medium))
-                                    .foregroundStyle(attachHover ? Palette.ink : Palette.muted.opacity(0.82))
-                                    .frame(width: toolSide, height: toolSide)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(attachHover ? Palette.hover : .clear)
-                                    )
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(TactilePress())
-                            .onHover { attachHover = $0 }
-                            .animation(Motion.quick, value: attachHover)
-                            .help("Attach image (or paste with ⌘V / drag & drop)")
-                            .accessibilityLabel("Attach image")
-                            if browser.tabs.contains(where: { !$0.isBlank }) {
-                                Button(action: insertAtMention) {
-                                    Text("@")
-                                        .font(.system(size: narrow ? 11.5 : 12.5, weight: .medium, design: .rounded))
-                                        .foregroundStyle(mentionHover ? Palette.ink : Palette.muted.opacity(0.82))
+                            if !replyBox {
+                                Button(action: pickImageFiles) {
+                                    Image(systemName: "photo.badge.plus")
+                                        .font(.system(size: narrow ? 10 : 11, weight: .medium))
+                                        .foregroundStyle(attachHover ? Palette.ink : Palette.muted.opacity(0.82))
                                         .frame(width: toolSide, height: toolSide)
                                         .background(
                                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(mentionHover ? Palette.hover : .clear)
+                                                .fill(attachHover ? Palette.hover : .clear)
                                         )
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(TactilePress())
-                                .onHover { mentionHover = $0 }
-                                .animation(Motion.quick, value: mentionHover)
-                                .help("Add tabs, groups or recent pages   @")
-                                .accessibilityLabel("Add tabs, groups or recent pages")
+                                .onHover { attachHover = $0 }
+                                .animation(Motion.quick, value: attachHover)
+                                .help("Attach image (or paste with ⌘V / drag & drop)")
+                                .accessibilityLabel("Attach image")
+                                if browser.tabs.contains(where: { !$0.isBlank }) {
+                                    Button(action: insertAtMention) {
+                                        Text("@")
+                                            .font(.system(size: narrow ? 11.5 : 12.5, weight: .medium, design: .rounded))
+                                            .foregroundStyle(mentionHover ? Palette.ink : Palette.muted.opacity(0.82))
+                                            .frame(width: toolSide, height: toolSide)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .fill(mentionHover ? Palette.hover : .clear)
+                                            )
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(TactilePress())
+                                    .onHover { mentionHover = $0 }
+                                    .animation(Motion.quick, value: mentionHover)
+                                    .help("Add tabs, groups or recent pages   @")
+                                    .accessibilityLabel("Add tabs, groups or recent pages")
+                                }
                             }
                             Button(action: openWriteMode) {
                                 Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -494,7 +536,8 @@ struct AgentComposer: View {
                             .help("Expand editor   ⌘⇧E")
                             .accessibilityLabel("Expand editor")
                         }
-                        actions
+                        DictationButton(voice: dictation, prefs: browser.prefs)
+                        actions.disabled(dictation.active && agent.phase != .working)
                     }
                 }
                 .padding(.leading, full ? 14 : 11)
@@ -506,7 +549,7 @@ struct AgentComposer: View {
             .background {
                 let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
                 shape.fill(Palette.ground)
-                    .overlay(shape.fill(Palette.ink.opacity(dark ? 0.05 : 0)))
+                    .overlay(shape.fill(Palette.ink.opacity(dark ? (replyBox ? 0.075 : 0.05) : 0)))
                     .shadow(color: .black.opacity(dark ? 0.18 : 0.06), radius: 9, y: 3)
             }
             .overlay(
@@ -529,7 +572,7 @@ struct AgentComposer: View {
         .animation(Motion.quick, value: agent.mentionedTabs.map(\.id))
         .animation(Motion.quick, value: agent.pendingImages.map(\.id))
         .animation(Motion.settle, value: agent.queue.map(\.id))
-        .padding(.horizontal, full ? 12 : 14)
+        .padding(.horizontal, replyBox ? 20 : full ? 12 : 14)
         .padding(.top, full ? 4 : 6)
         .padding(.bottom, full ? 12 : 14)
     }
@@ -745,6 +788,33 @@ struct AgentComposer: View {
         }
     }
 
+    private var replyBox: Bool { full && (agent.frontend?.inline ?? true) && !agent.entries.isEmpty }
+
+    private var attachmentMenu: some View {
+        Menu {
+            Button(action: pickImageFiles) { Label("Attach images…", systemImage: "photo") }
+            Button(action: insertAtMention) { Label("Mention tabs or history", systemImage: "at") }
+            if agent.pinned == nil, let tab = browser.active, !tab.isBlank {
+                Button { agent.pin(tab) } label: {
+                    Label("Attach current page", systemImage: "pin")
+                }
+                .disabled(agent.waitingForTab)
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Palette.ink.opacity(0.78))
+                .frame(width: 26, height: 26)
+                .background(Palette.ink.opacity(0.07), in: Circle())
+                .contentShape(Circle())
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .help("Attach images or add context")
+        .accessibilityLabel("Attach images or add context")
+    }
+
     private func pickImageFiles() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg, .webP, .gif, .heic, .tiff, .bmp]
@@ -838,13 +908,31 @@ struct AgentComposer: View {
             HStack(spacing: 6) {
                 ForEach(agent.comparison == nil ? agent.mentionedTabs : []) { tab in
                     HStack(spacing: 5) {
-                        Mark(icon: tab.icon, letter: tab.monogram, size: 12)
-                        Text("@\(tab.label)")
+                        Button {
+                            guard browser.tab(withID: tab.id) === tab else {
+                                browser.announce("This tab isn't in the current space")
+                                return
+                            }
+                            browser.select(tab)
+                        } label: {
+                            HStack(spacing: 5) {
+                                if tab.asleep {
+                                    Image(systemName: "moon.zzz").foregroundStyle(Palette.muted)
+                                } else {
+                                    Mark(icon: tab.icon, letter: tab.monogram, size: 12)
+                                }
+                                Text("@\(tab.label)")
+                                    .foregroundStyle(Palette.ink.opacity(0.9))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: 150, alignment: .leading)
+                            }
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Palette.ink.opacity(0.9))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: 150, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(tab.asleep ? "Wake \(tab.label)" : "Show \(tab.label)")
+                        .accessibilityLabel(tab.asleep ? "Wake \(tab.label)" : "Show \(tab.label)")
                         Button { agent.unmentionTab(tab.id) } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 8.5, weight: .semibold))
@@ -854,6 +942,7 @@ struct AgentComposer: View {
                         }
                         .buttonStyle(.plain)
                         .help("Remove \(tab.label)")
+                        .accessibilityLabel("Remove \(tab.label)")
                     }
                     .padding(.leading, 7)
                     .padding(.trailing, 5)
@@ -934,6 +1023,11 @@ struct AgentComposer: View {
         if agent.waitingForTab { return "Draft for this tab…" }
         if agent.asking?.isQuestion == true { return "Answer graff" }
         if agent.phase == .working { return full ? "Queue a follow-up (⌘↩ to interrupt)…" : "Queue a follow-up…" }
+        if agent.requestsPage {
+            if agent.frontend?.target != nil { return "What should change here?" }
+            return agent.frontend?.html == nil ? "Describe a web page…" : "What would you change?"
+        }
+        if replyBox { return "Reply, or type @ to add context" }
         return !full && agent.withPage && browser.active?.isBlank == false ? "Ask about this page, or @ a tab…" : "Ask anything, or @ a tab…"
     }
 
@@ -970,14 +1064,15 @@ struct AgentComposer: View {
         guard canSubmit else { return }
         recall.reset()
         slashDismissed = false
-        agent.send(page: agent.withPage && !full ? browser.active : nil)
+        agent.send(page: agent.withPage && !full ? browser.active : nil, frontend: agent.requestsPage)
         if browser.agentFeedback == nil { localFocusToken &+= 1 }
     }
 
     private func commandReturn() {
+        guard !dictation.active else { return }
         recall.reset()
         slashDismissed = false
-        agent.sendInterrupt(page: agent.withPage && !full ? browser.active : nil)
+        agent.sendInterrupt(page: agent.withPage && !full ? browser.active : nil, frontend: agent.requestsPage)
         if browser.agentFeedback == nil { localFocusToken &+= 1 }
     }
 }
@@ -1112,6 +1207,7 @@ struct NanoWritePage: View {
                 Rectangle().fill(Palette.hairline).frame(height: 1)
             }
 
+            if agent.frontend != nil { FrontendTargetBar(agent: agent) }
             // Full-height writing canvas
             GeometryReader { geo in
                 let maxW: CGFloat = full ? 720 : .infinity
@@ -1162,7 +1258,7 @@ struct NanoWritePage: View {
 
     private func sendFromWrite() {
         guard canSend else { return }
-        agent.send(page: agent.withPage && !full ? browser.active : nil)
+        agent.send(page: agent.withPage && !full ? browser.active : nil, frontend: agent.requestsPage)
         if agent.draft.isEmpty { close() }
     }
 }

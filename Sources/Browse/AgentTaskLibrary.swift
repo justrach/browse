@@ -125,7 +125,7 @@ struct AgentTaskLibrary: View {
                 dismiss()
                 focus()
             }
-            .disabled(agent.asking?.isQuestion == true)
+            .disabled(agent.waitingForTab || agent.asking != nil || agent.composer.editingQueueID != nil)
             .help(agent.draft.isEmpty ? "Prepare editable instructions without sending" : "Append instructions to your existing draft")
         }
         .padding(12).background(Palette.wash, in: RoundedRectangle(cornerRadius: 12))

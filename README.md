@@ -36,6 +36,25 @@ It needs [the CodeGraff app](https://github.com/justrach/codegraff) and a CodeGr
 
 Open **… › MCP tools** in the sidebar to check the built-in browser tools or add a server to graff. Choose **CodeGraff** to pair directly on this Mac. See [Connected apps](docs/connected-apps.md) for setup and permissions for CodeGraff, Codex, Claude Code and other MCP clients.
 
+### Local models and dictation
+
+On Apple silicon, [download the CodeGraff Mac app](https://github.com/justrach/nanoharness/releases/latest/download/CodeGraff-macos-arm64.dmg). Browse uses the app’s NanoAttention runtime and downloads. In **Settings › Agent**, turn on either feature independently.
+
+- **NanoAttention**. In CodeGraff, open **Settings › Agents › NanoAttention**, download a supported model and start it. Keep CodeGraff open. In Browse, choose **NanoAttention** in the model picker. Each message creates a CodeGraff chat using the selected local model. CodeGraff’s permissions and sync settings apply. This route accepts text and page excerpts. If the model stops, Browse asks you to restart it.
+- **On-device dictation**. Download a speech model in CodeGraff’s dictation settings. Click the mic in Ask or chat, speak, then press Return or click Stop. Review the draft before sending. Escape discards the recording. Dictation works with any chat model.
+
+### Build a frontend
+
+For an inline preview, enable **Settings › Agent › Frontend previews**, press Tab on a new tab, describe the page and select **Design** before sending. Design applies to one message. You can then chat normally or choose **Design** again to revise the page. Expand the result to try it at a larger size, or choose **Edit** to work beside the chat. A saved conversation waits for you to choose **Show visual** before running the page.
+
+For the side-by-side workspace, choose **Build a frontend**, or open it from graff’s **…** menu in an existing chat. Describe the page you want and send it. Try “Build a ceramics studio landing page with a workshop picker.” You can attach a reference image.
+
+Try the page beside graff, switch to phone width or inspect the HTML. Ask for a change in the same conversation. The last complete page stays visible until the next one is ready. Reopen **Build a frontend** in that chat to see it again.
+
+To change one part, choose **Select** and click it in the preview. The outline shows what you picked. Use the up arrow above the draft to move from an icon to its button or a larger section. Describe the change and press **Send**. Press **Esc** to cancel picking, or **×** beside the selection to remove it and keep your draft.
+
+The preview runs a single HTML file with inline CSS and JavaScript in a separate, temporary WebKit view. Use inline images and sample data. External resources and form submissions are blocked. **Save HTML…** writes the page to a file you choose. Review the code before running it elsewhere, where those restrictions no longer apply.
+
 ## What leaves your Mac
 
 Only what you ask for. A question, and the page you ask about, go to CodeGraff. Google's suggestions, if you turn them on, see what you type in the address field. Sync, if you turn it on, sends your things sealed with a key only your Macs have. [Where your things go](docs/your-data.md) has the details.

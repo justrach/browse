@@ -15,6 +15,15 @@ struct Omnibox: View {
     static let fieldHeight: CGFloat = 22 + 14 * 2
 
     var body: some View {
+        if browser.newTabHomeShowing {
+            NewTabHome(browser: browser, chats: browser.chats, over: over)
+                .id(browser.activeID)
+        } else {
+            classic
+        }
+    }
+
+    private var classic: some View {
         ZStack {
             if over {
                 // The page is still there, just out of the way.
@@ -123,23 +132,37 @@ private struct OmniboxFieldHost: View {
 /// It lives below the field, in an overlay, so arriving or leaving never
 /// moves the field — and the transition that carried it in and out before
 /// is kept, only anchored to its own top edge.
-private struct OmniboxList: View {
+struct OmniboxList: View {
     let browser: Browser
     let omnibox: OmniboxState
+    var availableHeight: CGFloat? = nil
+
+    private var rows: some View {
+        let _ = omnibox.faviconTick
+        return VStack(spacing: 0) {
+            ForEach(Array(omnibox.offers.enumerated()), id: \.element.id) { index, offer in
+                OmniboxRow(offer: offer, typed: omnibox.typed, picked: omnibox.picked == index)
+                    .contentShape(Rectangle())
+                    .onTapGesture { browser.take(offer) }
+                    .id(index)
+                    .transition(.opacity)
+            }
+        }
+    }
 
     var body: some View {
-        let _ = omnibox.faviconTick
-        let offers = omnibox.offers
         Group {
-            if !offers.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(Array(offers.enumerated()), id: \.element.id) { index, offer in
-                        OmniboxRow(offer: offer, typed: omnibox.typed, picked: omnibox.picked == index)
-                            .contentShape(Rectangle())
-                            .onTapGesture { browser.take(offer) }
-                            // Google's answer arrives a beat after the keys: its rows
-                            // fade in where they belong rather than appearing at once.
-                            .transition(.opacity)
+            if !omnibox.offers.isEmpty {
+                Group {
+                    if let availableHeight {
+                        ScrollViewReader { proxy in
+                            ScrollView { rows }
+                                .scrollBounceBehavior(.basedOnSize)
+                                .onChange(of: omnibox.picked) { _, index in proxy.scrollTo(index ?? 0) }
+                        }
+                        .frame(height: min(availableHeight, CGFloat(omnibox.offers.count) * 35))
+                    } else {
+                        rows
                     }
                 }
                 .padding(6)
@@ -155,7 +178,7 @@ private struct OmniboxList: View {
                 .transition(.scale(scale: 0.98, anchor: .top).combined(with: .opacity))
             }
         }
-        .animation(Motion.quick, value: offers.isEmpty)
+        .animation(Motion.quick, value: omnibox.offers.isEmpty)
     }
 }
 
@@ -320,8 +343,10 @@ struct AddressField: NSViewRepresentable {
     let focusRequest: Int
     let openingNewTab: Bool
     let compact: Bool
+    var switchToAsk: (() -> Void)? = nil
 
     private var prompt: String {
+        if switchToAsk != nil { return compact ? "Search or enter URL" : "Search or type a URL" }
         if compact { return openingNewTab ? "Open in new tab" : "Search or enter URL" }
         return openingNewTab ? "Search or open in a new tab" : "Search or enter an address"
     }
@@ -365,6 +390,7 @@ struct AddressField: NSViewRepresentable {
     func updateNSView(_ field: NSTextField, context: Context) {
         let coordinator = context.coordinator
         coordinator.browser = browser
+        coordinator.switchToAsk = switchToAsk
         updatePrompt(field, context: context)
 
         let needsFocus = coordinator.answered != focusRequest
@@ -395,6 +421,7 @@ struct AddressField: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var browser: Browser
+        var switchToAsk: (() -> Void)?
         var answered = -1
         var pendingFocusRequest: Int?
         /// The last value pushed in from the browser side, so an update can
@@ -420,7 +447,9 @@ struct AddressField: NSViewRepresentable {
             guard let window = field.window else { return }
             let selectNow: @MainActor () -> Void = { [weak self, weak field, weak window] in
                 guard let self, let field, let window else { return }
-                guard self.pendingFocusRequest == targetRequest else { return }
+                guard self.pendingFocusRequest == targetRequest, field.window === window,
+                      self.browser.fieldShowing, !self.browser.talkOnStage,
+                      self.switchToAsk == nil || self.browser.newTabHomeShowing else { return }
                 let want = self.browser.completed
                 if field.stringValue != want {
                     field.stringValue = want
@@ -503,6 +532,10 @@ struct AddressField: NSViewRepresentable {
             doCommandBy command: Selector
         ) -> Bool {
             switch command {
+            case #selector(NSResponder.insertTab(_:)):
+                guard let switchToAsk, !textView.hasMarkedText() else { return false }
+                switchToAsk()
+                return true
             case #selector(NSResponder.insertNewline(_:)):
                 let optionHeld = NSApp.currentEvent?.modifierFlags.contains(.option) == true
                 browser.submit(inNewTab: optionHeld)

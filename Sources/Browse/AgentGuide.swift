@@ -10,7 +10,7 @@ struct AgentGuide: View {
             Text("Press ⌘; to toggle the agent sidebar beside any page, ⇧⌘; to expand full screen, or . while reading to ask right away.")
                 .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
             step("doc.text", "Choose the context", "Press . while reading. The page title and domain above the input show what will be included. Use × to exclude it, + to include it, or the pin to keep that page attached as you change tabs.")
-            step("text.quote", "Ask about a passage", "Enable “Ask about selected text” in Settings › Agent. Right-click a passage, review the selected-text preview and its source, then send. Remove the page context to send just the excerpt.")
+            step("text.quote", "Ask about a passage", "Enable “Ask about selected text” in Settings › Agent. Right-click a passage and review the preview. Remove the page context to send just the excerpt. Click its source in a draft or chat to find it on the page.")
             step("arrow.up.right.square", "Follow the activity", "Open Sources on a reply to revisit a page, or expand the activity row for the full sequence of steps. Agent pages shows the pages graff still has open.")
             step("bubble.left.and.bubble.right", "Follow the thread", "Ask a follow-up, or type while it works to queue a message. Stop pauses queued messages too.")
             step("puzzlepiece.extension", "Choose tools", "Browse supplies browser tools automatically. Open Conversation options › MCP tools to check them, add servers to graff or let another app use Browse.")

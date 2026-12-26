@@ -153,6 +153,7 @@ struct NanoComposerField: NSViewRepresentable {
     let onToggleWriteMode: () -> Void
     var onTab: (() -> Void)? = nil
     var onPasteImages: (([Agent.PastedImage]) -> Void)? = nil
+    var dictation: NanoDictation? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -187,6 +188,7 @@ struct NanoComposerField: NSViewRepresentable {
 
         scroll.documentView = textView
         context.coordinator.textView = textView
+        dictation?.editor = textView
 
         if !text.isEmpty {
             textView.string = text
@@ -283,6 +285,13 @@ struct NanoComposerField: NSViewRepresentable {
         func handleKeyDown(_ event: NSEvent, in textView: NanoTextView) -> Bool {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let hasMarked = textView.hasMarkedText()
+            if let voice = parent.dictation, voice.active, !hasMarked {
+                if event.keyCode == 53 { voice.cancel(); return true }
+                if event.keyCode == 36 || event.keyCode == 76 {
+                    if case .listening = voice.phase { voice.tap() }
+                    return true
+                }
+            }
 
             // ⌘⇧E toggles NanoHarness full-page Write mode.
             if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "e" {

@@ -57,6 +57,9 @@ final class Preferences: ObservableObject {
     @Published var sidebar: Bool {
         didSet { store.set(sidebar, forKey: "sidebar") }
     }
+    @Published var newTabHome: Bool {
+        didSet { store.set(newTabHome, forKey: "tabs.home") }
+    }
     /// Show the compact Aside-style top address bar (domain | title + top-right
     /// Ask pill) when tabs are in the sidebar or folded away.
     @Published var compactTopBar: Bool {
@@ -394,6 +397,15 @@ final class Preferences: ObservableObject {
     @Published var agentTasks: Bool {
         didSet { store.set(agentTasks, forKey: "agent.tasks") }
     }
+    @Published var agentFrontends: Bool {
+        didSet { store.set(agentFrontends, forKey: "agent.frontends") }
+    }
+    @Published var agentNanoAttention: Bool {
+        didSet { store.set(agentNanoAttention, forKey: "agent.nanoAttention") }
+    }
+    @Published var agentDictation: Bool {
+        didSet { store.set(agentDictation, forKey: "agent.dictation") }
+    }
     @Published var agentDrafts: Bool {
         didSet { store.set(agentDrafts, forKey: "agent.drafts") }
     }
@@ -529,6 +541,7 @@ final class Preferences: ObservableObject {
         NSApplication.shared.appearance = chosen.appearance
         sidebar = store.object(forKey: "sidebar") as? Bool
             ?? (store.string(forKey: "manner") == "side")
+        newTabHome = store.object(forKey: "tabs.home") as? Bool ?? true
         compactTopBar = store.object(forKey: "chrome.asideBar") as? Bool ?? true
         alwaysShowAddressBar = store.bool(forKey: "toolbar.alwaysShowAddress")
         tintedTitleBar = store.bool(forKey: "chrome.tintedTitleBar")
@@ -613,6 +626,9 @@ final class Preferences: ObservableObject {
         agentJev = store.object(forKey: "agent.jev") as? Bool ?? true
         agentSelection = store.object(forKey: "agent.selection") as? Bool ?? false
         agentTasks = store.bool(forKey: "agent.tasks")
+        agentFrontends = store.bool(forKey: "agent.frontends")
+        agentNanoAttention = store.bool(forKey: "agent.nanoAttention")
+        agentDictation = store.bool(forKey: "agent.dictation")
         agentDrafts = store.bool(forKey: "agent.drafts")
         agentTabChats = store.bool(forKey: "agent.tabChats")
         sync = store.bool(forKey: "sync.on")

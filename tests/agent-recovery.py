@@ -70,7 +70,32 @@ def mock_agent():
                 update({"sessionUpdate": "tool_call", "toolCallId": "waiting-" + uuid.uuid4().hex[:8],
                         "title": "Waiting for researcher", "kind": "other", "status": "in_progress"})
                 continue  # Ignore cancellation too: reconnect must replace this process.
-            update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Finished."}})
+            if words.endswith(("Build a violet storefront", "Make this one jade", "Show an ordinary HTML example")):
+                cart = """<section id="cart">
+                    <button id="buy" style="position:fixed;left:40px;top:60px;width:200px;height:50px"
+                            value="private-cart-value" onclick="this.id='activated'">Buy</button>
+                    <button id="other">Buy</button>
+                    <button id="sold" disabled style="position:fixed;left:260px;top:60px;width:160px;height:50px">Sold out</button>
+                </section>"""
+                if words.endswith("Make this one jade") and "button#buy:nth-of-type(1)" in words:
+                    cart = cart.replace('id="buy" style="', 'id="buy" style="background:#00a86b;')
+                chunks = ("```html\n<!doctype html><html><body>", f"<h1>Violet</h1>{cart}", "</body></html>\n```")
+            elif words.endswith("Truncate the storefront"):
+                chunks = ("```html\n<html><body>Unfinished",)
+            elif words.endswith("Make a poster"):
+                path = Path.cwd() / "poster.html"
+                assert path.parent.name == "Agent" and path.parent.parent.name.startswith("browse (agent-recovery-")
+                path.write_text("<html><body>Sunday ride</body></html>")
+                update({"sessionUpdate": "tool_call", "toolCallId": "poster", "kind": "edit",
+                        "title": "poster.html", "rawInput": {"path": str(path)}, "status": "completed"})
+                chunks = ("The poster is ready.",)
+            elif words == "Reuse the scratch file":
+                Path("poster.html").write_text("<html><body>Different poster</body></html>")
+                chunks = ("Finished.",)
+            else:
+                chunks = ("Finished.",)
+            for chunk in chunks:
+                update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk}})
             result = {"stopReason": "end_turn"}
         elif method == "session/answer" and question is not None:
             print(json.dumps({"jsonrpc": "2.0", "id": question, "result": {"stopReason": "end_turn"}}), flush=True)
@@ -84,11 +109,242 @@ def mock_agent():
             print(json.dumps(reply), flush=True)
 
 
-def check_comparison(ask, until, log):
+def mock_nano():
+    # CodeGraff's bridge receives a minimal environment. Keep this fixture's
+    # state beside the test executable rather than in the user's app folders.
+    catalog = Path(__file__).with_name("local-model.json")
+    calls = Path(__file__).with_name("local-calls.jsonl")
+    chat = str(uuid.uuid4())
+    for line in sys.stdin:
+        request = json.loads(line)
+        if "id" not in request:
+            continue
+        if request["method"] == "initialize":
+            result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "fixture", "version": "1"}}
+        else:
+            assert request["method"] == "tools/call"
+            params = request["params"]
+            tool, args = params["name"], params["arguments"]
+            with calls.open("a") as output:
+                output.write(json.dumps(params) + "\n")
+            if tool == "list_models":
+                assert args["harness"] == "graff"
+                rows = [{"id": "test/research", "label": "Other provider"}]
+                if catalog.exists():
+                    rows.append(json.loads(catalog.read_text()))
+                data = {"harness": "graff", "models": rows}
+            elif tool == "create_chat":
+                assert args["harness"] == "graff" and args["model"] == "nanoattention/flint"
+                assert args["wait"] is False and args["title"]
+                data = {"harness": "graff", "model": args["model"], "chatId": chat}
+            else:
+                assert tool == "wait_for_turn" and args["chat"] == chat
+                data = {"chatId": chat, "turn": {"outcome": "completed",
+                        "replies": [{"role": "assistant", "text": "The local color is jade."}]}}
+            result = {"isError": False, "structuredContent": data}
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+
+
+def check_nano(ask, until, log):
+    def state():
+        return ask("probe")["agent"]
+
+    def send(words):
+        ask("agent-context", draft=words, withPage=False)
+        ask("agent-context", action="send")
+
+    def prompts():
+        return [call["arguments"]["prompt"] for call in map(json.loads, calls.read_text().splitlines())
+                if call["name"] == "create_chat"]
+
+    model = "nanoattention/flint"
+    catalog = log.with_name("local-model.json")
+    calls = log.with_name("local-calls.jsonl")
+    before = log.read_text().count('"session/prompt"')
+    assert not state()["nanoModel"] and not calls.exists(), "CodeGraff contacted before opt-in"
+    catalog.write_text(json.dumps({"id": model, "label": "Flint"}))
+    ask("agent-context", action="nano-refresh", nanoEnabled=True)
+    until(lambda: state()["nanoModels"] == [model])
+    ask("agent-context", action="nano-choose", model=model)
+    until(lambda: state()["nanoModel"] == model and state()["phase"] == "")
+    send("Choose a local color")
+    until(lambda: state()["taskState"] == "Finished")
+    first, = prompts()
+    assert "Choose a local color" in first
+
+    saved = state()["chatID"]
+    assert saved
+    ask("ui", chat="none")
+    until(lambda: not state()["chatID"] and state()["phase"] == "")
+    ask("ui", chat="0")
+    until(lambda: state()["chatID"] == saved and state()["phase"] == "")
+    assert state()["nanoModel"] == model
+    send("Repeat that color")
+    until(lambda: state()["taskState"] == "Finished")
+    first, second = prompts()
+    assert "Repeat that color" in second and "The local color is jade." in second
+
+    # The model can stop between opening the picker and sending. Recheck
+    # before creating a chat, without sending anything to the regular agent.
+    catalog.unlink()
+    send("Keep this follow-up local")
+    until(lambda: state()["taskState"] == "Interrupted")
+    assert prompts() == [first, second]
+    assert log.read_text().count('"session/prompt"') == before
+    ask("agent-context", action="nano-leave")
+    until(lambda: not state()["nanoModel"] and state()["phase"] == "")
+    ask("agent-context", nanoEnabled=False)
+    ask("ui", chat="none")
+    until(lambda: state()["connected"] and state()["phase"] == "")
+    send("Use the regular agent")
+    until(lambda: state()["taskState"] == "Finished")
+    assert log.read_text().count('"session/prompt"') == before + 1
+    assert "Keep this follow-up local" not in log.read_text()
+    ask("ui", chat="none")
+    until(lambda: state()["connected"] and state()["phase"] == "")
+
+
+def check_frontend(ask, until, prompts):
+    def state():
+        return ask("probe")["agent"]
+
+    def send(words, building=True):
+        before = len(prompts())
+        ask("agent-context", draft=words)
+        ask("agent-context", action="send")
+        until(lambda: len(prompts()) > before and state()["taskState"] == "Finished")
+        blocks, = prompts()[before:]
+        text = blocks[-1]["text"]
+        if building:
+            assert "self-contained HTML" in text and text.endswith(words)
+            assert not any(b["type"] == "resource" for b in blocks), "The active tab leaked into the preview"
+        else:
+            assert text == words
+        return state()
+
+    before = len(prompts())
+    first = "Build a violet storefront"
+    ask("agent-context", draft=first, withPage=True)
+    ask("agent-context", action="frontend")
+    assert not state()["frontend"], "Frontend previews must be off by default"
+    ask("agent-context", frontends=True)
+    ask("agent-context", action="frontend")
+    opened = state()
+    assert opened["frontend"] and opened["full"] and opened["withPage"] and not opened["frontendHTML"]
+    assert opened["draft"] == first and len(prompts()) == before
+
+    # Use a real WebKit click inside the sandboxed frame. The button sits
+    # 60 points below the preview toolbar, on the left at this window size.
+    ask("resize", width=1200.0, height=760.0, steps=2)
+    assert "<h1>Violet</h1>" in send(first)["frontendHTML"]
+    change = "Make this one jade"
+    before = len(prompts())
+    ask("agent-context", draft=change)
+    ask("agent-context", action="pick-element")
+    assert state()["pickingElement"]
+    ask("agent-context", action="send")
+    assert state()["draft"] == change and len(prompts()) == before
+    ask("press", code=53, chars="\x1b")
+    assert not state()["pickingElement"] and not state()["selectedElement"]
+
+    def click_button(x=140.0):
+        hit = ask("hit", x=x, y=234.0, click=True)
+        assert hit["view"] == "WKWebView", hit
+
+    def pick_button(x=140.0):
+        ask("agent-context", action="pick-element")
+        assert state()["pickingElement"]
+        time.sleep(0.2)  # Let the isolated frame receive the picker update.
+        click_button(x)
+        selected = state()
+        assert not selected["pickingElement"] and selected["selectedElement"], selected
+        return selected["selectedElement"]
+
+    assert "button#sold" in pick_button(330.0), "Disabled controls should still be selectable"
+    target = pick_button()
+    assert "button#buy:nth-of-type(1)" in target, target
+    ask("agent-context", action="parent-element")
+    assert state()["selectedElement"].endswith("section#cart")
+    ask("agent-context", action="clear-element")
+    assert not state()["selectedElement"]
+    # Switch to the centered 390px phone preview and point at the same control.
+    ask("hit", x=70.0, y=126.0, click=True)
+    assert pick_button(334.0) == target, "Picking activated the button or changed the page"
+    assert state()["draft"] == change and len(prompts()) == before
+    ask("press", code=7, chars="x")
+    assert "x" in state()["draft"], "Selection should focus the editor"
+
+    revised = send(change)["frontendHTML"]
+    text = prompts()[-1][-1]["text"]
+    assert target in text and "390 CSS pixels" in text, text
+    assert "private-cart-value" not in text and "onclick" not in text
+    assert 'id="buy" style="background:#00a86b;' in revised and '<button id="other">Buy</button>' in revised
+    assert not state()["selectedElement"] and not state()["pickingElement"]
+
+    # An ordinary click must still run the page's own onclick in the revision.
+    time.sleep(0.5)
+    ask("hit", x=32.0, y=126.0, click=True)
+    click_button()
+    assert "button#activated" in pick_button()
+    ask("agent-context", action="clear-element")
+    broken = send("Truncate the storefront")
+    assert target not in prompts()[-1][-1]["text"]
+    assert broken["frontendMissing"] and broken["frontendHTML"] == revised
+    ask("agent-context", action="close-frontend")
+    assert not state()["frontend"]
+    ask("agent-context", action="frontend")
+    assert state()["frontendHTML"] == revised
+
+    # Ordinary replies can contain a valid HTML fence too. Only an explicit
+    # builder prompt may change the preview recovered from this conversation.
+    ask("agent-context", frontends=False)
+    assert not state()["frontend"]
+    assert not send("Show an ordinary HTML example", building=False)["frontendHTML"]
+    ask("agent-context", frontends=True)
+    ask("agent-context", action="frontend")
+    assert state()["frontendHTML"] == revised
+
+    # Some agents write the page and only return a report. Keep a snapshot
+    # even if an unrelated turn later reuses the same file.
+    poster = send("Make a poster")
+    assert not poster["frontendMissing"] and poster["frontendHTML"] == "<html><body>Sunday ride</body></html>"
+    ask("agent-context", action="inline-visual")
+    assert not state()["requestsPage"]
+    assert send("Explain the palette", building=False)["frontendHTML"] == poster["frontendHTML"]
+    ask("agent-context", action="design-next")
+    assert state()["requestsPage"]
+    explanation = send("Ask me which color to use")
+    assert not explanation["frontendMissing"] and not explanation["requestsPage"]
+    assert send("Which one do you recommend?", building=False)["frontendHTML"] == poster["frontendHTML"]
+    ask("agent-context", frontends=False)
+    send("Reuse the scratch file", building=False)
+    ask("agent-context", frontends=True)
+
+    # Only explicit preview requests survive in the chat history. A new
+    # conversation starts clean, and resuming a chat doesn't run its code.
+    previous = state()["chatID"]
+    before = len(prompts())
+    ask("ui", chat="none")
+    until(lambda: state()["phase"] == "")
+    assert not state()["frontend"]
+    ask("agent-context", action="frontend")
+    assert state()["frontend"] and not state()["frontendHTML"]
+    ask("ui", chat="0")
+    until(lambda: state()["chatID"] == previous and state()["phase"] == "")
+    assert not state()["frontend"]
+    ask("agent-context", action="frontend")
+    assert state()["frontendHTML"] == poster["frontendHTML"] and len(prompts()) == before
+    ask("agent-context", frontends=False)
+    ask("ui", agentfull=False)
+
+
+def check_page_context(ask, until, log, tool):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
 
-    pages = {"/a": "Amber plan", "/b": "Blue plan", "/c": "Unselected copper plan"}
+    pages = {"/a": "Amber plan", "/b": "The blue plan is billed monthly.", "/c": "Unselected copper plan",
+             "/plans": "<button>Stay here</button><a href='/a'>Read the amber plan</a>"}
 
     class Site(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -97,7 +353,7 @@ def check_comparison(ask, until, log):
         def do_GET(self):
             if self.path not in pages:
                 return self.send_error(404)
-            body = f"<title>Plan {self.path}</title><p>{pages[self.path]}</p>".encode()
+            body = f"<title>Plan {self.path}</title><p>{pages[self.path]}</p><p>Unselected details</p>".encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
@@ -121,10 +377,117 @@ def check_comparison(ask, until, log):
             until(loaded)
             return loaded()
 
+        def wake_first():
+            ask("select", id=first)
+            until(lambda: any(t["id"] == first and not t["loading"] and t["view"] == origin + "/a"
+                              for t in ask("tabs")["tabs"]))
+
         try:
             ask("ui", agentfull=False)
             ask("agent-context", drafts=False, tabChats=False, withPage=True)
+
+            # The live preview follows WebKit automatically. The conversation
+            # also needs a source for the destination after the page closes.
+            opened = tool("open", {"url": origin + "/plans"})
+            page = json.loads(opened["result"]["content"][0]["text"])["page"]
+            entries = ask("probe")["agent"]["entries"]
+            stayed = tool("click", {"page": page, "selector": "button"})
+            assert not stayed["result"].get("isError"), stayed
+            assert ask("probe")["agent"]["entries"] == entries
+            followed = tool("click", {"page": page, "selector": "a"})
+            assert json.loads(followed["result"]["content"][0]["text"])["url"] == origin + "/a"
+            tool("close", {"page": page})
+            assert ask("probe")["agent"]["entries"] == entries + 1, "Missing or duplicate link destination"
+
             first, second = arrive("/a"), arrive("/b")
+            check_frontend(ask, until, prompts)
+
+            # A restored tab can appear in the @ picker before it has a web
+            # view. Sending must neither wake it nor drop any part of the draft.
+            assert ask("sleep", id=first)["asleep"]
+            before = len(prompts())
+            words = "Read the amber plan"
+            ask("agent-context", action="attachments", id=first, draft=words, withPage=False)
+            entries = ask("probe")["agent"]["entries"]
+            ask("agent-context", action="send")
+            state = ask("probe")["agent"]
+            assert state["entries"] == entries, "A blocked draft should not leave a warning in chat history"
+            assert state["draft"] == words and not state["withPage"] and not state["queue"], state
+            assert state["images"] == state["mentionedTabs"] == state["mentionedHistory"] == 1, state
+            assert next(t for t in ask("tabs")["tabs"] if t["id"] == first)["asleep"]
+            assert len(prompts()) == before
+
+            wake_first()
+            ask("select", id=second)
+            ask("agent-context", action="send")
+            until(lambda: len(prompts()) > before and ask("probe")["agent"]["taskState"] == "Finished")
+            blocks, = prompts()[before:]
+            resource, = [b["resource"] for b in blocks if b["type"] == "resource"]
+            assert resource["uri"] == origin + "/a" and pages["/a"] in resource["text"]
+            assert any(b["type"] == "image" for b in blocks)
+            assert "https://example.test/sample" in json.dumps(blocks) and words in json.dumps(blocks)
+
+            # An explicit mention is still required when it duplicates the
+            # current page. Recheck it after a turn in the queue.
+            log.with_suffix(".waiting").unlink(missing_ok=True)
+            log.with_suffix(".release").unlink(missing_ok=True)
+            ask("agent-context", draft="WAIT FOR TAB")
+            ask("agent-context", action="send")
+            until(lambda: log.with_suffix(".waiting").exists())
+            before = len(prompts())
+            ask("select", id=first)
+            ask("agent-context", action="attachments", id=first, draft="Queued amber plan", withPage=True)
+            ask("agent-context", action="send")
+            assert ask("probe")["agent"]["queue"] == 1
+            ask("select", id=second)
+            assert ask("sleep", id=first)["asleep"]
+            log.with_suffix(".release").touch()
+            until(lambda: ask("probe")["agent"]["queueHeld"])
+            assert ask("probe")["agent"]["queue"] == 1 and len(prompts()) == before
+            wake_first()
+            ask("select", id=second)
+            ask("agent-context", action="resumeQueue", withPage=False)
+            until(lambda: len(prompts()) > before and ask("probe")["agent"]["taskState"] == "Finished")
+            blocks, = prompts()[before:]
+            resource, = [b["resource"] for b in blocks if b["type"] == "resource"]
+            assert resource["uri"] == origin + "/a" and pages["/a"] in resource["text"]
+            assert "Queued amber plan" in json.dumps(blocks) and any(b["type"] == "image" for b in blocks)
+
+            # The toolbar gets the actual DOM selection. A one-click action
+            # must leave a different draft alone and respect page exclusion.
+            before = len(prompts())
+            ask("eval", id=second, js="""(() => {
+                const p = document.querySelector('p');
+                getSelection().selectAllChildren(p);
+                p.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
+            })()""")
+            until(lambda: ask("probe")["selectionReady"])
+            ask("agent-context", draft="Keep these notes")
+            ask("agent-context", action="explain")
+            assert ask("probe")["agent"]["draft"] == "Keep these notes" and len(prompts()) == before
+            ask("agent-context", draft="")
+            ask("agent-context", action="explain")
+            until(lambda: len(prompts()) > before and ask("probe")["agent"]["taskState"] == "Finished")
+            blocks, = prompts()[before:]
+            resource, = [b["resource"] for b in blocks if b["type"] == "resource"]
+            assert resource["uri"] == origin + "/b" and resource["text"] == pages["/b"]
+            assert "Unselected details" not in json.dumps(blocks)
+
+            # The same URL in a different tab must not steal the source link.
+            # Find stays local to that page, without another prompt.
+            duplicate = arrive("/b")
+            assert duplicate != second
+            count = len(ask("tabs")["tabs"])
+            ask("agent-context", action="open-passage")
+            until(lambda: ask("probe")["findMatches"] == 1)
+            tabs = ask("tabs")["tabs"]
+            assert len(tabs) == count and next(t["id"] for t in tabs if t["active"]) == second
+            assert ask("probe")["findQuery"] == pages["/b"]
+            ask("select", id=first)
+            assert not ask("probe")["findQuery"] and len(prompts()) == before + 1
+            ask("select", id=second)
+            ask("agent-context", withPage=True)
+
             before = len(prompts())
             focus = "Monthly fixture prices"
             assert ask("agent-context", action="compare", ids=[first, second], focus=focus)["prepared"]
@@ -213,12 +576,16 @@ def run_checks():
                         json.dumps(servers_fixture).encode().hex()], check=True)
         try:
             subprocess.run(["open", "-g", "-j", "-n", "--env", f"SEARCH_PROBE={world}",
+                            "--env", f"BROWSE_TEST_NANO_CLI={program}",
                             "--env", f"BROWSE_AGENT_TEST_LOG={log}", str(APP)], check=True)
             until(lambda: socket_path.exists())
             tab = ask("open", url=page.as_uri())["id"]
             opened.append(tab)
             ask("wait", id=tab, seconds=10)
             ask("select", id=tab)
+            # Finish moving WebKit from the offscreen bench window into the
+            # hidden browser window before checking who keeps the keyboard.
+            ask("picture", path=str(scratch / "page-focus.png"), page=False)
             ask("key", id=tab, text="x")
             assert ask("probe")["keys"] == tab[:8].lower()
             ask("ui", agent=True)
@@ -486,19 +853,45 @@ def run_checks():
             ask("select", id=tab)
             ask("key", id=tab, text="x")
             keys = ask("probe")["keys"]
+            assert keys == tab[:8].lower()
+
+            def check_pages(active, *order):
+                probe = ask("probe")
+                assert probe["keys"] == keys, "Agent page updates stole page focus"
+                agent = probe["agent"]
+                assert [p["id"] for p in agent["openPages"]] == list(order)
+                assert agent["activePageID"] == active, (agent["activePageID"], active)
+
             tool("open", {"url": other.as_uri()})
             until(lambda: len(ask("probe")["agent"]["openPages"]) == 1)
-            assert ask("probe")["keys"] == keys, "Agent page updates stole page focus"
-            agent_page = ask("probe")["agent"]["openPages"][0]
-            tool("go", {"page": agent_page["id"], "url": page.as_uri()})
+            first_id = ask("probe")["agent"]["openPages"][0]["id"]
+            check_pages(first_id, first_id)
+            tool("open", {"url": page.as_uri()})
+            until(lambda: len(ask("probe")["agent"]["openPages"]) == 2)
+            second_id = ask("probe")["agent"]["openPages"][1]["id"]
+            assert first_id != second_id
+            check_pages(second_id, first_id, second_id)
+            read = tool("read", {"page": first_id})
+            assert "Different source" in read["result"]["content"][0]["text"]
+            check_pages(first_id, first_id, second_id)
+            # Disposable readers must leave the persistent page selection alone.
+            batch = tool("read_pages", {"urls": [page.as_uri()]})
+            assert "Focus check" in batch["result"]["content"][0]["text"]
+            check_pages(first_id, first_id, second_id)
+            checks.append("Live browsing follows actions without reordering pages or switching to disposable readers")
+
+            tool("go", {"page": first_id, "url": page.as_uri()})
             until(lambda: ask("probe")["agent"]["openPages"][0]["title"] == "Focus check")
-            ask("agent-context", action="inspect", id=agent_page["id"])
-            assert ask("probe")["keys"] == keys
-            tool("close", {"page": agent_page["id"]})
-            assert not ask("probe")["agent"]["openPages"]
+            ask("agent-context", action="inspect", id=first_id)
+            check_pages(first_id, first_id, second_id)
+            tool("close", {"page": first_id})
+            check_pages(second_id, second_id)
+            tool("close", {"page": second_id})
+            check_pages("")
             tool("open", {"url": other.as_uri()})
+            assert ask("probe")["agent"]["activePageID"]
             ask("ui", chat="none")
-            assert not ask("probe")["agent"]["openPages"]
+            check_pages("")
             checks.append("Agent page navigation updates the list without taking focus; close and new-chat actions clear it")
             # Draft separation is opt-in; excerpts and context choices travel
             # with the unsent words, without creating an ACP prompt.
@@ -698,7 +1091,19 @@ def run_checks():
             for filename in ["Agent/mcp.json", "Agent/.mcp.json"]:
                 assert set(json.loads((profile / filename).read_text())["mcpServers"]) == {"browse"}
             checks.append("Optional MCP servers reach restored and new chats individually, without changing shared configuration")
-            check_comparison(ask, until, log)
+            check_nano(ask, until, log)
+            checks.append("NanoAttention routes local follow-ups through CodeGraff and stops if the model disappears")
+            checks.append("Leaving NanoAttention restores regular ACP for a fresh conversation")
+            check_page_context(ask, until, log, tool)
+            checks.append("Following an agent link records one destination and clicking a button adds no source")
+            checks.append("Opt-in frontend previews preserve drafts, exclude the active tab and keep the last complete revision")
+            checks.append("Picking a preview element preserves the draft, targets one revision and leaves ordinary clicks intact")
+            checks.append("Reopening the frontend ignores HTML examples from ordinary chat")
+            checks.append("Inline visuals accept ordinary follow-ups and Design applies only to the next message")
+            checks.append("A new chat starts empty and restoring a frontend needs an explicit preview action")
+            checks.append("Sleeping mentions preserve the draft and all attachments until the tab is opened")
+            checks.append("Queued mentions wait for a sleeping page and include it once when resumed")
+            checks.append("Explain respects existing drafts and page exclusion, and the source finds the excerpt in its original tab")
             checks.append("A shared comparison sends only selected pages and requires review after navigation")
             for check in checks:
                 print("PASS", check)
@@ -721,5 +1126,7 @@ def run_checks():
 if __name__ == "__main__":
     if "acp" in sys.argv:
         mock_agent()
+    elif "mcp" in sys.argv:
+        mock_nano()
     else:
         run_checks()

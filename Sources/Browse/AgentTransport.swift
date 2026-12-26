@@ -345,6 +345,7 @@ final class AcpPipe: @unchecked Sendable {
     }
 
     func start() throws {
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let chunk = handle.availableData
             guard let self else { return }
