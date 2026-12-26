@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.17.1 — 26 December 2026
+
 ### Added
 
 - Turn on **Update CodeGraff with browse** in Settings › About to keep the installed Mac app and standalone graff command current with each Browse release.

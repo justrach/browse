@@ -1,3 +1,5 @@
+When your ChatGPT session expires, Browse opens ChatGPT sign-in and reconnects your conversation without resending your message. Turn on Update CodeGraff with browse in Settings › About to update the installed Mac app and supported standalone graff command with each Browse release.
+
 New tabs open to Search and Ask. Press Tab to switch, choose a model and watch graff browse with live page previews. Turn on Frontend previews to design and edit an interactive page. On Apple silicon, use the CodeGraff Mac app for local chat models and on-device dictation.
 
 Browse does less work as you type in forms, switch fields, and revisit pages. Pages with embedded content and animations also skip repeated checks. This update includes refreshed ad and tracker filters.
