@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 // A peek at a link, Arc's way: shift-click it and its page opens in a panel
 // over the one you are reading, which stays where it was underneath. Escape,
@@ -12,6 +13,69 @@ import SwiftUI
 // it there, with nothing loaded twice.
 
 extension Browser {
+    /// Selecting another tab would also switch the conversation and its draft.
+    /// In a full chat, reuse one temporary page so Back can revisit earlier sources.
+    func openChatLink(_ url: URL) {
+        guard Self.peekable(url) else { return }
+        let evidence = EvidenceLink(url)
+        guard talkOnStage else {
+            if let evidence { openEvidence(evidence) }
+            else { open(url, foreground: true, agentGroup: "Agent") }
+            return
+        }
+
+        let destination = evidence?.page ?? url
+        let page: Tab
+        if let current = chatSource {
+            page = current
+        } else {
+            if let active, active.shy {
+                page = Tab(shy: true, configuration: Web.configuration(shy: true, store: active.store))
+            } else {
+                page = Tab()
+            }
+            prepare(page)
+            chatHistoryShown = false
+            peekTab = page
+        }
+        chatEvidence = evidence
+        if page.committed == destination, page.address == destination, page.failure == nil,
+           let web = page.built, !web.isLoading {
+            highlightChatSource(in: web)
+        } else {
+            page.go(to: destination)
+        }
+    }
+
+    /// The normal Find bar belongs to the underlying tab. Search only the
+    /// preview's committed document and never send the quote to the site.
+    func highlightChatSource(in web: WKWebView) {
+        guard let source = chatSource, source.built === web, let evidence = chatEvidence else { return }
+        chatEvidence = nil
+        guard source.committed == evidence.page, source.address == evidence.page,
+              web.url == evidence.page, source.held == nil else {
+            announce("Source redirected. Opened the page without highlighting.")
+            return
+        }
+        web.find(evidence.passage, configuration: WKFindConfiguration()) { [weak self, weak web] result in
+            guard let self, let web, self.chatSource?.built === web, web.url == evidence.page else { return }
+            if !result.matchFound { self.announce("Couldn’t find the quoted passage on this page.") }
+        }
+    }
+
+    func returnToChat() {
+        guard chatSource != nil else { return }
+        closePeek()
+        focusAgent()
+    }
+
+    /// Both the File menu and ⌘W dismiss the page in front first.
+    func closeCurrentTab() {
+        if chatSource != nil { returnToChat() }
+        else if peekTab != nil { closePeek() }
+        else if let active { close(active) }
+    }
+
     /// Shift-click on a link, from a tab in the row.
     func peek(_ url: URL, from tab: Tab) {
         let page = Tab(shy: tab.shy)
@@ -27,13 +91,18 @@ extension Browser {
         page.close()
     }
 
-    /// Kept: a tab beside the one it was opened from, and in front.
+    /// Keep the loaded page. In chat, leave the conversation in front.
     func keepPeek() {
         guard let page = peekTab else { return }
         let place = placeForNew()
         withAnimation(Motion.quick) { peekTab = nil }
         insert(page, at: place)
-        select(page)
+        if talkOnStage {
+            focusAgent()
+            announce("Saved to a new tab")
+        } else {
+            select(page)
+        }
     }
 
     /// Promoted straight into Split View beside the active page.
@@ -82,13 +151,13 @@ struct PeekLayer: View {
         ZStack {
             // The dimming only fades. Grown and shrunk with the panel, its
             // edges travelled across the window as it came (Drice, 24 Sep 2026).
-            if browser.peekTab != nil {
+            if browser.peekTab != nil && !browser.talkOnStage {
                 Color.black.opacity(0.24)
                     .contentShape(Rectangle())
                     .onTapGesture { browser.closePeek() }
                     .transition(.opacity)
             }
-            if let tab = browser.peekTab {
+            if let tab = browser.peekTab, !browser.talkOnStage {
                 PeekPanel(browser: browser, tab: tab)
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }

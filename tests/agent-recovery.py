@@ -107,6 +107,10 @@ def mock_agent():
             elif words == "Reuse the scratch file":
                 Path("poster.html").write_text("<html><body>Different poster</body></html>")
                 chunks = ("Finished.",)
+            elif words.startswith("Which plan is listed at http://127.0.0.1:"):
+                link = words.split()[-1]
+                source = link.rsplit("/", 1)[0] + "/a#:~:text=Amber%20plan"
+                chunks = (f"The [plans page]({link}) lists the amber plan. [Amber]({source})",)
             else:
                 chunks = ("Finished.",)
             for chunk in chunks:
@@ -424,6 +428,65 @@ def check_frontend(ask, until, prompts):
     ask("ui", agentfull=False)
 
 
+def check_chat_links(ask, until, prompts, origin):
+    # Switching to a source tab would also switch the conversation and draft.
+    ask("ui", agent=True, agentfull=True)
+    link = origin + "/plans"
+    ask("agent-context", tabChats=True, draft=f"Which plan is listed at {link}")
+    expected = len(prompts()) + 1
+    ask("agent-context", action="send")
+    until(lambda: len(prompts()) >= expected and ask("probe")["agent"]["taskState"] == "Finished")
+    draft = "What did the other source say?"
+    ask("agent-context", draft=draft)
+    original = ask("probe")["agent"]
+    assert original["chatID"] and original["entries"]
+    tabs = ask("tabs")["tabs"]
+    owner = next((t["id"], t["url"]) for t in tabs if t["active"])
+
+    def check_chat(preview, kept=False):
+        probe = ask("probe")
+        assert probe["talkOnStage"] and probe["peek"] == preview, probe["peek"]
+        state = probe["agent"]
+        assert state["chatID"] == original["chatID"] and state["entries"] == original["entries"]
+        assert state["draft"] == draft and not state["waitingForTab"], state
+        current = ask("tabs")["tabs"]
+        assert next((t["id"], t["url"]) for t in current if t["active"]) == owner
+        assert len(current) == len(tabs) + int(kept)
+        assert len(prompts()) == expected, "Reading a source sent another prompt"
+
+    # Even a citation to an already open page should leave the chat in place.
+    ask("resize", width=1200.0, height=760.0, steps=1)
+    ask("agent-context", action="open-chat-link", url=origin + "/a#:~:text=Amber%20plan")
+    until(lambda: ask("probe").get("peekFrame", [0])[0] > 400)
+    check_chat(origin + "/a")
+    ask("press", code=53, chars="\x1b")
+    check_chat("")
+
+    # The hidden editor must not receive page keystrokes, even after Escape
+    # previously put the caret back in the draft.
+    ask("resize", width=740.0, height=690.0, steps=1)
+    ask("agent-context", action="open-chat-link", url=link)
+    until(lambda: ask("probe").get("peekFrame", [0, 0, 0])[2] > 700)
+    ask("press", code=7, chars="x")
+    check_chat(link)
+    ask("press", code=33, chars="[", mods=["cmd"])
+    check_chat("")
+
+    ask("agent-context", action="open-chat-link", url=link)
+    ask("press", code=13, chars="w", mods=["cmd"])
+    check_chat("")
+
+    ask("agent-context", action="open-chat-link", url=link)
+    check_chat(link)
+    ask("agent-context", action="keep-chat-link")
+    until(lambda: any(t["view"] == link and t["title"] == "Plan /plans" and not t["loading"]
+                      and not t["active"] for t in ask("tabs")["tabs"]))
+    check_chat("", kept=True)
+    ask("resize", width=1200.0, height=760.0, steps=1)
+    ask("agent-context", tabChats=False, draft="")
+    ask("ui", agentfull=False)
+
+
 def check_page_context(ask, until, log, tool):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
@@ -485,6 +548,7 @@ def check_page_context(ask, until, log, tool):
             assert ask("probe")["agent"]["entries"] == entries + 1, "Missing or duplicate link destination"
 
             first, second = arrive("/a"), arrive("/b")
+            check_chat_links(ask, until, prompts, origin)
             check_frontend(ask, until, prompts)
 
             # A restored tab can appear in the @ picker before it has a web
@@ -1190,6 +1254,7 @@ def run_checks():
             checks.append("Reopening the frontend ignores HTML examples from ordinary chat")
             checks.append("Inline visuals accept ordinary follow-ups and Design applies only to the next message")
             checks.append("A new chat starts empty and restoring a frontend needs an explicit preview action")
+            checks.append("Opening, dismissing and keeping sources preserves the full chat and its per-tab draft")
             checks.append("Sleeping mentions preserve the draft and all attachments until the tab is opened")
             checks.append("Queued mentions wait for a sleeping page and include it once when resumed")
             checks.append("Explain respects existing drafts and page exclusion, and the source finds the excerpt in its original tab")

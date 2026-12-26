@@ -161,9 +161,8 @@ struct AgentColumn: View {
         }
         .animation(Motion.settle, value: agent.asking?.id)
         .modifier(InlineVisual(browser: browser, session: chatPage && agent.frontend?.inline == true ? agent.frontend : nil))
-        // A link in what graff said opens here, as a tab, not in whichever
-        // browser the Mac would hand it to. YouTube `[MM:SS]` timestamps
-        // (`browse-seek://<seconds>`) seek the active video in place.
+        // Timestamps seek the current video. Web links share the same
+        // destination as the source cards and the list of visited pages.
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == YouTubeHelper.seekScheme,
                let host = url.host(), let seconds = Int(host) {
@@ -171,13 +170,12 @@ struct AgentColumn: View {
                 return .handled
             }
             guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return .systemAction }
-            if let link = EvidenceLink(url) {
-                browser.openEvidence(link)
-                return .handled
-            }
-            browser.open(url, foreground: true, agentGroup: "Agent")
+            browser.openChatLink(url)
             return .handled
         })
+        .onChange(of: agent.chatID) { _, _ in
+            if full, browser.chatSource != nil { browser.closePeek() }
+        }
         .onAppear {
             agent.wake()
             focusInput()
@@ -541,7 +539,7 @@ struct AgentColumn: View {
                                             lastUpdate: isLive ? agent.lastStreamAt : nil,
                                             chatSeed: seed,
                                             waiting: isLive ? waitingText : nil,
-                                            visit: { url in browser.open(url, foreground: true, agentGroup: "Agent") },
+                                            visit: browser.openChatLink,
                                             openPassage: browser.openPassage,
                                             previewing: agent.frontend != nil,
                                             inline: agent.frontend?.inline == true,

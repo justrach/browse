@@ -292,7 +292,7 @@ struct AgentActivity: View {
     private func sourcesMenu(_ sources: [AgentActivitySummary.Source], pages: Bool = false) -> some View {
         let noun = pages ? "page" : "source"
         let count = sources.count == 1 ? "1 \(noun)" : "\(sources.count) \(noun)s"
-        let hint = pages ? "Open a page graff visited in a tab" : "Choose a source to open in a tab"
+        let hint = pages ? "Open a page graff visited" : "Choose a source to open"
         return Menu {
             ForEach(sources) { source in
                 Button { visit(source.url) } label: {

@@ -44,7 +44,7 @@ struct BrowseApp: App {
                 Button("Open Address…") { browser.edit() }
                     .shortcut(shortcuts.key(for: .openAddress))
                 Divider()
-                Button("Close Tab") { if let tab = browser.active { browser.close(tab) } }
+                Button("Close Tab") { browser.closeCurrentTab() }
                     .shortcut(shortcuts.key(for: .closeTab))
             }
             CommandGroup(replacing: .printItem) {
@@ -162,10 +162,10 @@ struct BrowseApp: App {
             CommandMenu("Tabs") {
                 Button("Back") { browser.back() }
                     .shortcut(shortcuts.key(for: .back))
-                    .disabled(browser.active?.canGoBack != true)
+                    .disabled(browser.chatSource == nil && browser.active?.canGoBack != true)
                 Button("Forward") { browser.forward() }
                     .shortcut(shortcuts.key(for: .forward))
-                    .disabled(browser.active?.canGoForward != true)
+                    .disabled((browser.chatSource ?? browser.active)?.canGoForward != true)
                 Divider()
                 Button("Next Tab") { browser.step(1) }
                     .shortcut(shortcuts.key(for: .nextTab))
@@ -619,13 +619,15 @@ struct ContentView: View {
     private var stage: some View {
         HStack(spacing: 0) {
             if consulting && browser.agentFull {
-                AgentColumn(browser: browser, agent: browser.agent, prefs: browser.prefs,
-                            full: true, fullHeight: arcFrame, darkCanvas: darkCanvas)
-                    .padding(.leading, arcFrame && !sidebar ? Split.gap : 0)
-                    .padding(.trailing, arcFrame ? Split.gap : 0)
-                    .padding(.top, arcFrame && !(asideBarShown || fullScreenTopHidden) ? Split.gap : 0)
-                    .padding(.bottom, arcFrame ? Split.gap : 0)
-                    .transition(.opacity.combined(with: .scale(scale: 0.99)))
+                ChatWithSource(browser: browser) {
+                    AgentColumn(browser: browser, agent: browser.agent, prefs: browser.prefs,
+                                full: true, fullHeight: arcFrame, darkCanvas: darkCanvas)
+                }
+                .padding(.leading, arcFrame && !sidebar ? Split.gap : 0)
+                .padding(.trailing, arcFrame ? Split.gap : 0)
+                .padding(.top, arcFrame && !(asideBarShown || fullScreenTopHidden) ? Split.gap : 0)
+                .padding(.bottom, arcFrame ? Split.gap : 0)
+                .transition(.opacity.combined(with: .scale(scale: 0.99)))
             } else {
                 page
                     // A tab carried out of the sidebar: the half it would
@@ -1492,8 +1494,9 @@ struct ContentView: View {
     /// site's, such as an embedded comment box; the web view has an input
     /// context while the caret is in something editable, in any frame.
     private func caretIn(_ event: NSEvent) -> Bool {
-        event.window?.firstResponder is NSTextView || browser.active?.typing == true
-            || browser.active?.built?.inputContext != nil
+        let page = browser.chatSource ?? browser.active
+        return event.window?.firstResponder is NSTextView || page?.typing == true
+            || page?.built?.inputContext != nil
     }
 
     /// The keys of the top row, by where they sit rather than what they type.
@@ -1592,7 +1595,11 @@ struct ContentView: View {
                 browser.cancelTabEdit()
                 return true
             }
-            if browser.peekTab != nil {
+            if browser.chatSource != nil, !browser.hasModalOverlay, !browser.editing, event.window === Links.window {
+                browser.returnToChat()
+                return true
+            }
+            if browser.peekTab != nil, !browser.talkOnStage {
                 browser.closePeek()
                 return true
             }
@@ -1800,7 +1807,10 @@ struct ContentView: View {
         if let combo = KeyCombo(event: event), combo.isUsable,
            let command = ShortcutStore.shared.command(for: combo) {
             if combo.movesCaret, caretIn(event) { return false }
-            if pageFirst(event, alwaysOurs: command.alwaysOurs) { return false }
+            // The first Back in a source with no history belongs to the
+            // conversation, even when WebKit has the keyboard.
+            let sourceNavigation = browser.chatSource != nil && (command.id == .back || command.id == .forward)
+            if pageFirst(event, alwaysOurs: command.alwaysOurs || sourceNavigation) { return false }
             return perform(command.id, event: event)
         }
 
@@ -1824,11 +1834,7 @@ struct ContentView: View {
         case .openAddress:
             browser.edit()
         case .closeTab:
-            if browser.peekTab != nil {
-                browser.closePeek()
-            } else if let tab = browser.active {
-                browser.close(tab)
-            }
+            browser.closeCurrentTab()
         case .share:
             browser.share()
         case .printPage:

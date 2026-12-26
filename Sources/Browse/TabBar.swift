@@ -646,7 +646,7 @@ struct Helm: View {
     var trailingPadding: CGFloat = 0
 
     var body: some View {
-        if let tab = browser.active {
+        if let tab = browser.active, browser.chatSource == nil {
             Wheel(browser: browser, tab: tab, trailingPadding: trailingPadding)
         }
     }
