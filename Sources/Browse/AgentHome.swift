@@ -57,7 +57,7 @@ struct AgentHome: View {
                     if mode == .ask {
                         AgentComposer(browser: browser, agent: agent, full: true, switchToSearch: { mode = .search; focused = true }, typing: typing)
                             .frame(maxWidth: Metrics.chat)
-                        AgentStarters(agent: agent, compact: geo.size.width < 510, canCompare: browser.tabs.count > 1, focus: browser.focusAgent)
+                        AgentStarters(browser: browser, agent: agent, compact: geo.size.width < 510)
                             .frame(maxWidth: Metrics.chat)
                             .padding(.horizontal, 12)
                     } else {
@@ -231,8 +231,7 @@ struct AgentHome: View {
             VStack(spacing: 4) {
                 ForEach(shown) { chat in
                     ChatRow(chat: chat) {
-                        agent.resume(chat)
-                        browser.focusAgent()
+                        browser.openChat(chat)
                     }
                     .contextMenu { ChatMenu(chat: chat, agent: agent) { renaming = chat } }
                 }
@@ -244,6 +243,7 @@ struct AgentHome: View {
 /// The same compact conversation row on the Ask page and in its history.
 private struct ChatRow: View {
     let chat: Chat
+    var selected = false
     let open: () -> Void
     @State private var hovering = false
 
@@ -295,12 +295,13 @@ private struct ChatRow: View {
                     .fixedSize()
             }
             .padding(12)
-            .background(hovering ? Palette.wash : .clear, in: RoundedRectangle(cornerRadius: 12))
+            .background(selected ? Palette.ink.opacity(0.09) : hovering ? Palette.wash : .clear, in: RoundedRectangle(cornerRadius: 12))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .help(chat.title)
     }
 
@@ -315,15 +316,15 @@ private struct ChatRow: View {
 
 /// Starting points fill a draft, leaving the question editable before Send.
 struct AgentStarters: View {
+    let browser: Browser
     @ObservedObject var agent: Agent
     var page: Tab? = nil
     var compact = false
-    var canCompare = false
-    var focus: () -> Void
+    private var canCompare: Bool { browser.tabs.count > 1 }
 
     private var hasPage: Bool { page?.isBlank == false }
     private var prompts: [(String, String, String)] {
-        hasPage ? [
+        var items: [(String, String, String)] = hasPage ? [
             ("Summarize this page", "doc.text", "Summarize this page and highlight its key takeaways."),
             ("Check a claim", "checkmark.shield", "Help me check a claim on this page. Ask which claim, then look for independent sources."),
             canCompare ? ("Compare tabs", "tablecells", "/compare") : ("Find related sources", "text.magnifyingglass", "Find useful sources related to this page and explain what each adds.")
@@ -332,12 +333,15 @@ struct AgentStarters: View {
             canCompare ? ("Compare tabs", "tablecells", "/compare") : ("Compare sources", "doc.on.doc", "Help me compare sources. Ask what I am comparing and which criteria matter."),
             ("Explore an idea", "lightbulb", "Help me explore an idea. Ask what I have in mind and what I want to understand.")
         ]
+        if browser.prefs.agentFrontends { items.append(("Build a frontend", "rectangle.split.2x1", "/frontend")) }
+        return items
     }
 
     private func start(_ prompt: String) {
         if prompt == "/compare" { agent.choosingComparison = true; return }
+        if prompt == "/frontend" { browser.showFrontend(); return }
         agent.prepareDraft(prompt)
-        focus()
+        browser.focusAgent()
     }
 
     var body: some View {
@@ -418,56 +422,109 @@ private struct CompactStarterRow: View {
 /// Chats stay reachable without leaving the page or widening the column.
 struct AgentHistoryButton: View {
     let agent: Agent
-    @ObservedObject private var chats: Chats
     let focus: () -> Void
     @State private var open = false
-    @State private var looking = ""
-    @State private var renaming: Chat?
-
-    init(agent: Agent, focus: @escaping () -> Void) {
-        self.focus = focus
-        self.agent = agent
-        self.chats = agent.chats
-    }
 
     var body: some View {
         Door(icon: "clock.arrow.circlepath", help: "Recent conversations") { open.toggle() }
             .accessibilityLabel("Recent conversations")
             .popover(isPresented: $open, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Conversations")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Palette.ink)
-                    TextField("Search conversations", text: $looking)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                        .padding(10)
-                        .background(Palette.wash, in: RoundedRectangle(cornerRadius: 9))
-                    ScrollView {
-                        LazyVStack(spacing: 4) {
-                            let found = chats.ordered.filter { $0.mentions(looking) }
-                            if found.isEmpty {
-                                Text(chats.all.isEmpty ? "Your conversations will appear here." : "No conversations found.")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Palette.muted)
-                                    .padding(.vertical, 24)
-                            }
-                            ForEach(found) { chat in
-                                ChatRow(chat: chat) {
-                                    agent.resume(chat)
-                                    open = false
-                                    focus()
-                                }
-                                .contextMenu { ChatMenu(chat: chat, agent: agent) { renaming = chat } }
-                            }
-                        }
+                ChatHistory(agent: agent, chats: agent.chats) { chat in
+                    agent.resume(chat)
+                    open = false
+                    focus()
+                }
+                .frame(width: 340, height: 420)
+            }
+    }
+}
+
+/// Dock history when there is room for the conversation alongside it.
+/// On a narrow window, the same list floats over the content until a pick.
+struct ChatLayout<Content: View>: View {
+    let browser: Browser
+    let showing: Bool
+    let close: () -> Void
+    @ViewBuilder let content: (CGSize) -> Content
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = min(288, geo.size.width)
+            let docked = geo.size.width >= 760
+            let inset = showing && docked ? width : 0
+            let size = CGSize(width: geo.size.width - inset, height: geo.size.height)
+            ZStack(alignment: .topLeading) {
+                content(size)
+                    .frame(width: size.width, height: size.height)
+                    .padding(.leading, inset)
+                    .accessibilityHidden(showing && !docked)
+                if showing {
+                    if !docked {
+                        Color.black.opacity(0.16).onTapGesture(perform: close)
+                    }
+                    ChatHistory(agent: browser.agent, chats: browser.chats, close: close) { chat in
+                        if browser.openChat(chat), !docked { close() }
+                    }
+                    .frame(width: width)
+                    .overlay(alignment: .trailing) { Palette.hairline.frame(width: 1) }
+                    .transition(.move(edge: .leading))
+                }
+            }
+            .clipped()
+            .animation(Motion.panelSlide, value: showing)
+        }
+    }
+}
+
+/// Shared by the history popover and both conversation sidebars.
+struct ChatHistory: View {
+    let agent: Agent
+    @ObservedObject var chats: Chats
+    var close: (() -> Void)? = nil
+    let select: (Chat) -> Void
+    @State private var looking = ""
+    @State private var renaming: Chat?
+    @FocusState private var searching: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Conversations")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                Spacer()
+                if let close {
+                    Door(icon: "sidebar.left", help: "Hide conversations", act: close)
+                        .accessibilityLabel("Hide conversations")
+                }
+            }
+            let found = chats.ordered.filter { $0.mentions(looking) }
+            TextField("Search conversations", text: $looking)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .padding(10)
+                .background(Palette.wash, in: RoundedRectangle(cornerRadius: 9))
+                .focused($searching)
+                .onSubmit { if close != nil, let first = found.first { select(first) } }
+            ScrollView {
+                LazyVStack(spacing: 4) {
+                    if found.isEmpty {
+                        Text(chats.all.isEmpty ? "Your conversations will appear here." : "No conversations found.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.muted)
+                            .padding(.vertical, 24)
+                    }
+                    ForEach(found) { chat in
+                        ChatRow(chat: chat, selected: chat.id == agent.chatID) { select(chat) }
+                            .contextMenu { ChatMenu(chat: chat, agent: agent) { renaming = chat } }
                     }
                 }
-                .padding(16)
-                .frame(width: 340, height: 420)
-                .background(Palette.ground)
-                .modifier(ChatRenamer(chats: chats, chat: $renaming))
             }
+        }
+        .padding(16)
+        .background(Palette.ground)
+        .modifier(ChatRenamer(chats: chats, chat: $renaming))
+        .onAppear { if close != nil { searching = true } }
     }
 }
 
@@ -533,6 +590,7 @@ struct ChatMenu: View {
         Button(chat.isPinned ? "Unpin" : "Pin to Top") { agent.chats.pin(chat.id, !chat.isPinned) }
         Divider()
         Button("Delete Chat", role: .destructive) { agent.forget(chat) }
+            .disabled(chat.id == agent.chatID && (!agent.canSwitchChat || agent.waitingForTab))
     }
 }
 

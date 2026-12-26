@@ -1,6 +1,6 @@
 import Foundation
 
-// Match just the recorded fields the summary reads. No WebKit, chat or profile.
+// Match just the recorded fields the summary and step labels read.
 enum Agent {
     struct Entry {
         enum Kind { case tool, page, plan, reply, thought }
@@ -8,6 +8,8 @@ enum Agent {
         var text = ""
         var key = ""
         var status = ""
+        var act = ""
+        var step: Step?
     }
 }
 
@@ -40,3 +42,26 @@ precondition(summary.toolStatus == "1 running · 1 pending")
 precondition(AgentActivitySummary([]).toolStatus == nil)
 precondition(AgentActivitySummary([.init(kind: .tool, status: "failed")]).completed == 0)
 print("PASS agent source order, exact destination, compact labels and truthful tool counts")
+
+// graff normally puts the URL or MCP identifier in title, without prose.
+func browserStep(_ tool: String, _ title: String, _ input: [String: String] = [:]) -> Step {
+    Steps.typed(["_meta": ["graff/toolName": "mcp__browse__" + tool], "title": title, "rawInput": input])
+}
+
+let open = browserStep("open", first)
+precondition(open.shown == "Opening docs.example.test")
+precondition(open.browserStatus(completed: true) == "Opened docs.example.test")
+let go = browserStep("go", "mcp__browse__go", ["url": "https://www.iana.org/help/example-domains?test=1"])
+precondition(go.shown == "Going to iana.org")
+precondition(go.browserStatus(completed: true) == "Went to iana.org")
+let links = browserStep("links", "mcp__browse__links", ["page": "p3"])
+precondition(links.browserPage == 3)
+precondition(links.browserStatus(page: URL(string: first)) == "Checking links on docs.example.test")
+let read = browserStep("read_markdown", "mcp__browse__read_markdown", ["page": "p3"])
+precondition(read.browserStatus(page: URL(string: second), completed: true) == "Read docs.example.test")
+precondition(browserStep("read", "mcp__browse__read", ["page": "active"]).browserPage == nil)
+precondition(browserStep("open", "file:///private/test").shown == "Opening a page")
+precondition(browserStep("open", "https://user:password@example.test/").shown == "Opening a page")
+precondition(browserStep("search", "raw search query").shown == "Searching the web")
+precondition(Step(kind: .browse, detail: "Opening a page").shown == "Opening a page")
+print("PASS browser actions distinguish live and completed steps and show only the target host")

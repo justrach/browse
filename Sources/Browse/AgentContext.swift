@@ -240,7 +240,7 @@ struct AgentPageContext: View {
 struct AgentPassageCard: View {
     let passage: AgentPassage
     var remove: (() -> Void)? = nil
-    let visit: (URL) -> Void
+    let visit: (AgentPassage) -> Void
     @State private var expanded = false
 
     var body: some View {
@@ -271,14 +271,15 @@ struct AgentPassageCard: View {
                 Text(passage.text).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Button { visit(passage.url) } label: {
+            Button { visit(passage) } label: {
                 HStack(spacing: 5) {
                     Text(passage.title).lineLimit(1)
                     Image(systemName: "arrow.up.right").font(.system(size: 8))
                 }
                 .foregroundStyle(Palette.muted)
             }
-            .help("Open source: \(passage.url.absoluteString)")
+            .help("Open source and find the selected text\n\(passage.url.absoluteString)")
+            .accessibilityLabel("Open source, \(passage.title)")
             Text(passage.url.host() ?? "Local page")
                 .font(.system(size: 10))
                 .foregroundStyle(Palette.muted)

@@ -197,6 +197,7 @@ struct TabBar: View {
                     // Back, forward, reload, and the bookmarks, at the far end
                     // of the row. The dropdown hangs from the last one.
                     HStack(spacing: Metrics.tabGap) {
+                        if browser.prefs.usesAgent { AgentTabsButton(browser: browser) }
                         UpdateChip(browser: browser)
                         ExtensionSlot()
                         Helm(browser: browser, trailingPadding: 8)
@@ -473,6 +474,37 @@ struct TabBar: View {
     }
 }
 
+/// Keep the idle label's dimensions so a run never shifts the tabs. Listen
+/// only to phase changes on an agent the browser has already created.
+struct AgentRunLabel: ViewModifier {
+    let agent: Agent?
+    @Binding var running: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(running ? 0 : 1)
+            .overlay {
+                if running {
+                    HStack(spacing: 4) {
+                        Ring(size: 10)
+                        Text("Running")
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .background {
+                if let agent {
+                    Color.clear.onReceive(agent.$phase) { phase in
+                        if running != (phase == .working) { running = phase == .working }
+                    }
+                }
+            }
+    }
+}
+
 /// Codegraff's agent button: toggles the agent sidebar beside the current page
 /// and showcases its keyboard shortcut (`⌘;` by default) in a high-contrast
 /// keycap badge. In the sidebar it also offers a hover button to expand to full
@@ -485,6 +517,7 @@ struct AskTab: View {
     var title: String?
 
     @State private var hovering = false
+    @State private var running = false
 
     static func compactWidth(for key: String?) -> CGFloat {
         guard let key, !key.isEmpty else { return 64 }
@@ -528,9 +561,12 @@ struct AskTab: View {
                 .padding(.trailing, title == nil ? 6 : 4)
                 .padding(.vertical, 5)
                 .frame(maxWidth: title == nil ? nil : .infinity, alignment: .leading)
+                .modifier(AgentRunLabel(agent: browser.agentLoaded ? browser.agent : nil, running: $running))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(open ? "Hide graff" : "Show graff")
+            .accessibilityValue(running ? "Running" : "")
 
             if title != nil {
                 HStack(spacing: 5) {
@@ -597,7 +633,7 @@ struct AskTab: View {
     private func helpText(open: Bool, toggleKey: String?, expandKey: String?) -> String {
         let primary = (open ? "Hide Agent Sidebar" : "Show Agent Sidebar") + (toggleKey.map { "   \($0)" } ?? "")
         let secondary = expandKey.map { "  ·  Full view \($0)" } ?? ""
-        return primary + secondary + "  ·  Press . while reading"
+        return (running ? "Task running  ·  " : "") + primary + secondary + "  ·  Press . while reading"
     }
 }
 

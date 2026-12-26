@@ -380,6 +380,12 @@ struct WelcomePanel: View {
                 Line("Tabs show", "Favicons or single letters on tabs and pins") {
                     Segmented(options: Glyph.allCases.map { ($0, $0.title) }, selection: $prefs.glyph)
                 }
+                if prefs.usesAgent {
+                    Rule()
+                    Line("Search and Ask on new tabs", "Switch with Tab and return to recent chats and tasks") {
+                        Switch(on: $prefs.newTabHome)
+                    }
+                }
                 if prefs.sidebar {
                     Rule()
                     Line("Colour the sidebar like the page", "Softly tints the frosted glass frame with the active page") {

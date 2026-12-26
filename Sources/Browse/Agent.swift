@@ -95,6 +95,17 @@ final class Agent: ObservableObject {
         var passage: AgentPassage?
         /// Pasted or attached images sent with a user message.
         var images: [PastedImage]?
+        /// A frontend request, or a finished reply with a complete document.
+        /// Ordinary code examples never opt a conversation into previews.
+        var frontend: Bool?
+        var frontendTarget: FrontendTarget?
+        /// A file-backed preview keeps its own copy. The reply stays prose,
+        /// and reopening a saved revision never depends on the scratch file.
+        var frontendHTML: String?
+        var previewHTML: String? {
+            guard kind == .reply, frontend == true else { return nil }
+            return FrontendDocument.html(in: frontendHTML ?? text)
+        }
         /// A tool call typed as Harness types it: Run, Read, Edit… with its
         /// one line of detail (see AgentSteps.swift).
         var step: Step?
@@ -659,6 +670,7 @@ final class Agent: ObservableObject {
         static func said(_ key: String) -> String {
             let known = [
                 "codegraff": "CodeGraff",
+                "nanoattention-app": "NanoAttention",
                 "antigravity": "Antigravity",
                 "opencode": "OpenCode",
                 "devin": "Devin",
@@ -720,6 +732,15 @@ final class Agent: ObservableObject {
     @Published private(set) var models: [Model] = []
     /// The model graff says it is running.
     @Published private(set) var model: Model?
+    @Published private(set) var nanoModel: String?
+    @Published private(set) var nanoModels: [String] = []
+    @Published private(set) var nanoStatus = NanoAttention.setup
+    private var nanoCatalog: Task<Void, Never>?
+    private var nanoRequest: NanoAttentionBridge?
+    private var nanoCancelled = false
+    var pickerModel: Model? { nanoModel.map(NanoAttention.model) ?? model }
+    var pickerModels: [Model] { nanoModels.map(NanoAttention.model) + models }
+    var nanoPreferences: Preferences { prefs }
     @Published private(set) var effort: Effort?
     /// Active Codex / ChatGPT service tier (Standard / Fast / Ultra Fast).
     @Published private(set) var serviceTier: ServiceTier = .standard
@@ -735,6 +756,14 @@ final class Agent: ObservableObject {
     @Published private(set) var hasDraft = false
     /// NanoHarness full-page distraction-free Write editor (`⌘⇧E`).
     @Published var writeMode = false
+    @Published var frontend: FrontendSession?
+    var requestsPage: Bool { frontend?.requestsPage == true }
+
+    var streamingPage: Bool {
+        guard phase == .working, let entry = entries.last, entry.kind == .reply,
+              entries.last(where: { $0.kind == .you })?.frontend == true else { return false }
+        return FrontendDocument.startsPage(entry.text)
+    }
     /// Unsent draft text, backed by `composer` so keystrokes never trigger
     /// full-transcript SwiftUI invalidations.
     var draft: String {
@@ -825,7 +854,7 @@ final class Agent: ObservableObject {
     private var introduced = false
 
     /// Every conversation so far, for the Ask tab's page (see Chats.swift).
-    let chats = Chats()
+    let chats: Chats
     /// The one on screen, once something has been said in it.
     @Published private(set) var chatID: UUID?
     /// How much of the model's context the conversation fills, as graff's
@@ -858,6 +887,8 @@ final class Agent: ObservableObject {
         var history: [HistoryMention] = []
         var images: [PastedImage] = []
         var comparison: ComparisonPages?
+        var frontend = false
+        var frontendTarget: FrontendTarget?
     }
     @Published private(set) var queue: [Queued] = [] {
         didSet { if queue.isEmpty { retryTabSwitch() } }
@@ -926,16 +957,37 @@ final class Agent: ObservableObject {
     /// Keep the user's ordinary "attach current page" preference untouched.
     func prepareComparison(_ selection: ComparisonPages, tabs: [Tab], focus: String) -> Bool {
         guard selection.matches(tabs), pinned.map({ selection.matches($0) }) ?? true else { return false }
+        // The comparison replaces the draft, including its preview selection.
+        frontend?.picking = false
+        frontend?.target = nil
         mentionedTabs = tabs
         comparison = selection
         draft = "/compare " + focus.trimmingCharacters(in: .whitespacesAndNewlines)
         return true
     }
 
-    private func checkComparison() -> Bool {
+    /// Restored tabs can be picked before they have a web view. Leave the
+    /// decision to load one to the user, and keep all attachments together.
+    private func checkMentions(_ tabs: [Tab], queued: Bool = false) -> Bool {
+        guard let tab = tabs.first(where: { $0.asleep || $0.isBlank || $0.hollow || $0.failure != nil }) else {
+            return true
+        }
+        let name = String(tab.label.prefix(48))
+        if queued {
+            let reason = tab.asleep ? "was asleep" : "was unavailable"
+            entries.append(Entry(kind: .note, text: "“\(name)” \(reason). Open the tab before sending the queued message, or remove the message."))
+        } else {
+            // A draft warning shouldn't stay in the chat after the tab wakes.
+            let action = tab.asleep ? "Wake" : "Open"
+            AgentTools.shared.browser?.announce("\(action) “\(name)” or remove its mention before sending")
+        }
+        return false
+    }
+
+    private func checkAttachments() -> Bool {
         guard let comparison else {
             // Typed commands and recalled prompts have no reviewed selection.
-            guard ComparisonPages.criteria(in: draft) != nil else { return true }
+            guard ComparisonPages.criteria(in: draft) != nil else { return checkMentions(mentionedTabs) }
             choosingComparison = true
             return false
         }
@@ -1068,6 +1120,21 @@ final class Agent: ObservableObject {
         }
     }
 
+    private var betweenTurns: Bool {
+        !prompting && readingPrompts == 0 && phase != .working && held == nil
+            && asking == nil && queue.isEmpty && composer.editingQueueID == nil && !browserChat.on
+    }
+
+    /// Changing sessions tears down the live connection, including pending turns.
+    var canSwitchChat: Bool { phase != .starting && betweenTurns }
+
+    var canStartNewTabChat: Bool {
+        // Search may already be warming a fresh session. Its first question
+        // can wait for startup just as it does in the full composer.
+        (chatID == nil || phase != .starting) && betweenTurns && !waitingForTab
+            && currentDraft.isEmpty && comparison == nil && pinned == nil
+    }
+
     private func followChat(to target: UUID?) {
         guard target != chatTab else {
             if waitingForTab { waitingForTab = false }
@@ -1075,9 +1142,7 @@ final class Agent: ObservableObject {
         }
         // Never tear down a pending turn, an interactive request, a queue
         // or a shared browser chat. Recheck the latest tab once it settles.
-        guard !prompting, readingPrompts == 0, phase != .working,
-              phase != .starting, asking == nil, queue.isEmpty, composer.editingQueueID == nil,
-              !browserChat.on else {
+        guard canSwitchChat else {
             if !waitingForTab { waitingForTab = true }
             return
         }
@@ -1139,7 +1204,8 @@ final class Agent: ObservableObject {
     /// same conversation back with `session/load`.
     private static let idleLimit: TimeInterval = 20 * 60
 
-    init(prefs: Preferences) {
+    init(prefs: Preferences, chats: Chats) {
+        self.chats = chats
         self.prefs = prefs
         self.backend = Backend(rawValue: prefs.agentBackend) ?? .graff
         // Hydrate cached model catalog in <1 ms so the model picker is never empty.
@@ -1151,6 +1217,7 @@ final class Agent: ObservableObject {
             MainActor.assumeIsolated {
                 self?.keep()
                 self?.chats.flush()
+                self?.nanoRequest?.cancel()
                 self?.pipe?.stop()
                 AgentEngine.shared.shutdownAll()
                 // The port dies with the app; nothing should be told of it.
@@ -1194,6 +1261,70 @@ final class Agent: ObservableObject {
                 self.availableBackends = found
             }
         }
+    }
+
+    func refreshNanoAttention() {
+        nanoCatalog?.cancel()
+        guard prefs.agentNanoAttention, prefs.usesAgent else {
+            nanoModels = []
+            nanoStatus = NanoAttention.setup
+            return
+        }
+        nanoStatus = "Checking CodeGraff…"
+        nanoCatalog = Task { [weak self] in
+            do {
+                let bridge = try await NanoAttention.connect()
+                try Task.checkCancellation()
+                let ids = try await bridge.models()
+                guard !Task.isCancelled, let self, prefs.agentNanoAttention else { return }
+                nanoModels = ids
+                nanoStatus = ids.isEmpty ? NanoAttention.setup
+                    : "Ready in the model picker · " + ids.map { NanoAttention.model($0).label }.joined(separator: ", ")
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                nanoModels = []
+                nanoStatus = error.localizedDescription
+            }
+        }
+    }
+
+    /// Do not pass these IDs to the regular graff process. Only the app's
+    /// engine has access to its managed NanoAttention service.
+    func chooseNanoAttention(_ id: String) {
+        guard id != nanoModel else { return }
+        guard betweenTurns else {
+            AgentTools.shared.browser?.announce("Finish the current request before switching models")
+            return
+        }
+        guard prefs.agentNanoAttention, nanoModels.contains(id) else {
+            AgentTools.shared.browser?.announce("Refresh NanoAttention in the model picker")
+            return
+        }
+        keep()
+        shutDown()
+        nanoModel = id
+        effort = nil
+        context = nil
+        stumble = nil
+        lost = nil
+        resuming = nil
+        if !entries.isEmpty { entries.append(Entry(kind: .note, text: "Now \(NanoAttention.model(id).label) via CodeGraff")) }
+        start()
+    }
+
+    func leaveNanoAttention(for selection: Model? = nil) {
+        guard nanoModel != nil, betweenTurns else { return }
+        keep()
+        shutDown()
+        nanoModel = nil
+        if let selection {
+            prefs.setAgentModel(selection.id, for: backend.rawValue)
+            model = selection
+        }
+        resuming = nil
+        lost = Agent.transcript(entries)
+        if !entries.isEmpty { entries.append(Entry(kind: .note, text: "Now \(model?.label ?? backend.title)")) }
+        start()
     }
 
     /// Quietly pre-warms the top secondary installed backend(s) when the user
@@ -1314,6 +1445,12 @@ final class Agent: ObservableObject {
     /// OpenCode → Gemini CLI → Grok → Devin), parking the old warm worker so
     /// switching back is 0 ms instant and carrying over visible context.
     func choose(backend next: Backend) {
+        if nanoModel != nil {
+            guard betweenTurns else { return }
+            if next == backend { leaveNanoAttention(); return }
+            keep()
+            nanoModel = nil
+        }
         guard next != backend else { return }
         prefs.agentBackend = next.rawValue
         keep()
@@ -1433,7 +1570,7 @@ final class Agent: ObservableObject {
     /// Nothing queued is replayed until the person sends another message.
     func reconnect() {
         if phase == .missing { AgentEngine.shared.invalidateBinaries() }
-        let carried = session ?? chats.all.first(where: { $0.id == chatID })?.session
+        let carried = lost == nil ? (session ?? chats.all.first(where: { $0.id == chatID })?.session) : nil
         keep()
         queueHeld = true
         shutDown()
@@ -1447,6 +1584,8 @@ final class Agent: ObservableObject {
 
     /// Turned off in Settings, or about to be started afresh.
     func shutDown() {
+        nanoRequest?.cancel()
+        nanoRequest = nil
         flushFlow()
         generation = UUID()
         let dying = pipe
@@ -1468,6 +1607,7 @@ final class Agent: ObservableObject {
     /// using cached binary/PATH resolution.
     func startOver() {
         guard !waitingForTab else { return }
+        frontend = nil
         keep()
         AgentTools.shared.dropPages()
         entries = []
@@ -1516,11 +1656,46 @@ final class Agent: ObservableObject {
         start()
     }
 
+    var canBranchChat: Bool {
+        prefs.usesAgent && chatID != nil && canStartNewTabChat
+            && !writeMode && !choosingComparison && !suppressingControlOutput
+            && AgentTools.shared.browser?.active?.shy == false
+            && frontend == nil && !entries.contains(where: { $0.frontend == true })
+            && entries.contains(where: { $0.kind == .reply })
+    }
+
+    /// Fork the visible conversation at a finished answer. A fresh ACP session
+    /// gets the prefix as text only when the user sends the first follow-up.
+    func branchChat(through replyID: UUID) -> Bool {
+        guard canBranchChat, let original = chatID,
+              let index = entries.firstIndex(where: { $0.id == replyID && $0.kind == .reply }),
+              entries[..<index].contains(where: { $0.kind == .you }) else { return false }
+        // A reply followed by more tool calls is an intermediate update.
+        let later = entries[(index + 1)...]
+        guard later.prefix(while: { $0.kind != .you }).allSatisfy({ $0.kind == .note }),
+              later.contains(where: { $0.kind == .you }) || (stumble == nil && outcome != .stopped) else { return false }
+
+        let source = chats.all.first { $0.id == original }?.title ?? title
+        let name = source.isEmpty ? "Untitled" : source
+        let now = Date()
+        let branch = Chat(
+            id: UUID(), session: nil,
+            title: name.hasPrefix("Branch of ") ? name : "Branch of " + name,
+            started: now, updated: now, entries: Array(entries[...index]), named: true, nanoModel: nanoModel
+        )
+        chats.keep(branch, preserving: original)
+        guard chats.all.first?.id == branch.id else { return false } // Every other chat is pinned.
+        resume(branch)
+        return true
+    }
+
     private func loadConversation(_ chat: Chat?) {
+        frontend = nil
         keep()
         AgentTools.shared.dropPages()
         shutDown()
         entries = chat?.entries ?? []
+        nanoModel = chat?.nanoModel
         chatID = chat?.id
         outcome = chat?.failed.map(Outcome.interrupted)
         queue = []
@@ -1539,13 +1714,16 @@ final class Agent: ObservableObject {
     func keep() {
         guard let chatID, entries.contains(where: { $0.kind == .you }) else { return }
         let before = chats.all.first { $0.id == chatID }
+        // Until the first follow-up sends the transcript, the new session
+        // knows nothing about it. A reopened branch still needs that text.
+        let savedSession = lost == nil && nanoModel == nil ? (session ?? before?.session) : nil
         // Only when something changed: leaving a chat as it was mustn't
         // make it the newest.
         if let before, before.entries == entries, before.failed == stumble,
-           session == nil || before.session == session { return }
+           before.session == savedSession { return }
         chats.keep(Chat(
             id: chatID,
-            session: session ?? before?.session,
+            session: savedSession,
             // A name somebody gave it outlasts what's said after.
             title: before?.named == true ? before?.title ?? "" : named ?? before?.title ?? Chat.title(for: entries),
             started: before?.started ?? entries.first?.at ?? Date(),
@@ -1553,7 +1731,8 @@ final class Agent: ObservableObject {
             entries: entries,
             failed: stumble,
             named: before?.named,
-            pinned: before?.pinned
+            pinned: before?.pinned,
+            nanoModel: nanoModel
         ))
     }
 
@@ -1583,6 +1762,11 @@ final class Agent: ObservableObject {
     }
 
     func choose(_ model: Model, effort wantedEffort: String? = nil) {
+        if model.provider == NanoAttention.provider {
+            if let id = model.acpValue { chooseNanoAttention(id) }
+            return
+        }
+        if nanoModel != nil { leaveNanoAttention(for: model); return }
         if let wantedEffort {
             prefs.agentEffort = wantedEffort
             if model == self.model {
@@ -1692,6 +1876,14 @@ final class Agent: ObservableObject {
 
     private func start() {
         guard prefs.usesAgent else { return }
+        if nanoModel != nil {
+            phase = .ready
+            if let blocks = held {
+                held = nil
+                prompt(blocks)
+            }
+            return
+        }
         let activeBackend = self.backend
 
         // 0 ms fast path: attach an already-warm worker from AgentEngine's pool
@@ -1937,7 +2129,7 @@ final class Agent: ObservableObject {
     /// Switches Codex / ChatGPT service tier (`Standard` / `Fast` / `Ultra Fast`)
     /// via graff's persistent `/fast` slash command without polluting the chat transcript.
     func choose(serviceTier tier: ServiceTier) {
-        guard backend == .graff else { return }
+        guard backend == .graff, nanoModel == nil else { return }
         if let model, !model.supportedServiceTiers.isEmpty, !model.supportedServiceTiers.contains(tier) {
             return
         }
@@ -2212,6 +2404,18 @@ final class Agent: ObservableObject {
 
     // MARK: - talking
 
+    var canPickFrontendElement: Bool {
+        frontend?.html != nil && prefs.agentFrontends && !waitingForTab && !writeMode &&
+            phase != .working && !prompting && held == nil && readingPrompts == 0 && asking == nil &&
+            composer.editingQueueID == nil && comparison == nil
+    }
+
+    /// A selector belongs to a particular reply, even when the next version
+    /// looks identical. Never apply a queued edit or retry to its replacement.
+    private func currentTarget(_ target: FrontendTarget) -> Bool {
+        prefs.agentFrontends && entries.last(where: { $0.kind == .reply && $0.frontend == true })?.id == target.revision
+    }
+
     /// Earlier user prompts in this conversation, oldest first (deduplicating
     /// consecutive repeats), for NanoHarness ↑/↓ prompt recall.
     var sessionPrompts: [String] {
@@ -2227,7 +2431,7 @@ final class Agent: ObservableObject {
     /// What was typed. An answer, if graff is waiting on one; otherwise a
     /// prompt, with the page as an embedded resource — graff's way of taking
     /// a document along with the words.
-    func send(page tab: Tab?) {
+    func send(page tab: Tab?, frontend: Bool = false) {
         if composer.editingQueueID != nil {
             commitQueueEdit()
             return
@@ -2241,6 +2445,10 @@ final class Agent: ObservableObject {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let images = pendingImages
         guard !text.isEmpty || !images.isEmpty else { return }
+        if nanoModel != nil && !images.isEmpty {
+            AgentTools.shared.browser?.announce(NanoAttention.Problem.textOnly.rawValue)
+            return
+        }
         if !text.isEmpty, let details = AgentFeedbackDraft.command(text), let browser = AgentTools.shared.browser {
             draft = ""
             browser.reportAgentProblem(details)
@@ -2253,32 +2461,50 @@ final class Agent: ObservableObject {
             respond(asking, text: text)
             return
         }
-        guard checkComparison() else { return }
-        guard Agent.wire((passage?.blocks ?? []) + [["type": "text", "text": text]]) < Agent.longestLine - (passage == nil ? 0 : 16_000) else {
+        guard checkAttachments() else { return }
+        let build = frontend && prefs.agentFrontends && comparison == nil
+        if build, self.frontend?.picking == true {
+            AgentTools.shared.browser?.announce("Select an element or press Escape before sending")
+            return
+        }
+        let target = build ? self.frontend?.target : nil
+        if let target, !currentTarget(target) {
+            AgentTools.shared.browser?.announce("The preview changed. Select the element again.")
+            return
+        }
+        let words = build ? FrontendSession.prompt(text, target: target) : text
+        guard Agent.wire((passage?.blocks ?? []) + [["type": "text", "text": words]]) < Agent.longestLine - (passage == nil ? 0 : 16_000) else {
             entries.append(Entry(kind: .note, text: "That's too long to send in one message"))
             return
         }
         draft = ""
+        if self.frontend?.inline == true {
+            self.frontend?.designNext = false
+            self.frontend?.missingDocument = false
+        }
+        if target != nil { self.frontend?.target = nil }
         writeMode = false
         let excerpt = passage
         passage = nil
         clearImages()
-        let extras = mentionedTabs.filter { !$0.isBlank && $0.id != tab?.id }
+        let extras = mentionedTabs
         clearMentionedTabs()
         let hist = mentionedHistory
         clearMentionedHistory()
         // Mid-turn, it waits its turn.
         if phase == .working || prompting {
-            queue.append(Queued(text: text, tab: tab, passage: excerpt, mentioned: extras, history: hist, images: images, comparison: comparison))
+            queue.append(Queued(text: text, tab: tab, passage: excerpt, mentioned: extras, history: hist,
+                                images: images, comparison: comparison, frontend: build, frontendTarget: target))
             return
         }
         queueHeld = false
-        submit(text, page: tab, passage: excerpt, mentioned: extras, history: hist, images: images, comparison: comparison)
+        submit(text, page: tab, passage: excerpt, mentioned: extras, history: hist, images: images,
+               comparison: comparison, frontend: build, target: target)
     }
 
     /// Re-sends an earlier user prompt without discarding anything the user
     /// currently has typed in the composer.
-    func resend(_ text: String, page tab: Tab?) {
+    func resend(_ text: String, page tab: Tab?, frontend: Bool = false, target: FrontendTarget? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, prefs.usesAgent, !waitingForTab, phase != .working,
               !prompting, held == nil, readingPrompts == 0 else { return }
@@ -2291,7 +2517,11 @@ final class Agent: ObservableObject {
             choosingComparison = true
             return
         }
-        submit(trimmed, page: pinned ?? tab)
+        if let target, !currentTarget(target) {
+            AgentTools.shared.browser?.announce("The preview changed. Select the element again.")
+            return
+        }
+        submit(trimmed, page: pinned ?? tab, frontend: frontend && prefs.agentFrontends, target: target)
     }
 
     /// NanoHarness ⌘↩ shortcut:
@@ -2299,7 +2529,11 @@ final class Agent: ObservableObject {
     /// - Empty draft while queued items exist → interrupt and send newest queued item now.
     /// - Non-empty draft while working → interrupt current turn and send this immediately.
     /// - Otherwise → standard send.
-    func sendInterrupt(page tab: Tab?) {
+    func sendInterrupt(page tab: Tab?, frontend: Bool = false) {
+        if nanoModel != nil && !pendingImages.isEmpty {
+            AgentTools.shared.browser?.announce(NanoAttention.Problem.textOnly.rawValue)
+            return
+        }
         if composer.editingQueueID != nil {
             commitQueueEdit()
             return
@@ -2307,45 +2541,59 @@ final class Agent: ObservableObject {
         guard !waitingForTab else { return }
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty && pendingImages.isEmpty {
+            if frontend, self.frontend?.target != nil || self.frontend?.picking == true { return }
             if let newest = queue.last { sendNow(newest.id) }
             return
         }
         if (phase == .working || prompting), asking?.isQuestion != true {
-            guard prefs.usesAgent, checkComparison() else { return }
+            guard prefs.usesAgent, checkAttachments() else { return }
+            if frontend, self.frontend?.target != nil || self.frontend?.picking == true {
+                AgentTools.shared.browser?.announce("Wait for the preview to finish before editing an element")
+                return
+            }
             let comparison = self.comparison
             let targetTab = pinned ?? (comparison == nil ? tab : nil)
             let excerpt = passage
             let images = pendingImages
-            let extras = mentionedTabs.filter { !$0.isBlank && $0.id != targetTab?.id }
+            let extras = mentionedTabs
             let hist = mentionedHistory
             draft = ""
+            if self.frontend?.inline == true { self.frontend?.designNext = false }
             writeMode = false
             passage = nil
             clearImages()
             clearMentionedTabs()
             clearMentionedHistory()
-            let item = Queued(text: trimmed, tab: targetTab, passage: excerpt, mentioned: extras, history: hist, images: images, comparison: comparison)
+            let item = Queued(text: trimmed, tab: targetTab, passage: excerpt, mentioned: extras, history: hist,
+                              images: images, comparison: comparison, frontend: frontend && prefs.agentFrontends && comparison == nil)
             queue.insert(item, at: 0)
             queueHeld = false
             if let asking { answer(asking, with: nil) }
-            if let session { notify("session/cancel", ["sessionId": session]) }
+            if nanoModel != nil { cancelNanoTurn() }
+            else if let session { notify("session/cancel", ["sessionId": session]) }
             return
         }
-        send(page: tab)
+        send(page: tab, frontend: frontend)
     }
 
     private func submit(
         _ text: String,
         page tab: Tab?,
         passage: AgentPassage? = nil,
-        mentioned: [Tab] = [],
+        mentioned attachments: [Tab] = [],
         history: [HistoryMention] = [],
         images: [PastedImage] = [],
-        comparison: ComparisonPages? = nil
+        comparison: ComparisonPages? = nil,
+        frontend: Bool = false,
+        target: FrontendTarget? = nil
     ) {
         let generation = self.generation
+        // The current page can also be an explicit mention. Read it once,
+        // but keep that requirement even if this message waited in the queue.
+        let mentioned = attachments.filter { $0 !== tab }
+        let pageRequired = attachments.contains { $0 === tab }
         let skillExpansion = DiaSkill.expand(text, customTasks: prefs.agentTasks ? tasks.all : [])
-        let wireText = skillExpansion?.prompt ?? text
+        let wireText = frontend ? FrontendSession.prompt(text, target: target) : (skillExpansion?.prompt ?? text)
         let pageTitle = tab.flatMap { tab -> String? in
             guard !tab.isBlank else { return nil }
             return tab.title.isEmpty ? (tab.address?.host() ?? "This page") : tab.title
@@ -2360,8 +2608,11 @@ final class Agent: ObservableObject {
         }()
         lastActive = Date()
         if chatID == nil { chatID = UUID() }
-        entries.append(Entry(kind: .you, text: text, page: displayPage, passage: passage, images: images.isEmpty ? nil : images))
+        let entry = Entry(kind: .you, text: text, page: displayPage, passage: passage,
+                          images: images.isEmpty ? nil : images, frontend: frontend ? true : nil, frontendTarget: target)
+        entries.append(entry)
         outcome = nil
+        nanoCancelled = false
         keep()
         if phase == .ready { phase = .working }
         readingPrompts += 1
@@ -2371,11 +2622,12 @@ final class Agent: ObservableObject {
                 retryTabSwitch()
             }
             var page: (address: String, title: String, text: String, tab: String)?
-            if let tab, comparison?.matches(tab) != false { page = await Agent.read(tab) }
+            if let tab, comparison?.matches(tab) != false { page = await Agent.read(tab, required: pageRequired) }
             var extras: [(address: String, title: String, text: String, tab: String)] = []
             for extra in mentioned {
                 if comparison?.matches(extra) == false { break }
-                if let read = await Agent.read(extra) { extras.append(read) }
+                guard let read = await Agent.read(extra, required: true) else { break }
+                extras.append(read)
             }
             guard self.generation == generation, prefs.usesAgent else { return }
             // Navigation can race an asynchronous WebKit read. Never forward
@@ -2389,6 +2641,17 @@ final class Agent: ObservableObject {
                     keep()
                     return
                 }
+            } else if extras.count != mentioned.count || (pageRequired && page == nil) {
+                // A tab can close or go to sleep while WebKit reads another.
+                // Keep this message without replacing a newly typed draft.
+                if phase == .working { phase = .ready }
+                entries.removeAll { $0.id == entry.id }
+                queue.insert(Queued(text: text, tab: tab, passage: passage, mentioned: attachments,
+                                    history: history, images: images, frontend: frontend, frontendTarget: target), at: 0)
+                queueHeld = true
+                entries.append(Entry(kind: .note, text: "A mentioned tab became unavailable. Nothing sent. Open it and choose Send next, or remove the queued message."))
+                keep()
+                return
             }
             let blocks = Agent.blocks(
                 wireText,
@@ -2412,18 +2675,18 @@ final class Agent: ObservableObject {
     }
 
     private func prompt(_ blocks: [[String: Any]]) {
-        guard let session else {
+        guard session != nil || nanoModel != nil else {
             held = blocks
             return
         }
         phase = .working
         prompting = true
         var blocks = blocks
-        if let lost {
+        if let lost, nanoModel == nil {
             self.lost = nil
             blocks.insert(["type": "text", "text": "Earlier in this conversation, before you were restarted:\n\n" + lost], at: 0)
         }
-        if !introduced {
+        if !introduced && nanoModel == nil {
             introduced = true
             var intro = Agent.introduction
             let memory = prefs.agentMemory.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2433,7 +2696,9 @@ final class Agent: ObservableObject {
             }
             blocks.insert(["type": "text", "text": intro], at: 0)
         }
-        call("session/prompt", ["sessionId": session, "prompt": blocks]) { [weak self] result in
+        let firstReply = entries.count
+        let building = entries.last(where: { $0.kind == .you })?.frontend == true
+        let finish: (Result<Any, Failure>) -> Void = { [weak self] result in
             guard let self else { return }
             self.flushFlow()
             self.prompting = false
@@ -2448,6 +2713,7 @@ final class Agent: ObservableObject {
                     self.entries.append(Entry(kind: .note, text: "Stopped at its limit for one turn"))
                 }
                 self.settle(reason == "end_turn")
+                if building, reason == "end_turn" { self.finishFrontend(since: firstReply) }
                 self.stumble = nil
                 self.outcome = reason == "end_turn" ? .finished : .stopped
             case .failure(let failure):
@@ -2468,35 +2734,146 @@ final class Agent: ObservableObject {
             }
             self.sendQueued()
         }
+        if let nanoModel {
+            promptNanoAttention(nanoModel, blocks: blocks, finish: finish)
+        } else if let session {
+            call("session/prompt", ["sessionId": session, "prompt": blocks], then: finish)
+        }
+    }
+
+    private func cancelNanoTurn() {
+        nanoCancelled = true
+        nanoRequest?.cancel()
+    }
+
+    func nanoPreferenceChanged() {
+        if !prefs.agentNanoAttention, nanoModel != nil, phase == .working { stop() }
+        refreshNanoAttention()
+    }
+
+    private func promptNanoAttention(_ id: String, blocks: [[String: Any]],
+                                     finish: @escaping (Result<Any, Failure>) -> Void) {
+        let turn = generation
+        let history = Agent.transcript(Array(entries.dropLast()))
+        Task {
+            defer { if generation == turn { nanoRequest = nil } }
+            do {
+                guard prefs.agentNanoAttention else { throw NanoAttention.Problem.disabled }
+                let words = try NanoAttention.prompt(blocks, history: history)
+                let bridge = try await NanoAttention.connect()
+                guard generation == turn else { return }
+                guard !nanoCancelled, prefs.agentNanoAttention else { throw CancellationError() }
+                nanoRequest = bridge
+                let reply = try await bridge.ask(model: id, prompt: words)
+                guard generation == turn else { return }
+                guard !nanoCancelled else { throw CancellationError() }
+                entries.append(Entry(kind: .reply, text: reply))
+                finish(.success(["stopReason": "end_turn"]))
+            } catch is CancellationError {
+                if generation == turn { finish(.success(["stopReason": "cancelled"])) }
+            } catch {
+                guard generation == turn else { return }
+                nanoModels = []
+                nanoStatus = error.localizedDescription
+                finish(.failure(Failure(code: 0, message: error.localizedDescription)))
+            }
+        }
+    }
+
+    /// Keep the last working version while a revision streams or fails.
+    private func finishFrontend(since start: Int) {
+        guard let i = entries.indices.last(where: { $0 >= start && entries[$0].kind == .reply }) else {
+            frontend?.missingDocument = true
+            return
+        }
+        let embedded = FrontendDocument.html(in: entries[i].text)
+        guard let html = embedded ?? writtenFrontend(since: start, reply: i) else {
+            frontend?.missingDocument = FrontendDocument.startsPage(entries[i].text)
+            return
+        }
+        attachFrontend(html, to: i, snapshot: embedded == nil)
+    }
+
+    private func attachFrontend(_ html: String, to index: Int, snapshot: Bool) {
+        var reply = entries[index]
+        reply.frontendHTML = snapshot ? html : nil
+        reply.frontend = true
+        entries[index] = reply
+        if let preview = frontend {
+            frontend = FrontendSession(html: html, revision: reply.id, inline: preview.inline,
+                                       designNext: preview.designNext)
+        }
+    }
+
+    /// Some agents write a complete page and return a report instead of code.
+    /// Only a successful write in this specific design turn can supply its page.
+    private func writtenFrontend(since start: Int, reply: Int) -> String? {
+        guard prefs.agentFrontends, start > 0, entries[start - 1].kind == .you,
+              entries[start - 1].frontend == true, reply == entries.indices.last else { return nil }
+        let paths = entries[start..<reply].compactMap { entry -> String? in
+            guard entry.kind == .tool, entry.status == "completed", let step = entry.step,
+                  step.kind == .write || step.kind == .edit else { return nil }
+            return step.detail
+        }
+        return FrontendDocument.writtenPage(paths, in: Agent.folder,
+                                            from: entries[start - 1].at, through: entries[reply].until)
+    }
+
+    /// An explicit request to open a preview can recover an older completed
+    /// design turn. Resuming the conversation alone never reads a local file.
+    func recoverFrontend() {
+        guard !prompting, phase != .working, outcome == .finished || outcome == nil,
+              let question = entries.lastIndex(where: { $0.kind == .you }),
+              let reply = entries.indices.last, entries[reply].kind == .reply,
+              entries[reply].frontend != true,
+              let html = writtenFrontend(since: question + 1, reply: reply) else { return }
+        attachFrontend(html, to: reply, snapshot: true)
+        keep()
     }
 
     // MARK: - the queue
+
+    private func checkQueuedAttachments(_ item: Queued) -> Bool {
+        if let target = item.frontendTarget, !currentTarget(target) {
+            entries.append(Entry(kind: .note, text: "The queued edit refers to an older preview. Remove it and select the element again."))
+            return false
+        }
+        guard let comparison = item.comparison else { return checkMentions(item.mentioned, queued: true) }
+        guard comparison.matches(item.mentioned) else {
+            entries.append(Entry(kind: .note, text: "A queued comparison changed. Remove it and choose the pages again."))
+            return false
+        }
+        return true
+    }
 
     /// The next queued message, once a turn is over — unless it ended by
     /// hand, or badly, or graff is waiting on an answer.
     private func sendQueued() {
         guard !queueHeld, !prompting, asking == nil, phase == .ready, !queue.isEmpty else { return }
         let first = queue[0]
-        if let comparison = first.comparison, !comparison.matches([first.tab].compactMap { $0 } + first.mentioned) {
+        guard checkQueuedAttachments(first) else {
             queueHeld = true
-            entries.append(Entry(kind: .note, text: "A queued comparison changed. Remove it and choose the pages again."))
             return
         }
         queue.removeFirst()
         submit(first.text, page: first.tab, passage: first.passage, mentioned: first.mentioned,
-               history: first.history, images: first.images, comparison: first.comparison)
+               history: first.history, images: first.images, comparison: first.comparison,
+               frontend: first.frontend, target: first.frontendTarget)
     }
 
     /// Harness's Send now: this one goes next, and the turn under way is
     /// stopped so it can.
     func sendNow(_ id: Queued.ID) {
         guard let index = queue.firstIndex(where: { $0.id == id }) else { return }
+        // Don't cancel a live turn for a follow-up that can't run yet.
+        if prompting || phase == .working, !checkQueuedAttachments(queue[index]) { return }
         let item = queue.remove(at: index)
         queue.insert(item, at: 0)
         queueHeld = false
         if prompting || phase == .working {
             if let asking { answer(asking, with: nil) }
-            if let session { notify("session/cancel", ["sessionId": session]) }
+            if nanoModel != nil { cancelNanoTurn() }
+            else if let session { notify("session/cancel", ["sessionId": session]) }
         } else {
             sendQueued()
         }
@@ -2508,6 +2885,7 @@ final class Agent: ObservableObject {
         if composer.editingQueueID == id { return }
         if composer.editingQueueID != nil { cancelQueueEdit() }
         guard let item = queue.first(where: { $0.id == id }) else { return }
+        if frontend?.picking == true { frontend?.picking = false }
         savedDraftBeforeQueueEdit = draft
         composer.editingQueueID = id
         draft = item.text
@@ -2568,6 +2946,11 @@ final class Agent: ObservableObject {
     /// Esc for graff: the turn ends at its next step. A question it was
     /// waiting on goes unanswered.
     func stop() {
+        if nanoModel != nil {
+            if !queue.isEmpty { queueHeld = true }
+            cancelNanoTurn()
+            return
+        }
         if !queue.isEmpty { queueHeld = true }
         if let asking { answer(asking, with: nil) }
         guard let session else { return }
@@ -3209,8 +3592,9 @@ final class Agent: ObservableObject {
     /// The page's words, as a reader would take them: its text, not its
     /// markup — and the tab's id as the browser's tools know it, so graff can
     /// act on the page it was shown.
-    private static func read(_ tab: Tab) async -> (address: String, title: String, text: String, tab: String)? {
+    private static func read(_ tab: Tab, required: Bool) async -> (address: String, title: String, text: String, tab: String)? {
         guard let web = tab.built, let address = tab.address else { return nil }
+        let revision = tab.documentRevision
         let title = tab.title
         var text: String = await withCheckedContinuation { done in
             let gate = OnceResume(done)
@@ -3235,6 +3619,9 @@ final class Agent: ObservableObject {
             if !yt.isEmpty {
                 text = yt + "\n\n---\nPage text:\n" + text
             }
+        }
+        if required {
+            guard tab.built === web, tab.documentRevision == revision, tab.address == address else { return nil }
         }
         return (address.absoluteString, title, text, String(tab.id.uuidString.prefix(8)).lowercased())
     }

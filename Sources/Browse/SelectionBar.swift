@@ -30,7 +30,8 @@ final class SelectionRelay: NSObject, WKScriptMessageHandler {
             let zoom = tab.built?.pageZoom ?? 1
             let rect = CGRect(x: x * zoom, y: y * zoom, width: w * zoom, height: h * zoom)
             let editable = body["editable"] as? Bool ?? false
-            tab.onSelection?(tab, PageSelection(tabID: tab.id, source: tab.committed, text: text, rect: rect, editable: editable))
+            tab.onSelection?(tab, PageSelection(tabID: tab.id, source: tab.committed, revision: tab.documentRevision,
+                                                text: text, rect: rect, editable: editable))
         }
     }
 

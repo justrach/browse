@@ -364,7 +364,7 @@ struct QueuePanel: View {
             .padding(.top, 8)
             .padding(.bottom, agent.queueHeld ? 2 : 4)
             if agent.queueHeld {
-                Text("Waiting after stop or reconnect until you send or resume.")
+                Text("Choose Send next when you’re ready to resume.")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Palette.muted.opacity(0.8))
                     .padding(.horizontal, 12)

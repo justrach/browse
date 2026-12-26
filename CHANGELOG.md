@@ -6,6 +6,25 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Added
+
+- Use CodeGraff’s NanoAttention models in the model picker and dictate into Ask or chat on Apple silicon. Turn either feature on in **Settings › Agent**.
+- Choose a model from Ask or chat. Search across providers, or open **Manage models** for favorites, reasoning and speed.
+- Turn on **Frontend previews** in Settings › Agent and choose **Design** to try an interactive page inside a reply. Follow-ups return to chat. Choose **Design** again to request a revision.
+- Watch graff browse in a live preview beside a full-page chat. Open **Agent Tabs** to inspect a page, open a copy in a tab or close it. Click the elapsed time to see the steps and sources.
+- New tabs now show Search and Ask by default. Press Tab to switch between web search and graff, resume a recent chat or open a task as an editable draft. Turn it off in Settings › Tabs.
+- In full-page chats, open the conversation sidebar, jump to an earlier question or branch from a reply. Click the title to rename, pin or copy the conversation as Markdown. Use the + button in the reply box to add context.
+- Choose **Edit** on a preview or **Build a frontend** in graff to work beside the chat. Try the page at full or phone width, select an element to change or save the HTML.
+
+### Improved
+
+- Click the source of an excerpt in a graff draft or chat to return to its original tab when available and find the start of the passage.
+- Click an attached tab’s name to show it. A moon marks sleeping tabs. Browse keeps drafts and queued messages intact until you open a sleeping tab you mentioned.
+
+### Fixed
+
+- Explain and Rewrite on the selection toolbar respect page exclusion and leave existing drafts and attachments alone.
+
 ## 1.16.1 — 15 December 2026
 
 ### Improved

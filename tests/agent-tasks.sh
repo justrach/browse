@@ -8,5 +8,6 @@ swiftc -swift-version 5 -parse-as-library Sources/Browse/AgentTasks.swift Source
 swiftc -swift-version 5 -parse-as-library Sources/Browse/AgentTasks.swift Sources/Browse/AgentPassage.swift \
     Sources/Browse/PageSelection.swift tests/selection-tasks.swift -o "$SCRATCH/selection"
 "$SCRATCH/selection"
-swiftc -swift-version 5 Sources/Browse/AgentActivitySummary.swift tests/agent-activity/main.swift -o "$SCRATCH/activity"
+swiftc -swift-version 5 Sources/Browse/AgentActivitySummary.swift Sources/Browse/AgentSteps.swift \
+    tests/agent-activity/main.swift -o "$SCRATCH/activity"
 "$SCRATCH/activity"

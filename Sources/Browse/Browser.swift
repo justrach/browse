@@ -20,6 +20,8 @@ final class OmniboxState {
     var refusals = 0
     var focusRequest = 0
     var faviconTick: UInt64 = 0
+    var showingChats = false
+    var choosingModel = false
 }
 
 /// Fine-grained observable state for transient page overlays (`splitDrag`,
@@ -262,21 +264,42 @@ final class Browser: NSObject, ObservableObject {
     /// passive cold-start observers and sleep checks avoid booting it early.
     private(set) var agentLoaded = false
 
+    /// A new tab can show local history without starting the agent.
+    lazy var chats = Chats()
+
     /// Codegraff, started the first time its column opens (see Agent.swift),
     /// with this window's tabs to work in (see AgentTools.swift).
     lazy var agent: Agent = {
         agentLoaded = true
         AgentTools.shared.browser = self
-        let agent = Agent(prefs: prefs)
+        let agent = Agent(prefs: prefs, chats: chats)
         agent.configureTabs(drafts: prefs.agentDrafts, chats: prefs.agentTabChats, page: active)
         return agent
     }()
     /// Its column, down the right — only when asked for by the door in the
     /// talk's head. Codegraff fills the stage otherwise.
     @Published var consulting = false
+    @Published var chatHistoryShown = false
     /// The same talk filling the stage instead, as a page of its own (see
     /// AgentColumn.swift): where it opens unless the column is already up.
-    @Published var agentFull = false
+    @Published var agentFull = false {
+        didSet {
+            if !agentFull, agentLoaded, agent.frontend != nil { agent.frontend = nil }
+        }
+    }
+
+    /// The preview shares the Ask stage. Opening it keeps the current draft
+    /// and conversation intact and never sends a prompt.
+    func showFrontend(inline: Bool = false) {
+        guard prefs.usesAgent, prefs.agentFrontends, agent.comparison == nil,
+              !agent.waitingForTab, agent.asking == nil, agent.composer.editingQueueID == nil else { return }
+        agent.recoverFrontend()
+        let last = agent.entries.last { $0.kind == .reply && $0.frontend == true }
+        let html = last?.previewHTML
+        agent.frontend = FrontendSession(html: html, revision: last?.id, inline: inline)
+        agent.writeMode = false
+        if talkOnStage { focusAgent() } else { takeStage() }
+    }
     /// Only a deliberate visit to the agent asks for its keyboard. Replies,
     /// questions and a rebuilt composer must leave the page's focus alone.
     @Published private(set) var agentFocusRequest = 0
@@ -368,6 +391,7 @@ final class Browser: NSObject, ObservableObject {
     func takeStage() {
         guard !talkOnStage else { return }
         if !prefs.usesAgent { prefs.usesAgent = true }
+        if newTabHomeShowing { typed = "" }
         editing = false
         withAnimation(Motion.glide) {
             consulting = true
@@ -778,6 +802,12 @@ final class Browser: NSObject, ObservableObject {
     var active: Tab? { cachedActive }
     var fieldShowing: Bool { editing || active?.isBlank ?? true }
 
+    /// Keep private tabs, ⌘L and the narrow field beside a chat free of history cards.
+    var newTabHomeShowing: Bool {
+        prefs.newTabHome && prefs.usesAgent && !consulting && !summoning && !hasModalOverlay
+            && active?.shy == false && (openingNewTab || (active?.isBlank == true && shownSplit == nil))
+    }
+
     /// Typed plus whatever the field is quietly finishing for you.
     var completed: String {
         if let picked, offers.indices.contains(picked) { return offers[picked].key }
@@ -790,15 +820,30 @@ final class Browser: NSObject, ObservableObject {
     private var pendingEvidence: AnyCancellable?
     private var evidenceScope: AnyCancellable?
 
+    func openPassage(_ passage: AgentPassage) {
+        // Two tabs can have the same URL but different contents. Prefer
+        // the original tab if it's still showing the selected page.
+        let original = tabs.first {
+            $0.id.uuidString.prefix(8).lowercased() == passage.tab && $0.address == passage.url &&
+                $0.failure == nil && $0.held == nil
+        }
+        guard let link = EvidenceLink(page: passage.url, selection: passage.text) else {
+            if let original { select(original) }
+            else { open(passage.url, foreground: true) }
+            return
+        }
+        openEvidence(link, original: original)
+    }
+
     /// Keep the quote on the Mac. A click reuses a matching page in this
     /// space and only searches once that exact document has finished loading.
-    func openEvidence(_ link: EvidenceLink) {
+    func openEvidence(_ link: EvidenceLink, original: Tab? = nil) {
         pendingEvidence = nil
         let matches = { (tab: Tab) in
             !tab.shy && !tab.bench && tab.failure == nil && tab.held == nil && tab.address == link.page
         }
         let target: Tab
-        if let existing = active.flatMap({ matches($0) ? $0 : nil }) ?? tabs.first(where: matches) {
+        if let existing = original ?? active.flatMap({ matches($0) ? $0 : nil }) ?? tabs.first(where: matches) {
             target = existing
             select(existing)
         } else {
@@ -1732,43 +1777,6 @@ final class Browser: NSObject, ObservableObject {
 
     @Published var translatingText: String?
 
-    /// The context menu prepares a draft. Selecting text never sends it.
-    /// Dia-style floating selection bar actions (Ask, Explain, Rewrite, Translate, Copy).
-    func runSelectionAction(_ kind: SelectionActionKind) {
-        guard let sel = pageSelection,
-              let tab = tabs.first(where: { $0.id == sel.tabID }) else { return }
-        pageSelection = nil
-        switch kind {
-        case .copy:
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(sel.text, forType: .string)
-            announce("Copied")
-        case .translate:
-            translatingText = sel.text
-        case .ask:
-            guard prefs.usesAgent,
-                  let passage = AgentPassage(text: sel.text, from: tab) else { return }
-            agent.passage = passage
-            talkToColumn()
-        case .explain:
-            guard prefs.usesAgent, agent.asking == nil,
-                  let passage = AgentPassage(text: sel.text, from: tab) else { return }
-            agent.passage = passage
-            agent.draft = "Explain this passage clearly and concisely in context."
-            talkToColumn()
-            if agent.canSend { agent.send(page: tab) }
-        case .rewrite:
-            guard prefs.usesAgent, agent.asking == nil,
-                  let passage = AgentPassage(text: sel.text, from: tab) else { return }
-            agent.passage = passage
-            agent.draft = "Rewrite this more clearly, naturally, and concisely while keeping my intent. Return the ready-to-paste rewrite first."
-            talkToColumn()
-            if agent.canSend { agent.send(page: tab) }
-        }
-    }
-
-    enum SelectionActionKind { case ask, explain, rewrite, translate, copy }
-
     /// Visual `⌃Tab` / `⌃⇧Tab` MRU preview switcher: holding Control cycles
     /// recent tabs with live thumbnails; releasing Control commits the switch.
     func stepMRU(_ direction: Int) {
@@ -2449,6 +2457,14 @@ final class Browser: NSObject, ObservableObject {
                 if agentLoaded { agent.shutDown() }
             }
             .store(in: &bag)
+        prefs.$agentFrontends.dropFirst().sink { [weak self] on in
+            guard let self, !on, agentLoaded else { return }
+            agent.frontend = nil
+        }.store(in: &bag)
+        prefs.$agentNanoAttention.removeDuplicates().dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self, agentLoaded else { return }
+            agent.nanoPreferenceChanged()
+        }.store(in: &bag)
         prefs.$agentDrafts.combineLatest(prefs.$agentTabChats)
             .dropFirst()
             .sink { [weak self] drafts, chats in
@@ -4433,8 +4449,7 @@ final class Browser: NSObject, ObservableObject {
     /// resting cursor would otherwise rewrite the field before you had moved.
     func take(_ offer: Suggestion) {
         if offer.kind == .ask {
-            openingNewTab = false
-            ask(offer.key)
+            askFromAddress(offer.key)
             return
         }
         summoning = false
@@ -4510,8 +4525,7 @@ final class Browser: NSObject, ObservableObject {
     /// those is a place, nothing happens and the field says so.
     func submit(inNewTab: Bool = false) {
         if let picked, offers.indices.contains(picked), offers[picked].kind == .ask {
-            openingNewTab = false
-            ask(offers[picked].key)
+            askFromAddress(offers[picked].key)
             return
         }
 

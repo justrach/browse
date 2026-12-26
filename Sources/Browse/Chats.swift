@@ -21,6 +21,8 @@ struct Chat: Codable, Identifiable, Equatable {
     /// Kept at the top of every list of chats, and never let go of to make
     /// room.
     var pinned: Bool?
+    /// An app-managed chat must never silently resume on the default ACP model.
+    var nanoModel: String?
 
     var isPinned: Bool { pinned == true }
 
@@ -62,7 +64,7 @@ final class Chats: ObservableObject {
 
     init() { load() }
 
-    func keep(_ chat: Chat) {
+    func keep(_ chat: Chat, preserving original: UUID? = nil) {
         var chat = chat
         chat.entries = chat.entries.map { entry in
             var entry = entry
@@ -71,8 +73,8 @@ final class Chats: ObservableObject {
         }
         all.removeAll { $0.id == chat.id }
         all.insert(chat, at: 0)
-        // Past the limit the oldest go — never a pinned one.
-        while all.count > Chats.most, let oldest = all.lastIndex(where: { !$0.isPinned }) {
+        // A branch must never displace its source, even at the history limit.
+        while all.count > Chats.most, let oldest = all.lastIndex(where: { !$0.isPinned && $0.id != original }) {
             all.remove(at: oldest)
         }
         save()

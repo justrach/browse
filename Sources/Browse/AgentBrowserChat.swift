@@ -182,7 +182,7 @@ final class AgentBrowserChat: ObservableObject {
         var value: [String: Any] = [
             "title": agent.title, "phase": agent.phase.words,
             "busy": agent.phase == .working, "queued": agent.queue.count,
-            "model": agent.model?.label ?? "graff",
+            "model": agent.pickerModel?.label ?? "graff",
         ]
         if let ask = agent.asking {
             value["ask"] = ["id": ask.id.uuidString, "title": ask.title,

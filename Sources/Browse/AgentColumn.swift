@@ -38,6 +38,16 @@ struct AgentColumn: View {
     @State private var showingMCP = false
     @State private var menuHover = false
     @State private var scrolledUp = false
+    @State private var jumpToQuestion: UUID?
+    @State private var revealVisual: UUID?
+    @State private var pinAgentPages = true
+
+    private var chatPage: Bool { full && (agent.frontend?.inline ?? true) && !agent.writeMode }
+
+    private func closeHistory() {
+        browser.chatHistoryShown = false
+        browser.focusAgent()
+    }
 
     /// The width the column had when the edge was picked up.
     @State private var grabbed: CGFloat?
@@ -58,20 +68,46 @@ struct AgentColumn: View {
         let cardWidth: CGFloat? = full || stacked ? nil : max(200, prefs.agentWidth - leadingGap - trailingGap)
         VStack(spacing: 0) {
             if agent.writeMode {
-                if full || !fullHeight { head }
+                if full || !fullHeight { head() }
                 NanoWritePage(browser: browser, agent: agent, full: full) {
                     withAnimation(Motion.quick) { agent.writeMode = false }
                     browser.focusAgent()
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.992)))
-            } else if full && agent.entries.isEmpty {
-                head
-                AgentHome(browser: browser, agent: agent, typing: $typing)
+            } else if full, let preview = agent.frontend, !preview.inline {
+                head()
+                FrontendWorkspace(browser: browser, session: preview, working: agent.streamingPage, close: {
+                    if agent.frontend?.html != nil {
+                        agent.frontend?.picking = false
+                        agent.frontend?.target = nil
+                        agent.frontend?.inline = true
+                    } else {
+                        agent.frontend = nil
+                    }
+                    browser.focusAgent()
+                }, example: { brief in
+                    agent.prepareDraft(brief)
+                    browser.focusAgent()
+                }) {
+                    conversation()
+                }
             } else if full {
-                head
-                conversation
+                ChatLayout(browser: browser, showing: browser.chatHistoryShown, close: closeHistory) { size in
+                    VStack(spacing: 0) {
+                        head(available: size.width)
+                        if agent.entries.isEmpty {
+                            AgentHome(browser: browser, agent: agent, typing: $typing)
+                        } else {
+                            AgentPageWorkspace(width: size.width, pinned: pinAgentPages,
+                                               working: agent.phase == .working) { beside in
+                                conversation(showPages: !beside)
+                            }
+                        }
+                    }
+                }
+                .onDisappear { browser.chatHistoryShown = false }
             } else {
-                conversation
+                conversation()
             }
         }
         .animation(Motion.quick, value: agent.writeMode)
@@ -124,6 +160,7 @@ struct AgentColumn: View {
             if !full && !stacked { edge }
         }
         .animation(Motion.settle, value: agent.asking?.id)
+        .modifier(InlineVisual(browser: browser, session: chatPage && agent.frontend?.inline == true ? agent.frontend : nil))
         // A link in what graff said opens here, as a tab, not in whichever
         // browser the Mac would hand it to. YouTube `[MM:SS]` timestamps
         // (`browse-seek://<seconds>`) seek the active video in place.
@@ -188,15 +225,16 @@ struct AgentColumn: View {
         }
     }
 
-    private var conversation: some View {
+    private func conversation(showPages: Bool = true) -> some View {
         VStack(spacing: 0) {
             if !full {
-                head
+                head()
             }
             measure(
                 VStack(spacing: 0) {
                     AgentTaskStateView(
                         agent: agent,
+                        showFinished: !full,
                         focus: browser.focusAgent,
                         onOpenSettings: {
                             Store.settings.set("agent", forKey: "settings.page")
@@ -205,7 +243,7 @@ struct AgentColumn: View {
                         onReportProblem: { browser.reportAgentProblem(kind: .stalled) }
                     )
                     AgentMCPWarning { showingMCP = true }
-                    AgentPagesView()
+                    if showPages { AgentPagesView() }
                     if agent.waitingForTab {
                         HStack(spacing: 8) {
                             Text(agent.browserChat.on ? "Browser chat is connected" : "Waiting for the other chat")
@@ -228,6 +266,14 @@ struct AgentColumn: View {
                 .padding(.horizontal, full ? 20 : 18)
             )
             said
+                .transformAnchorPreference(key: VisualBounds.self, value: .bounds) { $0.viewport = $1 }
+            if let session = agent.frontend, session.inline, session.missingDocument, agent.phase != .working {
+                Text(session.html == nil ? "No complete visual was returned. Ask for a full HTML page under 512 KB."
+                     : "Showing the previous visual. The latest reply had no complete HTML page.")
+                    .font(.callout)
+                    .foregroundStyle(Palette.muted)
+                    .padding(8)
+            }
             if let ask = agent.asking {
                 measure(
                     AskCard(ask: ask) { agent.answer(ask, with: $0) }
@@ -253,80 +299,42 @@ struct AgentColumn: View {
 
     // MARK: - the head
 
-    private var head: some View {
+    private func head(available: CGFloat = 0) -> some View {
         let expandKey = shortcuts.key(for: .expandAgent)?.display
         let toggleKey = shortcuts.key(for: .toggleAgent)?.display
         let compact = !full && prefs.agentWidth < 330
         return ZStack {
             HStack(spacing: compact ? 3 : 6) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: compact ? 4 : 6) {
-                        GraffMark(size: 17, color: Palette.ink.opacity(0.92))
-                        Text("graff")
-                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(Palette.ink)
-                            .lineLimit(1)
-                            .fixedSize()
-                        if !full {
-                            PulseDot(color: light, size: 5.5, active: agent.phase == .starting || agent.phase == .working)
-                                .accessibilityLabel(status)
-                            Menu {
-                                Picker("Conversations", selection: $prefs.agentTabChats) {
-                                    Text("Shared across tabs").tag(false)
-                                    Text("Separate per tab").tag(true)
-                                }
-                                .pickerStyle(.inline)
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Text(prefs.agentTabChats ? "Per tab" : "Shared")
-                                        .fixedSize()
-                                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
-                                }
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(Palette.ink.opacity(0.68))
-                                .frame(height: 26)
-                                .contentShape(Rectangle())
-                            }
-                            .menuStyle(.button)
-                            .menuIndicator(.hidden)
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Conversation mode")
-                            .accessibilityValue(prefs.agentTabChats ? "Per tab" : "Shared")
-                            .help("Keep a separate conversation and draft per tab, or share one conversation as you browse")
+                if chatPage {
+                    if !browser.chatHistoryShown {
+                        Door(icon: "sidebar.left", help: "Show conversations") {
+                            browser.chatHistoryShown = true
                         }
+                        .accessibilityLabel("Show conversations")
                     }
-                    if full || agent.asking != nil || !agent.phase.words.isEmpty {
-                        HStack(spacing: 5) {
-                            if full {
-                                PulseDot(color: light, size: 5, active: agent.phase == .starting || agent.phase == .working)
-                            }
-                            Text(status)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(Palette.muted)
-                                .lineLimit(1)
-                                .contentTransition(.numericText())
-                            if agent.phase == .working {
-                                Button("Stop") { agent.stop() }
-                                    .buttonStyle(.plain)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(Palette.accent)
-                                    .help("Stop current run")
-                            }
-                        }
+                    ChatHeading(agent: agent, chats: agent.chats, announce: browser.announce)
+                    if agent.phase == .working || agent.phase == .starting {
+                        PulseDot(color: light, size: 5, active: true)
+                            .accessibilityLabel(status)
                     }
+                } else {
+                    agentHeading(compact: compact)
                 }
-                .help(
-                    (agent.entries.isEmpty ? status : "\(agent.title) — \(status)")
-                        + (AgentTools.harnessAvailable ? " · CodeGraff app detected" : "")
-                )
 
                 Spacer(minLength: 4)
 
                 HStack(spacing: 2) {
-                    AgentHistoryButton(agent: agent, focus: browser.focusAgent)
-                        .disabled(agent.waitingForTab)
+                    if chatPage {
+                        QuestionMenu(entries: agent.entries) { jumpToQuestion = $0 }
+                        if available >= AgentPageWorkspaceLayout.minimumWidth { AgentPageToggle(pinned: $pinAgentPages) }
+                    } else {
+                        AgentHistoryButton(agent: agent, focus: browser.focusAgent)
+                            .disabled(agent.waitingForTab)
+                    }
                     Door(icon: "square.and.pencil", help: "New conversation") { agent.startOver(); browser.focusAgent() }
-                        .disabled(agent.waitingForTab || (agent.entries.isEmpty && !agent.hasDraft))
+                        .disabled(!agent.canSwitchChat || agent.waitingForTab || agent.entries.isEmpty
+                                  || agent.passage != nil || agent.comparison != nil || !agent.pendingImages.isEmpty
+                                  || !agent.mentionedTabs.isEmpty || !agent.mentionedHistory.isEmpty)
                     Menu {
                         Button {
                             withAnimation(Motion.gentle) {
@@ -337,6 +345,10 @@ struct AgentColumn: View {
                         }
                         if prefs.agentTasks {
                             Button("Task library…") { showingTasks = true }
+                        }
+                        if prefs.agentFrontends, agent.frontend == nil {
+                            Button("Build a frontend") { browser.showFrontend() }
+                                .disabled(agent.waitingForTab || agent.asking != nil || agent.composer.editingQueueID != nil || agent.comparison != nil)
                         }
                         Button("Compare tabs…") { agent.choosingComparison = true }
                             .disabled(agent.waitingForTab || agent.asking != nil || agent.composer.editingQueueID != nil)
@@ -384,9 +396,9 @@ struct AgentColumn: View {
                 }
                 .fixedSize()
             }
-            .padding(.horizontal, full ? 20 : (compact ? 9 : 14))
+            .padding(.horizontal, chatPage ? 12 : full ? 20 : (compact ? 9 : 14))
         }
-        .frame(height: full ? 52 : 42)
+        .frame(height: chatPage ? 46 : full ? 52 : 42)
         .overlay(alignment: .bottom) {
             if !full {
                 Rectangle()
@@ -395,6 +407,69 @@ struct AgentColumn: View {
                     .padding(.horizontal, 14)
             }
         }
+    }
+
+    private func agentHeading(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: compact ? 4 : 6) {
+                GraffMark(size: 17, color: Palette.ink.opacity(0.92))
+                Text("graff")
+                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(1)
+                    .fixedSize()
+                if !full {
+                    PulseDot(color: light, size: 5.5, active: agent.phase == .starting || agent.phase == .working)
+                        .accessibilityLabel(status)
+                    Menu {
+                        Picker("Conversations", selection: $prefs.agentTabChats) {
+                            Text("Shared across tabs").tag(false)
+                            Text("Separate per tab").tag(true)
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(prefs.agentTabChats ? "Per tab" : "Shared")
+                                .fixedSize()
+                            Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Palette.ink.opacity(0.68))
+                        .frame(height: 26)
+                        .contentShape(Rectangle())
+                    }
+                    .menuStyle(.button)
+                    .menuIndicator(.hidden)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Conversation mode")
+                    .accessibilityValue(prefs.agentTabChats ? "Per tab" : "Shared")
+                    .help("Keep a separate conversation and draft per tab, or share one conversation as you browse")
+                }
+            }
+            if full || agent.asking != nil || !agent.phase.words.isEmpty {
+                HStack(spacing: 5) {
+                    if full {
+                        PulseDot(color: light, size: 5, active: agent.phase == .starting || agent.phase == .working)
+                    }
+                    Text(status)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Palette.muted)
+                        .lineLimit(1)
+                        .contentTransition(.numericText())
+                    if agent.phase == .working {
+                        Button("Stop") { agent.stop() }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Palette.accent)
+                            .help("Stop current run")
+                    }
+                }
+            }
+        }
+        .help(
+            (agent.entries.isEmpty ? status : "\(agent.title) — \(status)")
+                + (AgentTools.harnessAvailable ? " · CodeGraff app detected" : "")
+        )
     }
 
     private var status: String {
@@ -446,12 +521,14 @@ struct AgentColumn: View {
                                             .padding(.top, 6)
                                     }
                                     let turns = Turn.split(agent.entries)
+                                    let visualTurn = turns.last { $0.answer.contains { $0.frontend == true } }?.id
                                     let seed = agent.chatID?.uuidString ?? "draft"
                                     let busy = agent.phase == .working || agent.phase == .starting
                                     let activeTurnID = (agent.phase == .working
                                         || (agent.phase == .starting && turns.last?.you != nil && turns.last?.answer.isEmpty == true))
                                         ? turns.last?.id : nil
                                     let waitingText = agent.asking.map { $0.isQuestion ? "Waiting for your answer…" : "Waiting for your approval…" }
+                                    let canBranch = chatPage && agent.canBranchChat
                                     ForEach(turns) { turn in
                                         let isLive = turn.id == activeTurnID
                                         TurnView(
@@ -465,9 +542,33 @@ struct AgentColumn: View {
                                             chatSeed: seed,
                                             waiting: isLive ? waitingText : nil,
                                             visit: { url in browser.open(url, foreground: true, agentGroup: "Agent") },
-                                            onRetry: turn.you.map { prompt in { agent.resend(prompt.text, page: browser.active) } },
+                                            openPassage: browser.openPassage,
+                                            previewing: agent.frontend != nil,
+                                            inline: agent.frontend?.inline == true,
+                                            visualID: agent.frontend?.revision,
+                                            showVisual: chatPage && prefs.agentFrontends && agent.frontend == nil && !busy
+                                                && (turn.id == visualTurn || (turn.id == turns.last?.id && turn.canRecoverVisual))
+                                                ? {
+                                                    browser.showFrontend(inline: true)
+                                                    if agent.frontend?.revision != nil { revealVisual = turn.id }
+                                                } : nil,
+                                            onRetry: turn.you.map { prompt in {
+                                                agent.resend(prompt.text, page: full || !agent.withPage || prompt.frontend == true ? nil : browser.active,
+                                                             frontend: prompt.frontend == true, target: prompt.frontendTarget)
+                                            } },
+                                            onBranch: canBranch ? { reply in
+                                                if agent.branchChat(through: reply) {
+                                                    browser.focusAgent()
+                                                    browser.announce("New branch created. The original is in Conversations.")
+                                                }
+                                            } : nil,
                                             onEditPrompt: { prompt in
-                                                agent.draft = prompt
+                                                guard !agent.waitingForTab, agent.asking == nil,
+                                                      agent.composer.editingQueueID == nil else {
+                                                    browser.announce("Finish the current request before editing a prompt")
+                                                    return
+                                                }
+                                                agent.prepareDraft(prompt)
                                                 browser.focusAgent()
                                             },
                                             onReconnect: { confirmingReconnect = true },
@@ -475,6 +576,7 @@ struct AgentColumn: View {
                                             feedback: { browser.reportAgentProblem(kind: .answer) }
                                         )
                                         .equatable()
+                                        .id(turn.id)
                                     }
                                     Color.clear
                                         .frame(height: 1)
@@ -487,6 +589,25 @@ struct AgentColumn: View {
                             )
                         }
                         .defaultScrollAnchor(.bottom)
+                        // Wait for the inline card to replace the short source
+                        // disclosure before scrolling to the bottom of its turn.
+                        .task(id: revealVisual) {
+                            guard let id = revealVisual else { return }
+                            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                            guard agent.frontend?.inline == true else { return }
+                            withAnimation(Motion.reduced ? nil : Motion.glide) {
+                                proxy.scrollTo(id, anchor: .bottom)
+                            }
+                            revealVisual = nil
+                        }
+                        .onChange(of: jumpToQuestion) { _, id in
+                            guard let id else { return }
+                            withAnimation(Motion.snappy) { proxy.scrollTo(id, anchor: .top) }
+                            jumpToQuestion = nil
+                        }
+                        .onChange(of: agent.chatID) { _, _ in
+                            proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                        }
                         // Lightweight top fade overlay instead of `.mask(...)` on the
                         // entire ScrollView, avoiding an offscreen compositing pass on
                         // every 120 Hz scroll frame.
@@ -547,13 +668,18 @@ struct AgentColumn: View {
             case .missing, .signedOut, .broken:
                 AgentNotice(browser: browser, agent: agent)
             default:
-                if !agent.hasDraft {
+                if agent.frontend != nil {
+                    Text("Describe the layout, content and interactions you want. You can attach a reference image.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.muted)
+                        .padding(.horizontal, 8)
+                } else if !agent.hasDraft {
                     Text(page?.isBlank == false ? "Ask about this page" : "How can I help?")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(Palette.ink)
                         .padding(.horizontal, 9)
                         .accessibilityAddTraits(.isHeader)
-                    AgentStarters(agent: agent, page: page, compact: true, canCompare: browser.tabs.count > 1, focus: browser.focusAgent)
+                    AgentStarters(browser: browser, agent: agent, page: page, compact: true)
                 }
             }
         }
@@ -644,23 +770,19 @@ struct AgentColumn: View {
     }
 }
 
-/// Unified NanoHarness-style Model + Reasoning chip and two-step popover
-/// (`model_picker.zig` + `view_picker.zig`):
-/// - Trigger chip shows maker mark + model label + current effort level in one
-///   compact pill that never collides with the send button.
-/// - Clicking opens the compact reasoning card (brand-colored capsule slider
-///   for instant effort changes) with a header button expanding into the full
-///   searchable catalog (subscription routes first with Plan pills, favorites,
-///   exact search ranking, stable model IDs, and two-step reasoning stage).
+/// Ask and the conversation share one provider menu and full model catalog.
 struct ModelPicker: View {
     @ObservedObject var agent: Agent
     let current: Agent.Model
     var openRequest: Int = 0
+    var onPresentationChange: ((Bool) -> Void)? = nil
+    var fromNewTab = false
 
     @State private var open = false
     @State private var hovering = false
 
     private var effortLabel: String? {
+        guard agent.nanoModel == nil else { return nil }
         guard let effort = agent.effort, !effort.current.isEmpty else { return nil }
         return Agent.Model.reasoningLabel(effort.current, binary: current.binaryEffort)
     }
@@ -670,20 +792,12 @@ struct ModelPicker: View {
             HStack(spacing: 5) {
                 ProviderMark(provider: current.makerKey, size: 13.5)
                 Text(current.label)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(hovering || open ? Palette.ink : Palette.ink.opacity(0.9))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .layoutPriority(1)
                     .contentTransition(.numericText())
-                if let effortLabel {
-                    Text(effortLabel)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Palette.muted.opacity(0.8))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .contentTransition(.numericText())
-                }
                 if agent.serviceTier != .standard, current.supportedServiceTiers.contains(agent.serviceTier) {
                     let isUltra = agent.serviceTier == .ultrafast
                     HStack(spacing: 2) {
@@ -705,16 +819,9 @@ struct ModelPicker: View {
                     .font(.system(size: 7.5, weight: .semibold))
                     .foregroundStyle(Palette.muted)
             }
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 8)
             .frame(height: 26)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(hovering || open ? Palette.ink.opacity(0.09) : Palette.ink.opacity(0.04))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(hovering || open ? Palette.ink.opacity(0.16) : Palette.ink.opacity(0.05), lineWidth: 0.75)
-            )
+            .background(hovering || open ? Palette.hover : .clear, in: Capsule())
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -725,8 +832,15 @@ struct ModelPicker: View {
                 + (effortLabel.map { ", reasoning \($0)" } ?? "")
                 + ", via \(Agent.Model.said(current.provider))"
         )
-        .popover(isPresented: $open, arrowEdge: .top) {
+        .popover(isPresented: $open, arrowEdge: fromNewTab ? .bottom : .top) {
             NanoModelPopover(agent: agent, current: current) { open = false }
+        }
+        .onChange(of: open) { _, showing in
+            if showing {
+                agent.wake()
+                if agent.nanoPreferences.agentNanoAttention { agent.refreshNanoAttention() }
+            }
+            onPresentationChange?(showing)
         }
         .onChange(of: openRequest) { _, _ in
             if openRequest > 0 { open = true }
@@ -745,7 +859,7 @@ private struct NanoModelPopover: View {
         var favorites: Set<String> = []
         var starredOnly = false
         var query = ""
-        var result: (flat: [Agent.Model], sections: [SectionGroup]) = ([], [])
+        var result: (flat: [Agent.Model], sections: [ModelProviderGroup]) = ([], [])
     }
 
     @Environment(\.colorScheme) private var scheme
@@ -753,24 +867,117 @@ private struct NanoModelPopover: View {
     @State private var starredOnly = false
     @State private var highlightedID: String?
     @State private var catalogCache = CatalogCache()
+    @State private var managing = false
+    @State private var localSetup = false
     @FocusState private var searchFocused: Bool
 
     private var dark: Bool { scheme == .dark }
 
     private var currentLevels: [String] {
+        if current.provider == NanoAttention.provider { return [] }
         if !current.effortLevels.isEmpty { return current.effortLevels }
         return agent.effort?.levels.map(\.value) ?? []
     }
 
     var body: some View {
-        catalogList
-            .background(Palette.ground)
-            .onAppear {
-                highlightedID = current.id
-                agent.refreshBackends()
-                agent.prewarmSecondaryBackends()
-                DispatchQueue.main.async { searchFocused = true }
+        Group {
+            if localSetup {
+                VStack(spacing: 0) {
+                    HStack {
+                        Button { localSetup = false } label: {
+                            Label("Models", systemImage: "chevron.left")
+                        }
+                        Spacer()
+                        Button("Done", action: done)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(12)
+                    Divider()
+                    NanoAttentionSettings(prefs: agent.nanoPreferences, agent: agent)
+                    ForEach(agent.nanoModels, id: \.self) { id in
+                        let item = NanoAttention.model(id)
+                        Button { commitModel(item) } label: {
+                            HStack {
+                                Image(systemName: "cpu")
+                                Text(item.label)
+                                Spacer()
+                                if current == item { Image(systemName: "checkmark") }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 12)
+                    }
+                    if agent.nanoModel != nil {
+                        Button("Return to \(agent.backend.title)") {
+                            agent.leaveNanoAttention()
+                            done()
+                        }
+                        .padding(.bottom, 12)
+                    }
+                }
+                .frame(width: 338)
+                .onExitCommand { localSetup = false }
+            } else if managing {
+                VStack(spacing: 0) {
+                    HStack {
+                        Button {
+                            starredOnly = false
+                            query = ""
+                            managing = false
+                        } label: {
+                            Label("Models", systemImage: "chevron.left")
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                        Button("Done", action: done).buttonStyle(.plain)
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(12)
+                    Divider()
+                    catalogList
+                    Divider()
+                    Button {
+                        localSetup = true
+                    } label: {
+                        HStack {
+                            Label("NanoAttention", systemImage: "cpu")
+                            Spacer()
+                            Text("Local models").foregroundStyle(Palette.muted)
+                            Image(systemName: "chevron.right").foregroundStyle(Palette.muted)
+                        }
+                        .font(.system(size: 12))
+                        .padding(12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .frame(width: 352)
+                .onAppear {
+                    highlightedID = current.id
+                    agent.refreshBackends()
+                    agent.prewarmSecondaryBackends()
+                    DispatchQueue.main.async { searchFocused = true }
+                }
+            } else {
+                let data = catalogRows(favs: agent.favoriteModelIDs)
+                ProviderModelMenu(
+                    current: current,
+                    providers: data.sections.filter { $0.id == current.provider }
+                        + data.sections.filter { $0.id != current.provider },
+                    matches: data.flat,
+                    phase: agent.phase, query: $query, choose: commitModel, manage: {
+                        query = ""
+                        managing = true
+                    }, localSetup: (agent.nanoPreferences.agentNanoAttention && agent.nanoModels.isEmpty)
+                        || agent.nanoModel != nil || (!trimmedQuery.isEmpty && "nanoattention".hasPrefix(trimmedQuery.lowercased()))
+                        ? { localSetup = true } : nil, dismiss: done
+                )
             }
+        }
+        .background(Palette.ground)
     }
 
     /// Compact inline reasoning effort bar pinned right under the search box
@@ -885,21 +1092,13 @@ private struct NanoModelPopover: View {
 
     // MARK: - Searchable model catalog (352pt)
 
-    private struct SectionGroup: Identifiable {
-        let id: String
-        let provider: String
-        let title: String
-        let isPlan: Bool
-        let models: [Agent.Model]
-    }
-
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func catalogRows(favs: Set<String>) -> (flat: [Agent.Model], sections: [SectionGroup]) {
+    private func catalogRows(favs: Set<String>) -> (flat: [Agent.Model], sections: [ModelProviderGroup]) {
         let trimmed = trimmedQuery
-        let models = agent.models
+        let models = agent.pickerModels
         if catalogCache.starredOnly == starredOnly,
            catalogCache.query == trimmed,
            catalogCache.favorites == favs,
@@ -911,7 +1110,7 @@ private struct NanoModelPopover: View {
         }
 
         let base = starredOnly ? models.filter { favs.contains($0.id) } : models
-        let result: (flat: [Agent.Model], sections: [SectionGroup])
+        let result: (flat: [Agent.Model], sections: [ModelProviderGroup])
 
         if !trimmed.isEmpty || starredOnly {
             let matched: [(model: Agent.Model, rank: Int)] = base.compactMap { m in
@@ -947,7 +1146,7 @@ private struct NanoModelPopover: View {
                 return a.offset < b.offset
             }.map(\.element)
 
-            var sections: [SectionGroup] = []
+            var sections: [ModelProviderGroup] = []
             var flat: [Agent.Model] = []
             for route in sortedRoutes {
                 let items = (byRoute[route] ?? []).sorted { a, b in
@@ -956,7 +1155,7 @@ private struct NanoModelPopover: View {
                 }
                 guard !items.isEmpty else { continue }
                 let isPlan = items.contains { $0.billingRank == 0 }
-                sections.append(SectionGroup(
+                sections.append(ModelProviderGroup(
                     id: route,
                     provider: route,
                     title: Agent.Model.said(route),
@@ -1047,7 +1246,7 @@ private struct NanoModelPopover: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Palette.muted)
-                TextField("Search \(agent.models.count) models", text: $query)
+                TextField("Search \(agent.pickerModels.count) models", text: $query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .focused($searchFocused)
@@ -1500,6 +1699,12 @@ private struct Turn: Identifiable, Equatable {
     }
 
     var started: Date? { you?.at ?? work.first?.at }
+    var canRecoverVisual: Bool {
+        you?.frontend == true && work.contains {
+            guard let step = $0.step, $0.status == "completed", step.kind == .edit || step.kind == .write else { return false }
+            return step.detail.lowercased().hasSuffix(".html")
+        }
+    }
     var ended: Date? {
         let workEnd = work.lazy.map(\.until).max()
         let answerEnd = answer.lazy.map(\.until).max()
@@ -1523,7 +1728,13 @@ private struct TurnView: View, Equatable {
     let chatSeed: String
     let waiting: String?
     let visit: (URL) -> Void
+    let openPassage: (AgentPassage) -> Void
+    let previewing: Bool
+    let inline: Bool
+    let visualID: UUID?
+    let showVisual: (() -> Void)?
     var onRetry: (() -> Void)? = nil
+    var onBranch: ((UUID) -> Void)? = nil
     var onEditPrompt: ((String) -> Void)? = nil
     var onReconnect: (() -> Void)? = nil
     var onReportProblem: (() -> Void)? = nil
@@ -1536,27 +1747,69 @@ private struct TurnView: View, Equatable {
             && lhs.live == rhs.live
             && lhs.full == rhs.full
             && lhs.busy == rhs.busy
+            && lhs.previewing == rhs.previewing
+            && lhs.inline == rhs.inline && lhs.visualID == rhs.visualID
+            && (lhs.showVisual == nil) == (rhs.showVisual == nil)
+            && (lhs.onBranch == nil) == (rhs.onBranch == nil)
             && lhs.lastUpdate == rhs.lastUpdate
             && lhs.chatSeed == rhs.chatSeed
             && lhs.waiting == rhs.waiting
     }
 
     var body: some View {
+        let page = live && turn.you?.frontend == true && turn.answer.last?.kind == .reply
+            && FrontendDocument.startsPage(turn.answer.last?.text ?? "")
         VStack(alignment: .leading, spacing: full ? 12 : 10) {
             if let you = turn.you {
-                EntryRow(entry: you, full: full, visit: visit, onEditPrompt: onEditPrompt)
+                EntryRow(entry: you, full: full, visit: visit, openPassage: openPassage, onEditPrompt: onEditPrompt)
                     .equatable()
             }
             if turn.work.contains(where: { $0.kind != .thought }) || live {
                 AgentActivity(entries: turn.work, started: turn.started, ended: turn.ended,
                               lastUpdate: lastUpdate, chatSeed: chatSeed,
                               live: live, responding: !turn.answer.isEmpty, full: full, visit: visit,
-                              waiting: live ? waiting : nil,
+                              design: page || turn.answer.contains { $0.frontend == true }, waiting: live ? waiting : nil,
                               onReconnect: onReconnect, onReportProblem: onReportProblem)
             }
             ForEach(turn.answer) { entry in
-                EntryRow(entry: entry, full: full, visit: visit)
-                    .equatable()
+                if inline && entry.id == visualID {
+                    VisualSlot(building: false)
+                    if entry.frontendHTML != nil {
+                        DisclosureGroup("Design notes") {
+                            EntryRow(entry: entry, full: full, visit: visit).equatable()
+                        }
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Palette.muted)
+                    }
+                } else if !previewing, entry.kind == .reply, entry.frontend == true, entry.frontendHTML == nil {
+                    DisclosureGroup("HTML source") {
+                        EntryRow(entry: entry, full: full, visit: visit).equatable()
+                    }
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Palette.muted)
+                } else if previewing, entry.kind == .reply, entry.frontend == true || (page && entry.id == turn.answer.last?.id) {
+                    if entry.frontendHTML != nil {
+                        EntryRow(entry: entry, full: full, visit: visit).equatable()
+                    } else if !inline {
+                        Label(live ? "Writing index.html…" : "index.html", systemImage: "doc.text")
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Palette.muted)
+                    }
+                } else {
+                    EntryRow(entry: entry, full: full, visit: visit)
+                        .equatable()
+                }
+            }
+            if inline && page {
+                VisualSlot(building: true)
+            } else if let showVisual {
+                Button(action: showVisual) {
+                    Label("Show visual", systemImage: "rectangle.inset.filled")
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.horizontal, 12).frame(height: 32)
+                        .background(Palette.wash, in: Capsule())
+                }
+                .buttonStyle(TactilePress())
             }
             if !live, let reply = turn.answer.last(where: { $0.kind == .reply }) {
                 foot(reply)
@@ -1582,6 +1835,18 @@ private struct TurnView: View, Equatable {
             }
             .buttonStyle(.plain)
             .help("Copy")
+            .accessibilityLabel("Copy answer")
+            if let onBranch {
+                Button { onBranch(reply.id) } label: {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Branch from this answer into a new chat")
+                .accessibilityLabel("Branch from this answer")
+            }
             if let onRetry, !busy {
                 Button(action: onRetry) {
                     Image(systemName: "arrow.clockwise")
@@ -1602,10 +1867,10 @@ private struct TurnView: View, Equatable {
             .buttonStyle(.plain)
             .help("Report a problem with this answer")
             .accessibilityLabel("Report a problem with this answer")
-            Spacer(minLength: 0)
+            if !full { Spacer(minLength: 0) }
             // A short stamp leaves the answer's actions easy to find.
             Text(reply.until.formatted(date: Calendar.current.isDateInToday(reply.until) ? .omitted : .abbreviated, time: .shortened))
-                .font(.system(size: 10.5))
+                .font(.system(size: full ? 11.5 : 10.5))
         }
         .foregroundStyle(Palette.muted)
         .padding(.top, 3)
@@ -1621,6 +1886,7 @@ struct EntryRow: View, Equatable {
     var full = false
     var live = false
     let visit: (URL) -> Void
+    let openPassage: (AgentPassage) -> Void
     var onEditPrompt: ((String) -> Void)? = nil
 
     @State private var hoveringPrompt = false
@@ -1630,11 +1896,13 @@ struct EntryRow: View, Equatable {
         lhs.entry == rhs.entry && lhs.full == rhs.full && lhs.live == rhs.live
     }
 
-    init(entry: Agent.Entry, full: Bool = false, live: Bool = false, visit: @escaping (URL) -> Void, onEditPrompt: ((String) -> Void)? = nil) {
+    init(entry: Agent.Entry, full: Bool = false, live: Bool = false, visit: @escaping (URL) -> Void,
+         openPassage: ((AgentPassage) -> Void)? = nil, onEditPrompt: ((String) -> Void)? = nil) {
         self.entry = entry
         self.full = full
         self.live = live
         self.visit = visit
+        self.openPassage = openPassage ?? { visit($0.url) }
         self.onEditPrompt = onEditPrompt
     }
 
@@ -1642,6 +1910,13 @@ struct EntryRow: View, Equatable {
         switch entry.kind {
         case .you:
             VStack(alignment: .trailing, spacing: 4) {
+                if let target = entry.frontendTarget {
+                    Label(target.selector, systemImage: "cursorarrow.click")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Palette.muted)
+                        .lineLimit(1).truncationMode(.head)
+                        .help(target.selector)
+                }
                 if let page = entry.page {
                     Label(page, systemImage: "doc.text")
                         .font(.system(size: 10.5))
@@ -1649,7 +1924,7 @@ struct EntryRow: View, Equatable {
                         .lineLimit(1)
                 }
                 if let passage = entry.passage {
-                    AgentPassageCard(passage: passage, visit: visit)
+                    AgentPassageCard(passage: passage, visit: openPassage)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let images = entry.images, !images.isEmpty {
@@ -1836,6 +2111,9 @@ struct AgentPage: View {
                     .padding(.bottom, 12)
             }
         }
+        if prefs.usesAgent {
+            Card { NanoAttentionSettings(prefs: prefs, agent: agent) }
+        }
         MCPSettings(agent: agent, prefs: prefs)
         AccountCard(browser: browser)
         if prefs.usesAgent { AgentBrowserChatCard(chat: agent.browserChat) }
@@ -1887,6 +2165,10 @@ struct AgentPage: View {
             Rule()
             Line("Task library", "Save instructions on this Mac. Add them to a draft from chat or the text selection toolbar, then review before sending") {
                 Switch(on: $prefs.agentTasks)
+            }
+            Rule()
+            Line("Frontend previews", "Choose Build a frontend in graff to describe a web page, try it beside the chat and save it as HTML. Previews run inline scripts with external resources blocked") {
+                Switch(on: $prefs.agentFrontends)
             }
             Rule()
             Line("Keep a conversation per tab", "Switch tabs to pick up each chat and its draft. Pinned chats stay in view. Active work finishes before switching. Chats still appear in history") {

@@ -313,6 +313,18 @@ final class Updater: ObservableObject {
     }
 }
 
+extension Updater {
+    /// The command inside CodeGraff handles chat text. Validate that executable
+    /// directly, even if Launch Services returned a matching bundle identifier.
+    nonisolated static func isCodeGraffCLI(_ url: URL, identifier: String) -> Bool {
+        var code: SecStaticCode?
+        guard ["harness", "nano"].contains(identifier),
+              let requirement = Swap.developerID(team: "WWP9DLJ27P", identifier: identifier),
+              SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else { return false }
+        return SecStaticCodeCheckValidity(code, [], requirement) == errSecSuccess
+    }
+}
+
 /// The part that touches the disk, off the main thread. Every step checks
 /// before anything changes, and the only two things ever removed are the
 /// scratch folder it made and the `.old` bundle it set aside.

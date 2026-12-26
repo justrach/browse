@@ -339,7 +339,7 @@ struct SourcesRow: View {
             Text("Sources · \(sources.count)")
                 .font(.system(size: size * 0.8, weight: .medium))
                 .foregroundStyle(Palette.muted)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), alignment: .leading)], alignment: .leading, spacing: 6) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), alignment: .leading)], alignment: .leading, spacing: 6) {
                 ForEach(sources) { source in
                     let quote = EvidenceLink(source.url)?.passage
                     Button { openURL(source.url) } label: {

@@ -6,7 +6,7 @@ struct AgentPagesView: View {
 
     var body: some View {
         let pages = tools.openPages
-        if let latest = pages.last {
+        if let latest = pages.first(where: { $0.id == tools.activePageID }) ?? pages.last {
             let site = SiteCard.site(latest.url)
             let sites = Set(pages.map { SiteCard.site($0.url) })
             let loading = pages.filter(\.loading).count
