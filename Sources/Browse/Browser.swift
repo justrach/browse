@@ -284,6 +284,7 @@ final class Browser: NSObject, ObservableObject {
     /// AgentColumn.swift): where it opens unless the column is already up.
     @Published var agentFull = false {
         didSet {
+            if oldValue != agentFull, peekTab != nil { closePeek() }
             if !agentFull, agentLoaded, agent.frontend != nil { agent.frontend = nil }
         }
     }
@@ -2207,7 +2208,11 @@ final class Browser: NSObject, ObservableObject {
     }
     @Published var makingSpace = false
     /// A link's page, peeked at over this one (see Peek.swift).
-    @Published var peekTab: Tab?
+    @Published var peekTab: Tab? {
+        didSet { if peekTab == nil { chatEvidence = nil } }
+    }
+    var chatEvidence: EvidenceLink?
+    var chatSource: Tab? { talkOnStage ? peekTab : nil }
     /// Which way the last change of space went: 1 to the next, -1 back.
     @Published var spaceStep = 1
 
@@ -4605,9 +4610,12 @@ final class Browser: NSObject, ObservableObject {
         if let little = LittleWindow.owning(NSApp.keyWindow) {
             little.reload(fromOrigin: fromOrigin)
         } else {
-            active?.reload(fromOrigin: fromOrigin)
+            (chatSource ?? active)?.reload(fromOrigin: fromOrigin)
         }
     }
-    func back() { active?.back() }
-    func forward() { active?.forward() }
+    func back() {
+        if let source = chatSource, !source.canGoBack { returnToChat() }
+        else { (chatSource ?? active)?.back() }
+    }
+    func forward() { (chatSource ?? active)?.forward() }
 }

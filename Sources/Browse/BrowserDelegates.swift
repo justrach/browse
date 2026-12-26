@@ -79,6 +79,15 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
             decisionHandler(.cancel)
             return
         }
+        // News sites often open ordinary article links in a new window.
+        // Keep following them in the source pane, including its Back history.
+        if chatSource?.built === webView, action.sourceFrame.isMainFrame, action.navigationType == .linkActivated,
+           action.targetFrame == nil, action.request.httpMethod == "GET", Self.peekable(url),
+           action.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty {
+            decisionHandler(.cancel)
+            webView.load(action.request)
+            return
+        }
         // Pin links to new tabs, when Settings › Tabs asks for it.
         if prefs.pinLinksOpenTabs, action.navigationType == .linkActivated,
            action.targetFrame?.isMainFrame == true,
@@ -105,7 +114,8 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         if action.navigationType == .linkActivated,
            ["http", "https"].contains(scheme),
            action.modifierFlags.contains(.command) {
-            open(url, foreground: !action.modifierFlags.contains(.shift), from: tab(for: webView))
+            let source = chatSource?.built === webView ? chatSource : tab(for: webView)
+            open(url, foreground: !action.modifierFlags.contains(.shift), from: source)
             decisionHandler(.cancel)
             return
         }
@@ -234,7 +244,8 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         for action: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        let from = tab(for: webView)?.id ?? activeID
+        let owner = tab(for: webView)
+        let from = owner?.id ?? activeID
         // WebKit's copy of the opener's configuration still holds the
         // opener's user content controller — its scripts and its message
         // handlers. Shared, the new tab claimed the opener's handlers as its
@@ -242,7 +253,9 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         // right-click on a picture on X, after following a link out of it,
         // did nothing at all. Each tab gets a controller of its own.
         configuration.userContentController = WKUserContentController()
-        let sourceTab = tab(for: webView)
+        // A preview has no place in the tab row, but a popup still inherits
+        // its private browsing state.
+        let sourceTab = chatSource?.built === webView ? chatSource : owner
         let tab = Tab(shy: sourceTab?.shy ?? false, configuration: configuration)
         tab.popup = windowFeatures.width != nil || windowFeatures.height != nil
             || windowFeatures.toolbarsVisibility?.boolValue == false
@@ -469,6 +482,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         // A page with nothing to lay out never has a first frame. Done is
         // done, and it is shown.
         (webView as? PageView)?.showFirstFrame()
+        highlightChatSource(in: webView)
         guard let tab = anyTab(for: webView), let url = tab.address else { return }
         tab.uncover()
         tellStore(tab)
