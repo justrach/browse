@@ -608,6 +608,9 @@ final class Bench {
                     "selectedElement": browser.agent.frontend?.target?.selector ?? "",
                     "phase": browser.agent.phase.words,
                     "taskState": browser.agent.taskState.words,
+                    "signInTarget": browser.agent.taskState.signIn?.rawValue ?? "",
+                    "signingIn": browser.agent.chatGPTLogin != nil,
+                    "loginFailed": browser.agent.loginFailed,
                     "draft": browser.agent.draft,
                     "hasDraft": browser.agent.hasDraft,
                     "withPage": browser.agent.withPage,
@@ -2154,6 +2157,8 @@ final class Bench {
             // graff put to rest now, as ten quiet minutes would (Agent.rest).
             if request["rest"] as? Bool == true { browser.agent.rest() }
             if request["reconnect"] as? Bool == true, Store.testing { browser.agent.reconnect() }
+            if request["agentSignIn"] as? Bool == true, Store.testing { browser.agent.signIn() }
+            if request["cancelAgentSignIn"] as? Bool == true, Store.testing { browser.agent.cancelSignIn() }
             // Words for Codegraff, as ⌘↩ in the address field sends them.
             if let words = request["ask"] as? String, Store.testing { browser.ask(words) }
             if let on = request["agentenabled"] as? Bool, Store.testing { browser.prefs.usesAgent = on }

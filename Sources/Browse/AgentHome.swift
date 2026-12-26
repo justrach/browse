@@ -547,11 +547,15 @@ struct AgentNotice: View {
                     }
                     Pill("Try again") { agent.restart() }
                 }
-            case .signedOut:
-                words("Sign in to graff", "Approve this Mac on codegraff.com. The page opens here, and sign-in finishes automatically.")
-                HStack(spacing: 6) {
-                    Pill("Sign in on the web", filled: true) { agent.signIn() }
-                    Pill("I've signed in") { agent.restart() }
+            case .signedOut(let target):
+                words(target.title, agent.signInDetail(target))
+                if agent.chatGPTLogin != nil {
+                    Pill("Cancel") { agent.cancelSignIn() }
+                } else {
+                    HStack(spacing: 6) {
+                        Pill("Sign in", filled: true) { agent.signIn() }
+                        Pill("Reconnect") { agent.reconnect() }
+                    }
                 }
             case .broken(let why):
                 words("graff stopped", why)

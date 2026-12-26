@@ -14,14 +14,9 @@ import SwiftUI
 // page you are reading is not interrupted by a browser that wants to be
 // newer.
 //
-// What the updater leaves alone, on purpose: everything in
-// ~/Library/Application Support/browse, the defaults under
-// com.codegraff.search, and the keychain. The session, the pins, the
-// history, the passwords — none of it is read, moved or rewritten here. Only
-// the bundle changes hands, and it keeps its bundle id and its signing
-// identity, so the keychain items the old build made open for the new one.
-// The updater deletes only what it made: its own scratch folder and the
-// `.old` bundle it set aside.
+// The browser swap leaves session data, pins, history and passwords alone.
+// The bundle keeps its signing identity. CodeGraff updates are a separate
+// opt-in step after a successful install.
 //
 // build.sh writes the file (build/appcast.json) at the same time as the DMG
 // and the ZIP; publish.sh puts all three where `feed` points.
@@ -118,6 +113,50 @@ final class Updater: ObservableObject {
     nonisolated static let installKey = "update.install"
     /// Settings › About › Install updates on its own. On unless switched off.
     private var installsOnItsOwn: Bool { Store.settings.object(forKey: Updater.installKey) as? Bool ?? true }
+    private static let companionKey = "update.codegraff"
+    private static let completedKey = "update.codegraff.build"
+    @Published var updatesCodeGraff = Store.settings.bool(forKey: Updater.companionKey) {
+        didSet {
+            Store.settings.set(updatesCodeGraff, forKey: Self.companionKey)
+            if updatesCodeGraff { updateCodeGraff(now: true) }
+            else { companionTask?.cancel() }
+        }
+    }
+    @Published private(set) var updatingCodeGraff = false
+    @Published private(set) var codeGraffDetail = Store.settings.string(forKey: "update.codegraff.detail")
+    private var companionTask: Task<CodeGraffUpdate.Report, Never>?
+
+    /// A disk image install first appears at launch. A successful in-app
+    /// swap can start the same work immediately, before the next launch.
+    func updateCodeGraff(now: Bool = false) {
+        let build: Int
+        if case .ready(let release) = stage { build = release.build }
+        else { build = Self.build }
+        guard updatesCodeGraff, !Store.testing, companionTask == nil, build > 0,
+              now || build > Store.settings.integer(forKey: Self.completedKey) else { return }
+        guard CodeGraffUpdate.permitted(ProcessInfo.processInfo.environment) else {
+            codeGraffDetail = "CodeGraff update checks are disabled by your environment."
+            return
+        }
+        let custom = Store.settings.string(forKey: "agent.path") ?? ""
+        let app = NanoAttention.app
+        updatingCodeGraff = true
+        let task = Task.detached(priority: .utility) {
+            await CodeGraffUpdate.run(custom: custom, app: app) { await Agent.locate(custom: "")?.program }
+        }
+        companionTask = task
+        Task {
+            let report = await task.value
+            companionTask = nil
+            updatingCodeGraff = false
+            if report.changed { AgentEngine.shared.invalidateBinaries() }
+            guard !task.isCancelled, updatesCodeGraff else { return }
+            codeGraffDetail = report.detail
+            Store.settings.set(report.detail, forKey: "update.codegraff.detail")
+            if report.succeeded { Store.settings.set(build, forKey: Self.completedKey) }
+            if case .ready(let next) = stage, next.build > build { updateCodeGraff() }
+        }
+    }
     /// Where a line goes when there is one to say, handed over at launch.
     private var say: ((String) -> Void)?
 
@@ -140,6 +179,7 @@ final class Updater: ObservableObject {
     /// at its own feed, checks every time.
     func checkIfDue(then say: @escaping (String) -> Void) {
         self.say = say
+        updateCodeGraff()
         Task.detached(priority: .utility) {
             Swap.sweep()
         }
@@ -237,6 +277,7 @@ final class Updater: ObservableObject {
     private func landed(_ release: Release, worked: Bool) {
         guard case .fetching(let fetching) = stage, fetching == release else { return }
         stage = worked ? .ready(release) : .offered(release)
+        if worked { updateCodeGraff() }
         say?(worked
             ? "browse \(release.version) is ready — it's there the next time you open it"
             : "browse \(release.version) is out — it's in Settings")
@@ -318,7 +359,7 @@ extension Updater {
     /// directly, even if Launch Services returned a matching bundle identifier.
     nonisolated static func isCodeGraffCLI(_ url: URL, identifier: String) -> Bool {
         var code: SecStaticCode?
-        guard ["harness", "nano"].contains(identifier),
+        guard ["harness", "nano", "graff"].contains(identifier),
               let requirement = Swap.developerID(team: "WWP9DLJ27P", identifier: identifier),
               SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else { return false }
         return SecStaticCodeCheckValidity(code, [], requirement) == errSecSuccess
