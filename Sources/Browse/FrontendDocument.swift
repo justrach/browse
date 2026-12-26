@@ -27,6 +27,14 @@ struct FrontendTarget: Codable, Equatable {
 enum FrontendDocument {
     private static let sizeLimit = 512 * 1024
 
+    static func title(in html: String) -> String? {
+        guard let open = html.range(of: "<title>", options: .caseInsensitive),
+              let close = html[open.upperBound...].range(of: "</title>", options: .caseInsensitive)
+        else { return nil }
+        let words = html[open.upperBound..<close.lowerBound].prefix(128).split(whereSeparator: \.isWhitespace)
+        return words.isEmpty ? nil : words.joined(separator: " ")
+    }
+
     /// A requested preview can also elicit a question or an explanation.
     /// Only fold the stream once it actually starts an HTML document.
     static func startsPage(_ text: String) -> Bool {

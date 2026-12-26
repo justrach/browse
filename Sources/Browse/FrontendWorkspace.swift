@@ -29,6 +29,7 @@ struct FrontendWorkspace<Conversation: View>: View {
     @State private var display: Display = .fit
     @State private var saveError: String?
     @State private var copied = false
+    @State private var link: URL?
 
     var body: some View {
         GeometryReader { geo in
@@ -51,59 +52,10 @@ struct FrontendWorkspace<Conversation: View>: View {
 
     private var preview: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                if let html = session.html {
-                    HStack(spacing: 2) {
-                        mode(.fit, "display", "Fit width")
-                        mode(.phone, "iphone", "Phone width")
-                        mode(.code, "chevron.left.forwardslash.chevron.right", "View HTML")
-                    }
-                    .padding(2)
-                    .background(Palette.wash, in: RoundedRectangle(cornerRadius: 8))
-                    if display != .code {
-                        Button(action: browser.toggleFrontendPicker) {
-                            ViewThatFits(in: .horizontal) {
-                                Label(session.picking ? "Cancel" : "Select", systemImage: "cursorarrow.click")
-                                    .fixedSize()
-                                Image(systemName: "cursorarrow.click")
-                            }
-                            .font(.system(size: 12, weight: .medium))
-                            .padding(.horizontal, 8)
-                            .frame(height: 28)
-                            .foregroundStyle(session.picking ? Palette.onAccent : Palette.ink)
-                            .background(session.picking ? Palette.accent : Palette.wash, in: RoundedRectangle(cornerRadius: 8))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!browser.agent.canPickFrontendElement && !session.picking)
-                        .help(session.picking ? "Cancel selection   Esc" : "Select an element to edit with graff")
-                        .accessibilityLabel(session.picking ? "Cancel selection" : "Select an element to edit")
-                    }
-                    Spacer(minLength: 0)
-                    if working { ProgressView().controlSize(.small).help("Updating preview") }
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(html, forType: .string)
-                        copied = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copied = false }
-                    } label: {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    }
-                    .buttonStyle(.plain).help("Copy HTML").accessibilityLabel("Copy HTML")
-                    Button("Save HTML…") { save(html) }
-                        .fixedSize()
-                } else {
-                    Label("Frontend preview", systemImage: "rectangle.split.2x1")
-                        .font(.system(size: 12, weight: .medium))
-                    Spacer()
-                }
-                Button(action: close) {
-                    Image(systemName: "xmark").frame(width: 22, height: 22)
-                }
-                .buttonStyle(.plain).help("Return to chat").accessibilityLabel("Close frontend preview")
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 44)
-            .foregroundStyle(Palette.ink)
+            PreviewToolbar(link: $link, visit: browser.openChatLink) { controls }
+                .onChange(of: session.revision) { _, _ in link = nil }
+                .frame(height: 44)
+                .foregroundStyle(Palette.ink)
             Divider()
             if session.missingDocument && !working {
                 Text(session.html == nil ? "Ask graff for one complete HTML page under 512 KB."
@@ -115,7 +67,8 @@ struct FrontendWorkspace<Conversation: View>: View {
             }
             if let html = session.html {
                 ZStack {
-                    FrontendWebView(html: html, picking: session.picking, selected: session.target?.selector) { [weak browser, revision = session.revision] path, width in
+                    FrontendWebView(html: html, picking: session.picking, selected: session.target?.selector,
+                                    offerLink: { link = $0 }) { [weak browser, revision = session.revision] path, width in
                         browser?.pickedFrontendElement(path, width: width, revision: revision)
                     }
                         .id(session.revision)
@@ -140,6 +93,60 @@ struct FrontendWorkspace<Conversation: View>: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var controls: some View {
+        HStack(spacing: 8) {
+            if let html = session.html {
+                HStack(spacing: 2) {
+                    mode(.fit, "display", "Fit width")
+                    mode(.phone, "iphone", "Phone width")
+                    mode(.code, "chevron.left.forwardslash.chevron.right", "View HTML")
+                }
+                .padding(2)
+                .background(Palette.wash, in: RoundedRectangle(cornerRadius: 8))
+                if display != .code {
+                    Button(action: browser.toggleFrontendPicker) {
+                        ViewThatFits(in: .horizontal) {
+                            Label(session.picking ? "Cancel" : "Select", systemImage: "cursorarrow.click")
+                                .fixedSize()
+                            Image(systemName: "cursorarrow.click")
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 8)
+                        .frame(height: 28)
+                        .foregroundStyle(session.picking ? Palette.onAccent : Palette.ink)
+                        .background(session.picking ? Palette.accent : Palette.wash, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!browser.agent.canPickFrontendElement && !session.picking)
+                    .help(session.picking ? "Cancel selection   Esc" : "Select an element to edit with graff")
+                    .accessibilityLabel(session.picking ? "Cancel selection" : "Select an element to edit")
+                }
+                Spacer(minLength: 0)
+                if working { ProgressView().controlSize(.small).help("Updating preview") }
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(html, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copied = false }
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(.plain).help("Copy HTML").accessibilityLabel("Copy HTML")
+                Button("Save HTML…") { save(html) }
+                    .fixedSize()
+            } else {
+                Label("Frontend preview", systemImage: "rectangle.split.2x1")
+                    .font(.system(size: 12, weight: .medium))
+                Spacer()
+            }
+            Button(action: close) {
+                Image(systemName: "xmark").frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain).help("Return to chat").accessibilityLabel("Close frontend preview")
+        }
+        .padding(.horizontal, 12)
     }
 
     private func mode(_ value: Display, _ icon: String, _ title: String) -> some View {

@@ -203,6 +203,11 @@ struct NanoComposerField: NSViewRepresentable {
         coordinator.parent = self
         guard let textView = coordinator.textView else { return }
 
+        // A covered composer stays mounted to preserve the draft. Close the
+        // gap before the incoming web view can take the keyboard.
+        if textView.isEditable != context.environment.isEnabled {
+            textView.isEditable = context.environment.isEnabled
+        }
         textView.applyTypography(size: fontSize)
 
         // Sync text ONLY when a programmatic mutation bumped `revision` (or on
@@ -224,7 +229,7 @@ struct NanoComposerField: NSViewRepresentable {
         if coordinator.answeredFocus != focusRequest {
             coordinator.answeredFocus = focusRequest
             DispatchQueue.main.async { [weak textView] in
-                guard let textView, let window = textView.window else { return }
+                guard let textView, textView.isEditable, let window = textView.window else { return }
                 if window.firstResponder !== textView {
                     window.makeFirstResponder(textView)
                 }

@@ -17,7 +17,7 @@ struct StepCard: View {
     @State private var hovering = false
 
     private var step: Step { entry.step ?? Steps.fallback(entry) }
-    private var opens: Bool { !entry.output.isEmpty || entry.diff != nil }
+    private var opens: Bool { !entry.output.isEmpty || entry.diff != nil || entry.artifact != nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -27,7 +27,9 @@ struct StepCard: View {
             if open {
                 Rectangle().fill(Palette.hairline).frame(height: 1)
                 Group {
-                    if let diff = entry.diff {
+                    if let artifact = entry.artifact {
+                        ChatArtifactButton(artifact: artifact)
+                    } else if let diff = entry.diff {
                         DiffView(diff: diff).equatable()
                     } else {
                         ScrollView {

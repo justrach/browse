@@ -266,45 +266,67 @@ enum Citations {
         guard !matches.isEmpty else { return line }
         var out = ""
         var at = 0
-        for (index, match) in matches.enumerated() {
+        var index = 0
+        while index < matches.count {
+            // Decide once for a group. A comma between sources isn't a
+            // sentence ending, and the ')' of a standalone link isn't one either.
+            let first = index
+            let match = matches[first]
+            index += 1
+            while index < matches.count {
+                let start = matches[index - 1].range.upperBound
+                let gap = whole.substring(with: NSRange(location: start, length: matches[index].range.location - start))
+                guard ["", ",", "·", ";"].contains(gap.trimmingCharacters(in: .whitespaces)) else { break }
+                index += 1
+            }
+            let end = matches[index - 1].range.upperBound
             let before = whole.substring(with: NSRange(location: at, length: match.range.location - at))
-            let nextStart = index + 1 < matches.count ? matches[index + 1].range.location : whole.length
-            let after = whole.substring(with: NSRange(location: match.range.upperBound, length: nextStart - match.range.upperBound))
-            let label = whole.substring(with: match.range(at: 1))
-            let address = whole.substring(with: match.range(at: 2))
+            let nextStart = index < matches.count ? matches[index].range.location : whole.length
+            let after = whole.substring(with: NSRange(location: end, length: nextStart - end))
             // What the line says before the link, less a list's own mark: a
             // line that is only a bulleted link is a link, not a citation.
             let trimmedPrefix = (out + before).trimmingCharacters(in: .whitespaces)
             let prefix = stripListMark(trimmedPrefix)
             let endsSentence = prefix.last.map { ".!?;:)(—–".contains($0) } ?? false
             let restIsBare = after.trimmingCharacters(in: CharacterSet.whitespaces.union(.punctuationCharacters)).isEmpty
-            guard endsSentence, restIsBare, let url = URL(string: address) else {
-                out += before + whole.substring(with: match.range)
-                at = match.range.upperBound
-                continue
+            let links = matches[first..<index].compactMap { item -> (String, String, URL)? in
+                let address = whole.substring(with: item.range(at: 2))
+                guard let url = URL(string: address) else { return nil }
+                return (whole.substring(with: item.range(at: 1)), address, url)
             }
-            // Distinct passages on one page must remain distinct destinations.
-            let key = EvidenceLink(url) != nil ? address : (address.components(separatedBy: "#").first ?? address)
-            let number: Int
-            if let known = numbers[key] {
-                number = known
-            } else {
-                number = sources.count + 1
-                numbers[key] = number
-                sources.append(Source(number: number, url: url, label: label))
+            guard endsSentence, restIsBare, links.count == index - first else {
+                out += whole.substring(with: NSRange(location: at, length: end - at))
+                at = end
+                continue
             }
             // Snug against the sentence, as a footnote sits; an opening
             // bracket left alone by the citation goes with it.
             var lead = (out + before)
             while lead.last == " " { lead.removeLast() }
-            if lead.last == "(" { lead.removeLast(); while lead.last == " " { lead.removeLast() } }
-            out = lead + "[\(marker)\(number)](\(address))"
-            at = match.range.upperBound
+            at = end
+            if lead.last == "(", after.hasPrefix(")") {
+                lead.removeLast()
+                while lead.last == " " { lead.removeLast() }
+                at += 1
+            }
+            out = lead
+            var separator = ""
+            for (label, address, url) in links {
+                // Distinct passages on one page must remain distinct destinations.
+                let key = EvidenceLink(url) != nil ? address : (address.components(separatedBy: "#").first ?? address)
+                let number: Int
+                if let known = numbers[key] {
+                    number = known
+                } else {
+                    number = sources.count + 1
+                    numbers[key] = number
+                    sources.append(Source(number: number, url: url, label: label))
+                }
+                out += "[\(marker)\(separator)\(number)](\(address))"
+                separator = ",\u{202f}"
+            }
         }
-        var tail = whole.substring(from: at)
-        // The closing bracket of "([Source](…))".
-        if tail.hasPrefix(")"), out.hasSuffix(")"), line.contains("([") { tail.removeFirst() }
-        return out + tail
+        return out + whole.substring(from: at)
     }
 
     /// A reply's markdown line, its citation numbers set small and raised in

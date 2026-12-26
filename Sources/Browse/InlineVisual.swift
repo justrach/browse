@@ -63,7 +63,10 @@ struct InlineVisual: ViewModifier {
                                     .onTapGesture { toggle() }
                                     .transition(.opacity)
                             }
-                            VisualCard(html: html, expanded: expanded, toggle: toggle) {
+                            VisualCard(html: html, expanded: expanded, toggle: toggle, visit: { url in
+                                if expanded { toggle() }
+                                browser.openChatLink(url)
+                            }) {
                                 browser.agent.frontend?.inline = false
                             }
                             .id(session?.revision)
@@ -103,44 +106,23 @@ private struct VisualCard: View {
     let html: String
     let expanded: Bool
     let toggle: () -> Void
+    let visit: (URL) -> Void
     let edit: () -> Void
     @State private var title = "Visual"
+    @State private var link: URL?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: expanded ? 20 : 16, style: .continuous)
         VStack(spacing: 0) {
-            HStack(spacing: 5) {
-                Text(verbatim: title)
-                    .lineLimit(1)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Palette.muted)
-                Spacer()
-                if expanded {
-                    Door(icon: "xmark.circle.fill", help: "Close expanded visual", act: toggle)
-                        .accessibilityLabel("Close expanded visual")
-                        .keyboardShortcut(.cancelAction)
-                } else {
-                    Button(action: edit) {
-                        Label("Edit", systemImage: "rectangle.split.2x1")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Palette.muted)
-                    }
-                    .buttonStyle(TactilePress())
-                    .help("Edit beside the chat, try phone width or save HTML")
-                    .accessibilityLabel("Edit visual")
-                    Door(icon: "arrow.up.right.and.arrow.down.left", help: "Expand visual", act: toggle)
-                        .accessibilityLabel("Expand visual")
-                }
-            }
-            .padding(.leading, expanded ? 22 : 14)
-            .padding(.trailing, expanded ? 12 : 6)
-            .frame(height: expanded ? 46 : 36)
+            PreviewToolbar(link: $link, visit: visit) { controls }
+                .frame(height: expanded ? 46 : 36)
             GeometryReader { frame in
                 // Fit a desktop canvas inside the transcript. At phone sizes
                 // let the document switch to its own responsive layout.
                 let width = frame.size.width
                 let zoom = width < 600 ? 1 : min(1, max(0.5, width / 1360))
-                FrontendWebView(html: html, picking: false, selected: nil, zoom: zoom) { _, _ in }
+                FrontendWebView(html: html, picking: false, selected: nil, zoom: zoom,
+                                offerLink: { link = $0 }) { _, _ in }
             }
             .padding([.horizontal, .bottom], expanded ? 20 : 0)
         }
@@ -149,11 +131,35 @@ private struct VisualCard: View {
         .overlay(shape.strokeBorder(Palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
         .shadow(color: .black.opacity(expanded ? 0.18 : 0.035), radius: expanded ? 24 : 6, y: expanded ? 10 : 2)
         .onAppear {
-            if let open = html.range(of: "<title>", options: .caseInsensitive),
-               let close = html[open.upperBound...].range(of: "</title>", options: .caseInsensitive) {
-                let result = html[open.upperBound..<close.lowerBound].prefix(128).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !result.isEmpty { title = result }
+            title = FrontendDocument.title(in: html) ?? "Visual"
+        }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 5) {
+            Text(verbatim: title)
+                .lineLimit(1)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Palette.muted)
+            Spacer()
+            if expanded {
+                Door(icon: "xmark.circle.fill", help: "Close expanded visual", act: toggle)
+                    .accessibilityLabel("Close expanded visual")
+                    .keyboardShortcut(.cancelAction)
+            } else {
+                Button(action: edit) {
+                    Label("Edit", systemImage: "rectangle.split.2x1")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Palette.muted)
+                }
+                .buttonStyle(TactilePress())
+                .help("Edit beside the chat, try phone width or save HTML")
+                .accessibilityLabel("Edit visual")
+                Door(icon: "arrow.up.right.and.arrow.down.left", help: "Expand visual", act: toggle)
+                    .accessibilityLabel("Expand visual")
             }
         }
+        .padding(.leading, expanded ? 22 : 14)
+        .padding(.trailing, expanded ? 12 : 6)
     }
 }

@@ -162,6 +162,9 @@ enum Metrics {
     /// The measure its talk is held to when it fills the stage (see
     /// AgentColumn.swift).
     static let chat: CGFloat = 868
+    /// Keep the controls in a full-page chat and its source on the same row.
+    static let chatHeader: CGFloat = 46
+    static let chatHeaderInset: CGFloat = 12
 }
 
 // One spring for anything that moves between two places, one for anything that

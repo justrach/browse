@@ -11,13 +11,18 @@ final class FrontendPicker: NSObject, WKScriptMessageHandler {
     private var arm: UUID?
     private var selected: String?
     private var picked: ((String, Int) -> Void)?
+    var offerLink: ((URL) -> Void)?
 
-    func install(in web: WKWebView) {
+    func install(in web: WKWebView, links: Bool) {
         self.web = web
         let controller = web.configuration.userContentController
         controller.add(self, contentWorld: Self.world, name: Self.name)
         controller.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentStart,
                                                forMainFrameOnly: false, in: Self.world))
+        if links {
+            controller.addUserScript(WKUserScript(source: Self.links, injectionTime: .atDocumentStart,
+                                                   forMainFrameOnly: false, in: Self.world))
+        }
     }
 
     func detach() {
@@ -25,6 +30,7 @@ final class FrontendPicker: NSObject, WKScriptMessageHandler {
         web = nil
         frame = nil
         picked = nil
+        offerLink = nil
         arm = nil
     }
 
@@ -50,12 +56,35 @@ final class FrontendPicker: NSObject, WKScriptMessageHandler {
             sync()
             return
         }
-        guard let arm, let data = message.body as? [String: Any],
+        guard let data = message.body as? [String: Any] else { return }
+        if let offerLink, let target = data["link"] as? String, target.utf8.count <= 8192,
+           let url = URL(string: target), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+           url.host()?.isEmpty == false,
+           url.user == nil, url.password == nil {
+            offerLink(url)
+            return
+        }
+        guard let arm,
               data["token"] as? String == arm.uuidString,
               let selector = data["selector"] as? String, let width = data["width"] as? Int else { return }
         self.arm = nil
         picked?(selector, width)
     }
+
+    // The preview blocks outside requests before WebKit can delegate them.
+    // Relay only a reader's own click for confirmation in the native sheet.
+    private static let links = #"""
+    (() => {
+      if (window === top || parent !== top || location.href !== 'about:srcdoc') return;
+      addEventListener('click', event => {
+        if (!event.isTrusted || event.button !== 0 || event.defaultPrevented) return;
+        const a = event.target.closest?.('a[href]:not([download])');
+        if (!a || !['http:', 'https:'].includes(a.protocol)) return;
+        event.preventDefault();
+        window.webkit.messageHandlers.frontendPick.postMessage({link: a.href});
+      });
+    })()
+    """#
 
     private static let script = #"""
     (() => {

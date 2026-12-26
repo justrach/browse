@@ -597,6 +597,8 @@ final class Bench {
                     "shown": browser.consulting && browser.prefs.usesAgent,
                     "full": browser.agentFull,
                     "frontend": browser.agent.frontend != nil,
+                    "artifacts": browser.agent.entries.compactMap { $0.artifact?.id },
+                    "visibleReplies": AgentColumn.visibleReplies(in: browser.agent.entries),
                     "requestsPage": browser.agent.requestsPage,
                     "streamingPage": browser.agent.streamingPage,
                     "nanoModels": browser.agent.nanoModels,
@@ -653,6 +655,11 @@ final class Bench {
             if let web = browser.peekTab?.built, let window = web.window {
                 let r = web.convert(web.bounds, to: nil)
                 out["peekFrame"] = [Int(r.minX), Int(window.frame.height - r.maxY), Int(r.width), Int(r.height)]
+                if Store.testing, let stage = web.superview as? StageView {
+                    let layer = stage.layer
+                    out["peekRadius"] = layer?.masksToBounds == true ? layer?.cornerRadius ?? 0 : 0
+                    out["peekBottomOnly"] = layer?.maskedCorners == [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+                }
             }
             out["folded"] = browser.folded
             out["peeking"] = browser.peeking

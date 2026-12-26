@@ -107,6 +107,30 @@ def mock_agent():
             elif words == "Reuse the scratch file":
                 Path("poster.html").write_text("<html><body>Different poster</body></html>")
                 chunks = ("Finished.",)
+            elif words in ("Make interactive guides", "Make another guide"):
+                # Current clients may receive both representations of one
+                # result. Older saved chats only have the Markdown marker.
+                more = words == "Make another guide"
+                forms = [("e", "metadata")] if more else [
+                    ("a", "metadata"), ("b", "legacy"), ("c", "both"), ("d", "failed")]
+                for index, (key, form) in enumerate(forms, 1):
+                    # Graff can restart the call counter on every prompt.
+                    call = f"call-{index}"
+                    path = log.with_name("views") / (key * 32 + ".html")
+                    path.write_text(f"<h1>Guide {key}</h1>")
+                    update({"sessionUpdate": "tool_call", "toolCallId": call, "kind": "other",
+                            "title": "render_html", "status": "in_progress"})
+                    result = {"sessionUpdate": "tool_call_update", "toolCallId": call,
+                              "status": "failed" if form == "failed" else "completed"}
+                    if form != "legacy":
+                        result["_meta"] = {"graff/view": {"kind": "html", "id": path.stem, "path": str(path)}}
+                    if form != "metadata":
+                        result["content"] = [{"type": "content", "content": {
+                            "type": "text", "text": f"[Rendered view]({path}) — saved."}}]
+                    update(result)
+                    if form == "both":
+                        update(result)
+                chunks = ("The new guide is ready." if more else "The guides are ready.",)
             elif words.startswith("Which plan is listed at http://127.0.0.1:"):
                 link = words.split()[-1]
                 source = link.rsplit("/", 1)[0] + "/a#:~:text=Amber%20plan"
@@ -115,6 +139,8 @@ def mock_agent():
                 chunks = ("Finished.",)
             for chunk in chunks:
                 update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk}})
+            if words == "Make another guide":
+                update({"sessionUpdate": "plan", "entries": [{"content": "Save guide", "status": "completed"}]})
             result = {"stopReason": "end_turn"}
         elif method == "session/answer" and question is not None:
             print(json.dumps({"jsonrpc": "2.0", "id": question, "result": {"stopReason": "end_turn"}}), flush=True)
@@ -408,6 +434,13 @@ def check_frontend(ask, until, prompts):
     assert send("Which one do you recommend?", building=False)["frontendHTML"] == poster["frontendHTML"]
     ask("agent-context", frontends=False)
     send("Reuse the scratch file", building=False)
+    guides = send("Make interactive guides", building=False)
+    expected = [key * 32 for key in "abc"]
+    assert guides["artifacts"] == expected and not guides["frontend"]
+    guides = send("Make another guide", building=False)
+    expected.append("e" * 32)
+    assert guides["artifacts"] == expected
+    assert guides["visibleReplies"][-1] == "The new guide is ready."
     ask("agent-context", frontends=True)
 
     # Only explicit preview requests survive in the chat history. A new
@@ -416,12 +449,14 @@ def check_frontend(ask, until, prompts):
     before = len(prompts())
     ask("ui", chat="none")
     until(lambda: state()["phase"] == "")
-    assert not state()["frontend"]
+    assert not state()["frontend"] and not state()["artifacts"]
     ask("agent-context", action="frontend")
     assert state()["frontend"] and not state()["frontendHTML"]
     ask("ui", chat="0")
     until(lambda: state()["chatID"] == previous and state()["phase"] == "")
-    assert not state()["frontend"]
+    guides = state()
+    assert not guides["frontend"] and guides["artifacts"] == expected
+    assert guides["visibleReplies"][-1] == "The new guide is ready."
     ask("agent-context", action="frontend")
     assert state()["frontendHTML"] == poster["frontendHTML"] and len(prompts()) == before
     ask("agent-context", frontends=False)
@@ -458,6 +493,24 @@ def check_chat_links(ask, until, prompts, origin):
     ask("resize", width=1200.0, height=760.0, steps=1)
     ask("agent-context", action="open-chat-link", url=origin + "/a#:~:text=Amber%20plan")
     until(lambda: ask("probe").get("peekFrame", [0])[0] > 400)
+    check_chat(origin + "/a")
+
+    # At the split threshold the chat is 440 pt wide. The framed layout
+    # leaves the same 6 pt gap between panes and around the outside.
+    ask("ui", sidebar=True, folded=False)
+    until(lambda: ask("probe").get("peekRadius") == 14)
+    ask("resize", width=1158.0, height=760.0, steps=1)
+    split = ask("probe")
+    x, y, width, height = split["peekFrame"]
+    assert split["peekBottomOnly"] and x + width == 1158 - 6, split["peekFrame"]
+    assert y == 52 + 46, "Source toolbar must align with the chat header"
+    ask("resize", width=1157.0, height=760.0, steps=1)
+    compact = ask("probe")
+    assert compact["peekFrame"] == [x - 440 - 6, y, 919, height], compact["peekFrame"]
+    assert compact["peekRadius"] == 14 and compact["peekBottomOnly"]
+    check_chat(origin + "/a")
+    ask("ui", sidebar=False)
+    until(lambda: ask("probe").get("peekRadius") == 0)
     check_chat(origin + "/a")
     ask("press", code=53, chars="\x1b")
     check_chat("")
@@ -702,6 +755,8 @@ def run_checks():
 
     with tempfile.TemporaryDirectory(prefix="browse-agent-") as scratch:
         scratch = Path(scratch)
+        views = scratch / "views"
+        views.mkdir()
         log = scratch / "acp.jsonl"
         program = scratch / "graff"
         program.write_text(f"#!{sys.executable}\n" + Path(__file__).read_text())
@@ -725,6 +780,7 @@ def run_checks():
                         json.dumps(servers_fixture).encode().hex()], check=True)
         try:
             subprocess.run(["open", "-g", "-j", "-n", "--env", f"SEARCH_PROBE={world}",
+                            "--env", f"BROWSE_TEST_VIEW_ROOT={views}",
                             "--env", f"BROWSE_TEST_NANO_CLI={program}",
                             "--env", f"BROWSE_AGENT_TEST_LOG={log}", str(APP)], check=True)
             until(lambda: socket_path.exists())
@@ -1254,6 +1310,8 @@ def run_checks():
             checks.append("Reopening the frontend ignores HTML examples from ordinary chat")
             checks.append("Inline visuals accept ordinary follow-ups and Design applies only to the next message")
             checks.append("A new chat starts empty and restoring a frontend needs an explicit preview action")
+            checks.append("HTML artifacts survive chat restoration once per completed tool, including legacy results")
+            checks.append("Reused tool IDs and late plans preserve both guide turns and the last answer on reopen")
             checks.append("Opening, dismissing and keeping sources preserves the full chat and its per-tab draft")
             checks.append("Sleeping mentions preserve the draft and all attachments until the tab is opened")
             checks.append("Queued mentions wait for a sleeping page and include it once when resumed")
