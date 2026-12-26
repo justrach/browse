@@ -383,6 +383,7 @@ struct SettingsPanel: View {
         // About
         SearchEntry(.about, "Updates", "Check for new browse releases and automatic updates", keywords: "version update appcast changelog"),
         SearchEntry(.about, "Install updates automatically", "Download and apply updates in the background", keywords: "auto update"),
+        SearchEntry(.about, "Update CodeGraff with browse", "Keep the graff command and Mac app current", keywords: "agent cli local updates nanoattention"),
         SearchEntry(.about, "Keyboard shortcuts", "View the full keyboard shortcuts guide", keywords: "hotkeys keybindings help"),
         SearchEntry(.about, "Feedback & Source code", "Send feedback, view GitHub repo, releases, and license", keywords: "github issue bug report license"),
     ]
@@ -945,6 +946,20 @@ struct SettingsPanel: View {
                 Rule()
                 Line("Install updates automatically", "Checks every 2 hours; when off, installation waits for your choice") {
                     Switch(on: $prefs.installsUpdates)
+                }
+                Rule()
+                Line("Update CodeGraff with browse", "Update the installed Mac app and standalone graff command now and with each new browse build.") {
+                    Switch(on: $updater.updatesCodeGraff)
+                }
+                if updater.updatesCodeGraff {
+                    Rule()
+                    Line("CodeGraff", updater.updatingCodeGraff ? "Checking for updates…" : updater.codeGraffDetail) {
+                        if updater.updatingCodeGraff {
+                            Ring(size: 12)
+                        } else {
+                            Pill("Update now") { updater.updateCodeGraff(now: true) }
+                        }
+                    }
                 }
                 Rule()
                 Line("Feedback", "Open a feedback draft with this build's details") {

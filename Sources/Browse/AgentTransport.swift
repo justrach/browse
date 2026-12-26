@@ -241,7 +241,7 @@ extension Agent {
 
     /// Part by part, a missing part counting as nought; a tie keeps the
     /// copy found first.
-    nonisolated private static func newer(_ one: [Int], than other: [Int]) -> Bool {
+    nonisolated static func newer(_ one: [Int], than other: [Int]) -> Bool {
         for index in 0..<max(one.count, other.count) {
             let a = index < one.count ? one[index] : 0
             let b = index < other.count ? other[index] : 0
@@ -252,7 +252,7 @@ extension Agent {
 
     /// `graff --version`, as numbers to compare part by part:
     /// "graff 0.0.302.4" is [0, 0, 302, 4]. Nothing, for one that won't say.
-    nonisolated private static func version(of program: URL) -> [Int] {
+    nonisolated static func version(of program: URL) -> [Int] {
         guard let said = run(program.path, ["--version"]) else { return [] }
         let word = said.split(whereSeparator: { $0 == " " || $0.isNewline })
             .first { $0.first?.isNumber == true || ($0.first == "v" && $0.dropFirst().first?.isNumber == true) }

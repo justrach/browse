@@ -17,6 +17,12 @@ From macOS 27, Chrome, Brave and Edge (and Firefox) keep their folders to themse
 
 From Safari, use Safari's File › Export Browsing Data to File… and choose the zip it makes. Its passwords file is unencrypted, so delete the zip afterwards.
 
+## CodeGraff updates
+
+**Update CodeGraff with browse** is off by default. When you turn it on, Browse checks GitHub for the latest stable release of the standalone `graff` command it uses in `~/.local/bin` or `~/bin`. It verifies the download checksum, Developer ID and version before replacing the command. Custom paths, links and package manager installs stay under their own update process.
+
+Browse asks the installed CodeGraff Mac app to check for and apply its own updates. Both checks run again after each Browse update. They do not send your chats, open pages or account details.
+
 ## NanoAttention and dictation
 
 Both options start off. When you enable **NanoAttention**, Browse asks the CodeGraff app which local models are available. When you select one and send a message, Browse creates a new CodeGraff chat titled **Browse** on this Mac. It includes your message, up to 12,000 characters of recent conversation and the page context included in the composer. That chat uses CodeGraff’s permissions, history and sync settings. Deleting a conversation in Browse leaves the CodeGraff copies in place. If the selected model becomes unavailable, Browse stops the request. Choosing a different model can send recent conversation text to that provider on your next turn.

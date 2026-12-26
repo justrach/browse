@@ -446,7 +446,7 @@ struct AgentColumn: View {
                     .help("Keep a separate conversation and draft per tab, or share one conversation as you browse")
                 }
             }
-            if full || agent.asking != nil || !agent.phase.words.isEmpty {
+            if agent.taskState.signIn == nil && (full || agent.asking != nil || !agent.phase.words.isEmpty) {
                 HStack(spacing: 5) {
                     if full {
                         PulseDot(color: light, size: 5, active: agent.phase == .starting || agent.phase == .working)

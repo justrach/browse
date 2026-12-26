@@ -54,8 +54,7 @@ final class Agent: ObservableObject {
         case starting
         case ready
         case working
-        /// graff is there but has nobody signed in.
-        case signedOut
+        case signedOut(AgentSignIn)
         /// No graff anywhere Search looked.
         case missing
         case broken(String)
@@ -812,7 +811,14 @@ final class Agent: ObservableObject {
     /// A stopped conversation must not be revived by a page read or a
     /// graff lookup that finishes after shutdown (or a later restart).
     private var generation = UUID()
-    enum Outcome: Equatable { case finished, stopped, interrupted(String) }
+    enum Outcome: Equatable {
+        case finished, stopped, interrupted(String), signIn(AgentSignIn)
+
+        var signInTarget: AgentSignIn? {
+            if case .signIn(let target) = self { return target }
+            return nil
+        }
+    }
     @Published private(set) var outcome: Outcome?
     /// Whether the page you are on goes with the next message.
     @Published var withPage = true
@@ -1121,7 +1127,7 @@ final class Agent: ObservableObject {
     }
 
     private var betweenTurns: Bool {
-        !prompting && readingPrompts == 0 && phase != .working && held == nil
+        !prompting && readingPrompts == 0 && phase != .working && held == nil && chatGPTLogin == nil
             && asking == nil && queue.isEmpty && composer.editingQueueID == nil && !browserChat.on
     }
 
@@ -1303,6 +1309,7 @@ final class Agent: ObservableObject {
         keep()
         shutDown()
         nanoModel = id
+        if outcome?.signInTarget != nil { outcome = nil }
         effort = nil
         context = nil
         stumble = nil
@@ -1353,6 +1360,7 @@ final class Agent: ObservableObject {
     /// Parks the currently active idle worker into `AgentEngine`'s warm pool
     /// instead of killing it, so switching back to it takes 0 ms.
     private func parkCurrentWorker() {
+        cancelSignIn()
         flushFlow()
         generation = UUID()
         replaying = false
@@ -1455,6 +1463,10 @@ final class Agent: ObservableObject {
         prefs.agentBackend = next.rawValue
         keep()
         parkCurrentWorker()
+        if outcome?.signInTarget != nil {
+            outcome = nil
+            stumble = nil
+        }
         backend = next
         model = nil
         models = []
@@ -1475,10 +1487,18 @@ final class Agent: ObservableObject {
     struct Failure: Error {
         let code: Int
         let message: String
+        var signIn: AgentSignIn? = nil
+    }
+
+    private func failure(code: Int, message: String, data: [String: Any]? = nil) -> Failure {
+        let selected = model?.provider ?? prefs.agentModel.split(separator: "/").first.map(String.init)
+        let target = backend == .graff
+            ? AgentSignIn.resolve(message: message, data: data, provider: selected) : nil
+        return Failure(code: code, message: message, signIn: target)
     }
 
     var canSend: Bool {
-        guard prefs.usesAgent, !waitingForTab else { return false }
+        guard prefs.usesAgent, !waitingForTab, chatGPTLogin == nil else { return false }
         guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingImages.isEmpty else { return false }
         if asking?.isQuestion == true { return true }
         switch phase {
@@ -1503,7 +1523,7 @@ final class Agent: ObservableObject {
     /// Pages are only attached from the native composer; browser tools remain
     /// available when the remote message explicitly asks to use them.
     func sendFromBrowser(_ text: String) -> Bool {
-        guard prefs.usesAgent, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard prefs.usesAgent, chatGPTLogin == nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               text.utf8.count < 40_000 else { return false }
         switch phase {
         case .ready, .asleep, .working: break
@@ -1534,7 +1554,7 @@ final class Agent: ObservableObject {
     /// conversation stays on screen and its session is picked up again
     /// with the next message (see idleLimit).
     func rest() {
-        guard pipe != nil, phase == .ready, asking == nil, !prompting else { return }
+        guard pipe != nil, phase == .ready, asking == nil, !prompting, chatGPTLogin == nil else { return }
         let carried = session
         keep()
         shutDown()
@@ -1561,6 +1581,7 @@ final class Agent: ObservableObject {
     /// graff afresh: after signing in, after it stopped, after the path to
     /// it changed.
     func restart() {
+        if outcome?.signInTarget == .codeGraff { reconnect(); return }
         shutDown()
         start()
     }
@@ -1570,6 +1591,11 @@ final class Agent: ObservableObject {
     /// Nothing queued is replayed until the person sends another message.
     func reconnect() {
         if phase == .missing { AgentEngine.shared.invalidateBinaries() }
+        let signingBackIn = taskState.signIn != nil
+        if signingBackIn {
+            stumble = nil
+            outcome = nil
+        }
         let carried = lost == nil ? (session ?? chats.all.first(where: { $0.id == chatID })?.session) : nil
         keep()
         queueHeld = true
@@ -1578,12 +1604,13 @@ final class Agent: ObservableObject {
         resuming = carried
         lost = carried == nil ? Agent.transcript(entries) : nil
         stumble = nil
-        outcome = .stopped
+        outcome = signingBackIn ? nil : .stopped
         start()
     }
 
     /// Turned off in Settings, or about to be started afresh.
     func shutDown() {
+        cancelSignIn()
         nanoRequest?.cancel()
         nanoRequest = nil
         flushFlow()
@@ -1697,7 +1724,14 @@ final class Agent: ObservableObject {
         entries = chat?.entries ?? []
         nanoModel = chat?.nanoModel
         chatID = chat?.id
-        outcome = chat?.failed.map(Outcome.interrupted)
+        outcome = chat?.failed.map { message in
+            if backend == .graff, nanoModel == nil {
+                let saved = chat?.signInTarget.flatMap(AgentSignIn.init(rawValue:))
+                if let saved { return .signIn(saved) }
+                if AgentSignIn.resolve(message: message) == .chatGPT { return .signIn(.chatGPT) }
+            }
+            return .interrupted(message)
+        }
         queue = []
         queueHeld = false
         composer.editingQueueID = nil
@@ -1720,6 +1754,7 @@ final class Agent: ObservableObject {
         // Only when something changed: leaving a chat as it was mustn't
         // make it the newest.
         if let before, before.entries == entries, before.failed == stumble,
+           before.signInTarget == outcome?.signInTarget?.rawValue,
            before.session == savedSession { return }
         chats.keep(Chat(
             id: chatID,
@@ -1730,6 +1765,7 @@ final class Agent: ObservableObject {
             updated: Date(),
             entries: entries,
             failed: stumble,
+            signInTarget: outcome?.signInTarget?.rawValue,
             named: before?.named,
             pinned: before?.pinned,
             nanoModel: nanoModel
@@ -1775,6 +1811,11 @@ final class Agent: ObservableObject {
             }
         }
         guard model != self.model else { return }
+        if outcome?.signInTarget != nil {
+            cancelSignIn()
+            outcome = nil
+            stumble = nil
+        }
         var recent = Store.settings.stringArray(forKey: "agent.recent") ?? []
         if let leaving = self.model?.id { recent.removeAll { $0 == leaving }; recent.insert(leaving, at: 0) }
         recent.removeAll { $0 == model.id }
@@ -1991,7 +2032,7 @@ final class Agent: ObservableObject {
                 switch result {
                 case .success(let value): self.opened(carried, value)
                 case .failure(let failure):
-                    if Agent.wantsSignIn(failure) {
+                    if failure.signIn != nil {
                         self.stumbled(failure)
                     } else {
                         // A fresh session, told what was said in the old one.
@@ -2337,8 +2378,8 @@ final class Agent: ObservableObject {
     }
 
     private func stumbled(_ failure: Failure) {
-        if Agent.wantsSignIn(failure) {
-            phase = .signedOut
+        if let target = failure.signIn {
+            phase = .signedOut(target)
             held = nil
             return
         }
@@ -2353,19 +2394,61 @@ final class Agent: ObservableObject {
         prompting = false
         replaying = false
         let why = said.isEmpty ? "graff stopped (status \(status))." : said
-        fail(Failure(code: Int(status), message: why))
-        if phase == .signedOut || phase == .missing { return }
-        phase = Agent.wantsSignIn(Failure(code: 0, message: why)) ? .signedOut : .broken(why)
+        let error = failure(code: Int(status), message: why)
+        fail(error)
+        if case .signedOut = phase { return }
+        if phase == .missing { return }
+        stumbled(error)
         stumble = why
         keep()
     }
 
-    /// Signed in to Codegraff from here, as `graff login` does — the page
-    /// to approve it opens as a tab, and graff starts again once it's done
-    /// (see Account.swift).
+    // The sign-in page can open in a new Browse tab. Keep the original
+    // conversation alive until graff finishes handling the callback.
+    @Published private(set) var chatGPTLogin: Process? {
+        didSet { if chatGPTLogin == nil { retryTabSwitch() } }
+    }
+    @Published private(set) var loginFailed = false
+
     func signIn() {
-        guard let browser = AgentTools.shared.browser else { return }
-        CodegraffAccount.shared.signIn(show: { browser.open($0, foreground: true) }, done: { browser.signedIn() })
+        guard let target = taskState.signIn else { return }
+        switch target {
+        case .codeGraff:
+            guard let browser = AgentTools.shared.browser else { return }
+            CodegraffAccount.shared.signIn(show: { browser.open($0, foreground: true) }, done: { browser.signedIn() })
+        case .chatGPT:
+            guard backend == .graff, let program, chatGPTLogin == nil else { return }
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = program
+            process.arguments = ["login", "chatgpt-new"]
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            do { try process.run() } catch {
+                loginFailed = true
+                return
+            }
+            loginFailed = false
+            chatGPTLogin = process
+            Task { [weak self] in
+                let confirmed = await Task.detached {
+                    AgentSignIn.confirmedChatGPTLogin(process, output: output.fileHandleForReading)
+                }.value
+                guard let self, self.chatGPTLogin === process else { return }
+                self.chatGPTLogin = nil
+                guard confirmed else { self.loginFailed = true; return }
+                self.reconnect()
+            }
+        }
+    }
+
+    func cancelSignIn() {
+        if let process = chatGPTLogin {
+            chatGPTLogin = nil
+            if process.isRunning { process.terminate() }
+        }
+        if loginFailed { loginFailed = false }
     }
 
     /// `graff login`, in Terminal, for the providers graff signs in to
@@ -2436,7 +2519,7 @@ final class Agent: ObservableObject {
             commitQueueEdit()
             return
         }
-        guard prefs.usesAgent, !waitingForTab else { return }
+        guard prefs.usesAgent, !waitingForTab, chatGPTLogin == nil else { return }
         if phase == .asleep || phase == .starting {
             guard readingPrompts == 0, held == nil else { return }
         }
@@ -2506,7 +2589,7 @@ final class Agent: ObservableObject {
     /// currently has typed in the composer.
     func resend(_ text: String, page tab: Tab?, frontend: Bool = false, target: FrontendTarget? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, prefs.usesAgent, !waitingForTab, phase != .working,
+        guard !trimmed.isEmpty, prefs.usesAgent, !waitingForTab, chatGPTLogin == nil, phase != .working,
               !prompting, held == nil, readingPrompts == 0 else { return }
         if ComparisonPages.criteria(in: trimmed) != nil {
             guard draft.isEmpty else {
@@ -2718,12 +2801,13 @@ final class Agent: ObservableObject {
                 self.outcome = reason == "end_turn" ? .finished : .stopped
             case .failure(let failure):
                 self.settle(false)
-                if failure.code != -1 { self.outcome = .interrupted(failure.message) }
                 self.queueHeld = !self.queue.isEmpty
-                if Agent.wantsSignIn(failure) {
-                    self.phase = .signedOut
-                    self.stumble = failure.message
+                if let target = failure.signIn {
+                    self.phase = .signedOut(target)
+                    self.outcome = .signIn(target)
+                    self.stumble = target.title
                 } else if failure.code != -1 {
+                    self.outcome = .interrupted(failure.message)
                     self.entries.append(Entry(kind: .note, text: failure.message))
                     self.stumble = failure.message
                 }
@@ -3004,7 +3088,9 @@ final class Agent: ObservableObject {
             updated(update)
         } else if let id = Agent.number(id), let answer = waiting.removeValue(forKey: id) {
             if let error = message["error"] as? [String: Any] {
-                answer(.failure(Failure(code: Agent.number(error["code"]) ?? 0, message: error["message"] as? String ?? "graff refused")))
+                answer(.failure(failure(code: Agent.number(error["code"]) ?? 0,
+                                        message: error["message"] as? String ?? "graff refused",
+                                        data: error["data"] as? [String: Any])))
             } else {
                 answer(.success(message["result"] ?? NSNull()))
             }
@@ -3340,13 +3426,6 @@ final class Agent: ObservableObject {
         let url = Store.folder.appendingPathComponent("Agent", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
-    }
-
-    /// graff's "Authentication required: run `graff login`", however it
-    /// arrives. By the words: graff uses the same code for other refusals.
-    private static func wantsSignIn(_ failure: Failure) -> Bool {
-        failure.message.localizedCaseInsensitiveContains("authentication required")
-            || failure.message.localizedCaseInsensitiveContains("graff login")
     }
 
     /// An id or a code, whether it came as a number or as a string.

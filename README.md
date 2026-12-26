@@ -34,6 +34,8 @@ Open graff with **⌘;**, or press **.** while reading to ask beside the page. Y
 
 It needs [the CodeGraff app](https://github.com/justrach/codegraff) and a CodeGraff account. You can switch it off in Settings › Agent.
 
+To keep both installs current, enable **Settings › About › Update CodeGraff with browse**. Browse checks the installed Mac app and standalone `graff` command when you enable it and with each new Browse build. **Update now** runs the same check on demand. Running chats stay open. Restart CodeGraff when convenient to use an updated app.
+
 Open **… › MCP tools** in the sidebar to check the built-in browser tools or add a server to graff. Choose **CodeGraff** to pair directly on this Mac. See [Connected apps](docs/connected-apps.md) for setup and permissions for CodeGraff, Codex, Claude Code and other MCP clients.
 
 ### Local models and dictation

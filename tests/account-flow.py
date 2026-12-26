@@ -102,11 +102,12 @@ def run_checks():
             until(lambda: sock.exists())
             ask("ui", agent=True)
             until(lambda: ask("probe")["agent"]["phase"] == "Signed out")
+            assert ask("probe")["agent"]["signInTarget"] == "codeGraff"
             ask("agent-context", draft="Keep this question through setup")
 
             # Repeated sign-in cancels the old attempt; its completion must
             # leave the latest code visible, and cancellation must stay put.
-            ask("ui", signin=True)
+            ask("ui", agentSignIn=True)
             until(lambda: ask("probe")["account"]["phase"] == "waiting")
             ask("ui", signin=True)
             until(lambda: state["starts"] == 2)

@@ -141,7 +141,7 @@ struct ProviderModelMenu: View {
 
     private var emptyMessage: String {
         if phase == .starting || phase == .asleep { return "Loading models…" }
-        if phase == .signedOut { return "Sign in to see models" }
+        if case .signedOut(let target) = phase { return target.title }
         if phase == .missing { return "Agent unavailable" }
         return filtering ? "No matching models" : "No models available"
     }
