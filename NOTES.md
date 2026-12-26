@@ -1,3 +1,5 @@
+Open interactive HTML previews from chat, including saved conversations. Earlier previews stay with their replies, grouped citations link to each source, and source pages line up neatly beside your chat. Follow a link inside a preview after checking its address.
+
 Open links and citations beside your chat without losing your place or your draft. In smaller windows, use Back to chat or press Escape to return. Choose Keep in tabs to save a page in the background.
 
 When your ChatGPT session expires, Browse opens ChatGPT sign-in and reconnects your conversation without resending your message. Turn on Update CodeGraff with browse in Settings › About to update the installed Mac app and supported standalone graff command with each Browse release.

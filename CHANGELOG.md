@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.17.3 — 26 December 2026
+
 ### Fixed
 
 - Open interactive HTML artifacts directly from a chat link or the preview under the answer, including in saved conversations.
