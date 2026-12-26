@@ -45,6 +45,10 @@ On Apple silicon, [download the CodeGraff Mac app](https://github.com/justrach/n
 - **NanoAttention**. In CodeGraff, open **Settings › Agents › NanoAttention**, download a supported model and start it. Keep CodeGraff open. In Browse, choose **NanoAttention** in the model picker. Each message creates a CodeGraff chat using the selected local model. CodeGraff’s permissions and sync settings apply. This route accepts text and page excerpts. If the model stops, Browse asks you to restart it.
 - **On-device dictation**. Download a speech model in CodeGraff’s dictation settings. Click the mic in Ask or chat, speak, then press Return or click Stop. Review the draft before sending. Escape discards the recording. Dictation works with any chat model.
 
+### Open a saved preview
+
+When graff creates an interactive HTML page in a regular chat, click **Open preview** under the answer or follow its link. This works with the default settings. Reopen it from that chat while the file is still on this Mac. The preview runs locally with external resources blocked. Click a web link and check the address before choosing **Open link**.
+
 ### Build a frontend
 
 For an inline preview, enable **Settings › Agent › Frontend previews**, press Tab on a new tab, describe the page and select **Design** before sending. Design applies to one message. You can then chat normally or choose **Design** again to revise the page. Expand the result to try it at a larger size, or choose **Edit** to work beside the chat. A saved conversation waits for you to choose **Show visual** before running the page.

@@ -1678,22 +1678,25 @@ private struct Turn: Identifiable, Equatable {
     var work: [Agent.Entry] = []
     var answer: [Agent.Entry] = []
 
-    /// The answer is what it said last, after the last thing it did; all
-    /// that came before is work. While a reply is still coming it is the
-    /// answer, and moves into the work if graff goes on to do something.
+    /// Page titles, plans and thoughts can arrive after the answer. Keep
+    /// them in the activity list without folding away the reply. A saved
+    /// preview may also follow the text that introduces it.
     static func split(_ entries: [Agent.Entry]) -> [Turn] {
         var turns: [Turn] = []
         var said: [Agent.Entry] = []
         var asked: Agent.Entry?
         func close() {
             guard asked != nil || !said.isEmpty else { return }
-            let tail = said.reversed().prefix { $0.kind == .reply || $0.kind == .note }.count
-            turns.append(Turn(
-                id: asked?.id ?? said.first?.id ?? UUID(),
-                you: asked,
-                work: Array(said.dropLast(tail)),
-                answer: Array(said.suffix(tail))
-            ))
+            let boundary = said.lastIndex { $0.kind == .tool && $0.artifact == nil } ?? -1
+            var turn = Turn(id: asked?.id ?? said.first?.id ?? UUID(), you: asked)
+            for (index, entry) in said.enumerated() {
+                if index > boundary && (entry.kind == .reply || entry.kind == .note) {
+                    turn.answer.append(entry)
+                } else {
+                    turn.work.append(entry)
+                }
+            }
+            turns.append(turn)
         }
         for entry in entries {
             if entry.kind == .you {
@@ -1728,6 +1731,12 @@ private struct Turn: Identifiable, Equatable {
         case let (nil, b?): return b
         case (nil, nil): return nil
         }
+    }
+}
+
+extension AgentColumn {
+    static func visibleReplies(in entries: [Agent.Entry]) -> [String] {
+        Turn.split(entries).flatMap { $0.answer.compactMap { $0.kind == .reply ? $0.text : nil } }
     }
 }
 

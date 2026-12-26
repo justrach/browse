@@ -865,6 +865,9 @@ final class Agent: ObservableObject {
     private var held: [[String: Any]]?
     /// True from a prompt going out until its answer comes back.
     private var prompting = false
+    /// A tool ID can start over at call-1 on each prompt. Track the row
+    /// for this turn, even across an answer to a mid-turn question.
+    private var turnTools: [String: UUID] = [:]
     /// Whether this session has been told where it is. Once is enough.
     private var introduced = false
 
@@ -2773,6 +2776,7 @@ final class Agent: ObservableObject {
         }
         phase = .working
         prompting = true
+        turnTools.removeAll()
         var blocks = blocks
         if let lost, nanoModel == nil {
             self.lost = nil
@@ -3030,6 +3034,7 @@ final class Agent: ObservableObject {
 
     /// The turn is over: anything still spinning has finished, or never will.
     private func settle(_ finished: Bool) {
+        turnTools.removeAll()
         for index in entries.indices where entries[index].kind == .tool
             && (entries[index].status == "pending" || entries[index].status == "in_progress") {
             entries[index].status = finished ? "completed" : "failed"
@@ -3126,7 +3131,7 @@ final class Agent: ObservableObject {
             let status = update["status"] as? String ?? "pending"
             let act = update["kind"] as? String ?? ""
             let index: Int
-            if !key.isEmpty, let found = entries.lastIndex(where: { $0.kind == .tool && $0.key == key }) {
+            if !key.isEmpty, let id = turnTools[key], let found = entries.lastIndex(where: { $0.id == id }) {
                 index = found
                 entries[index].text = title
                 entries[index].status = status
@@ -3134,12 +3139,13 @@ final class Agent: ObservableObject {
             } else {
                 entries.append(Entry(kind: .tool, text: title, key: key, status: status, act: act))
                 index = entries.count - 1
+                turnTools[key] = entries[index].id
             }
             entries[index].step = Steps.typed(update)
             took(update, into: index)
         case "tool_call_update":
             let key = update["toolCallId"] as? String ?? ""
-            guard let index = entries.lastIndex(where: { $0.kind == .tool && $0.key == key }) else { return }
+            guard let id = turnTools[key], let index = entries.lastIndex(where: { $0.id == id }) else { return }
             entries[index].until = Date()
             if let status = update["status"] as? String { entries[index].status = status }
             if let title = update["title"] as? String, !title.isEmpty { entries[index].text = title }
@@ -3263,6 +3269,7 @@ final class Agent: ObservableObject {
     /// column drawing it as it would a turn at work. Test runs only.
     func rehearse(asking: String) {
         guard Store.testing else { return }
+        turnTools.removeAll()
         entries.append(Entry(kind: .you, text: asking))
         outcome = nil
         before = phase
@@ -3409,8 +3416,9 @@ final class Agent: ObservableObject {
         read the supporting passage, link to a short exact quote using a percent-encoded text \
         fragment, e.g. [Guide](https://example.org/guide#:~:text=ships%20in%20two%20days). \
         Only quote public page text, never user input, secrets or private data. If there is no \
-        exact match use a normal source link. After render_html succeeds, Browse shows a clickable \
-        preview in the conversation. Leave it there unless asked to open a separate tab.
+        exact match use a normal source link. For render_html, use a self-contained page with a title, \
+        inline styles, scripts and data. External resources are blocked. Use ordinary HTTPS links for \
+        sources. Browse shows the saved preview in the conversation. Leave it there unless asked to open a separate tab.
         """
         if AgentTools.harnessAvailable {
             text += " The local CodeGraff app was detected. If its MCP tools (`harness`, mcp__harness__*) are available, use them when the user asks to inspect or coordinate with CodeGraff app chats, projects, devices, rooms, or bots."

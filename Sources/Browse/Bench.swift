@@ -598,6 +598,7 @@ final class Bench {
                     "full": browser.agentFull,
                     "frontend": browser.agent.frontend != nil,
                     "artifacts": browser.agent.entries.compactMap { $0.artifact?.id },
+                    "visibleReplies": AgentColumn.visibleReplies(in: browser.agent.entries),
                     "requestsPage": browser.agent.requestsPage,
                     "streamingPage": browser.agent.streamingPage,
                     "nanoModels": browser.agent.nanoModels,

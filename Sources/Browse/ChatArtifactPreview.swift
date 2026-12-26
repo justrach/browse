@@ -51,6 +51,38 @@ struct ChatArtifactButton: View {
     }
 }
 
+/// All generated pages ask in native controls before visiting a site.
+/// Keep the document mounted so Cancel preserves filters and form state.
+struct PreviewToolbar<Content: View>: View {
+    @Binding var link: URL?
+    let visit: (URL) -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if let url = link {
+            HStack(spacing: 8) {
+                Image(systemName: "globe").foregroundStyle(Palette.muted)
+                Text(verbatim: url.absoluteString)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(url.absoluteString)
+                Spacer(minLength: 0)
+                Button("Cancel") { link = nil }
+                    .keyboardShortcut(.cancelAction)
+                Button("Open link") {
+                    link = nil
+                    visit(url)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .font(.system(size: 12.5))
+            .padding(.horizontal, 12)
+        } else {
+            content()
+        }
+    }
+}
+
 /// The same sheet works in the sidebar and in a full-page conversation.
 /// Keep the preview independent of the current tab and any design in progress.
 struct ChatArtifactPreview: View {
@@ -64,22 +96,11 @@ struct ChatArtifactPreview: View {
     var body: some View {
         let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1024, height: 800)
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                if let link {
-                    Image(systemName: "globe").foregroundStyle(Palette.muted)
-                    Text(verbatim: link.absoluteString)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(link.absoluteString)
-                    Spacer()
-                    Button("Cancel") { self.link = nil }
-                        .keyboardShortcut(.cancelAction)
-                    Button("Open link") {
-                        dismiss()
-                        visit(link)
-                    }
-                    .buttonStyle(.borderedProminent)
-                } else {
+            PreviewToolbar(link: $link, visit: { url in
+                dismiss()
+                visit(url)
+            }) {
+                HStack(spacing: 8) {
                     Image(systemName: "doc.richtext").foregroundStyle(Palette.muted)
                     Text(verbatim: html.flatMap(FrontendDocument.title(in:)) ?? "HTML preview")
                         .lineLimit(1)
@@ -88,8 +109,8 @@ struct ChatArtifactPreview: View {
                     Button("Done") { dismiss() }
                         .keyboardShortcut(.cancelAction)
                 }
+                .padding(.horizontal, 16)
             }
-            .padding(.horizontal, 16)
             .frame(height: Metrics.chatHeader)
             .overlay(alignment: .bottom) { Palette.hairline.frame(height: 1) }
             if let html {
