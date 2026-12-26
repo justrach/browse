@@ -437,30 +437,58 @@ def check_frontend(ask, until, prompts):
     guides = send("Make interactive guides", building=False)
     expected = [key * 32 for key in "abc"]
     assert guides["artifacts"] == expected and not guides["frontend"]
+    assert guides["full"] and guides["inlineArtifact"] == expected[-1], "A failed tool displaced the last saved guide"
     guides = send("Make another guide", building=False)
     expected.append("e" * 32)
     assert guides["artifacts"] == expected
+    assert guides["full"] and guides["inlineArtifact"] == expected[-1], "The follow-up should replace the inline guide"
     assert guides["visibleReplies"][-1] == "The new guide is ready."
     ask("agent-context", frontends=True)
 
-    # Only explicit preview requests survive in the chat history. A new
-    # conversation starts clean, and resuming a chat doesn't run its code.
+    # New conversations start clean. A restored chat shows its latest
+    # saved guide, while the separate design editor stays closed.
     previous = state()["chatID"]
     before = len(prompts())
     ask("ui", chat="none")
     until(lambda: state()["phase"] == "")
-    assert not state()["frontend"] and not state()["artifacts"]
+    empty = state()
+    assert empty["full"] and not empty["frontend"] and not empty["artifacts"] and not empty["inlineArtifact"]
     ask("agent-context", action="frontend")
     assert state()["frontend"] and not state()["frontendHTML"]
     ask("ui", chat="0")
     until(lambda: state()["chatID"] == previous and state()["phase"] == "")
     guides = state()
     assert not guides["frontend"] and guides["artifacts"] == expected
+    assert guides["full"] and guides["inlineArtifact"] == expected[-1]
     assert guides["visibleReplies"][-1] == "The new guide is ready."
+    # Measure the real WebKit surface at laptop width. Escape should return
+    # to the same instance, with no second request or change to the draft.
+    ask("resize", width=1200.0, height=800.0, steps=2)
+    ask("agent-context", draft="Keep my filter")
+    until(lambda: ask("probe").get("previewFrame", [0, 0, 0])[2] >= 800)
+    time.sleep(0.35)
+    inline = ask("probe")
+    x, y, width, height = inline["previewFrame"]
+    assert 800 <= width <= 850 and height >= 350, inline["previewFrame"]
+    ask("hit", x=x + width - 20, y=y + 20, click=True)
+    until(lambda: ask("probe").get("previewFrame", [0, 0, 0])[2] >= 960)
+    expanded = ask("probe")
+    assert expanded["previewInstance"] == inline["previewInstance"]
+    ask("press", code=7, chars="x")
+    ask("press", code=53, chars="\x1b")
+    until(lambda: abs(ask("probe").get("previewFrame", [0, 0, 0])[2] - width) <= 1)
+    closed = ask("probe")
+    assert closed["previewInstance"] == inline["previewInstance"]
+    assert closed["agent"]["draft"] == "Keep my filter" and len(prompts()) == before
+    ask("agent-context", draft="")
     ask("agent-context", action="frontend")
-    assert state()["frontendHTML"] == poster["frontendHTML"] and len(prompts()) == before
+    design = state()
+    assert design["frontendHTML"] == poster["frontendHTML"] and len(prompts()) == before
+    assert design["full"] and design["frontend"] and not design["inlineArtifact"], "The design takes the preview slot"
     ask("agent-context", frontends=False)
+    assert state()["inlineArtifact"] == expected[-1]
     ask("ui", agentfull=False)
+    assert not state()["inlineArtifact"], "The sidebar keeps compact preview buttons"
 
 
 def check_chat_links(ask, until, prompts, origin):
@@ -1312,6 +1340,8 @@ def run_checks():
             checks.append("A new chat starts empty and restoring a frontend needs an explicit preview action")
             checks.append("HTML artifacts survive chat restoration once per completed tool, including legacy results")
             checks.append("Reused tool IDs and late plans preserve both guide turns and the last answer on reopen")
+            checks.append("Full chats show the latest successful guide inline, clear it for designs and restore it on return")
+            checks.append("Expand and Escape keep the same WebKit page and protect the draft at laptop width")
             checks.append("Opening, dismissing and keeping sources preserves the full chat and its per-tab draft")
             checks.append("Sleeping mentions preserve the draft and all attachments until the tab is opened")
             checks.append("Queued mentions wait for a sleeping page and include it once when resumed")

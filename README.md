@@ -45,9 +45,31 @@ On Apple silicon, [download the CodeGraff Mac app](https://github.com/justrach/n
 - **NanoAttention**. In CodeGraff, open **Settings › Agents › NanoAttention**, download a supported model and start it. Keep CodeGraff open. In Browse, choose **NanoAttention** in the model picker. Each message creates a CodeGraff chat using the selected local model. CodeGraff’s permissions and sync settings apply. This route accepts text and page excerpts. If the model stops, Browse asks you to restart it.
 - **On-device dictation**. Download a speech model in CodeGraff’s dictation settings. Click the mic in Ask or chat, speak, then press Return or click Stop. Review the draft before sending. Escape discards the recording. Dictation works with any chat model.
 
+### Return to a project
+
+Click a chat title or right-click a conversation and choose **Move to Project › New Project**. Give the project a name, then use **All projects** in the sidebar to filter your conversations. A branch stays in the same project. Projects group chats locally and don't add anything to a prompt.
+
+Choose **Mark as Unread** to leave yourself a reminder. Opening the conversation clears its dot. **Archive Chat** takes a conversation out of recent chats. Find it under **Archived**, where you can still search and read it. Choose **Restore to Chats** or send a follow-up to bring it back.
+
+### Reuse a prompt
+
+On a new tab, open **Work** to compare contract renewals, review a budget or shortlist vendors. You can also type `$law`, `$finance` or `$vendor` in a chat and choose the suggestion. Review the draft and attach the documents you want to compare before sending.
+
+To keep your own prompts, enable **Settings › Agent › Task library**. Hover over a question you sent, click its bookmark, then review the name and text. The task saves only the words. Type `$` to insert a saved task in another chat.
+
+### Schedule a recurring brief
+
+Enable **Settings › Agent › Task library**, then open **Tasks › Task library** on a new tab. Save a prompt and click **Schedule** on its card. Review the text and choose daily, weekdays or a day of the week. Click the next run time to change or stop it. Editing the saved instructions clears the schedule.
+
+Browse runs one brief at a time while open with Agent and Task library enabled. A missed schedule runs once when Browse next has a chance. Find the result in **Unread** under **Scheduled briefs**. Failed runs appear there too.
+
+Each run passes the saved text as a command-line argument to a fresh graff process using its default model. Keep secrets out of the text. Usage may cost credits. Provider-hosted search depends on your model. The run has no access to open tabs, attachments or local tools.
+
 ### Open a saved preview
 
-When graff creates an interactive HTML page in a regular chat, click **Open preview** under the answer or follow its link. This works with the default settings. Reopen it from that chat while the file is still on this Mac. The preview runs locally with external resources blocked. Click a web link and check the address before choosing **Open link**.
+In a full-page chat, the latest interactive HTML page from graff appears in the reply. Use it there or click the arrows at the top right to expand it. Press Escape to return with your selections intact. Earlier versions and sidebar chats have an **Open preview** button. Saved previews need the original file on this Mac.
+
+The preview runs locally with external resources blocked. Click a web link and check the address before choosing **Open link**.
 
 ### Build a frontend
 

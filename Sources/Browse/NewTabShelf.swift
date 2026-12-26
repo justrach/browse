@@ -8,9 +8,10 @@ struct NewTabShelf: View {
     let width: CGFloat
     let height: CGFloat
 
-    @State private var showingTasks: Bool
+    private enum Shelf { case chats, tasks, work }
+    @State private var shelf: Shelf
     @State private var library = false
-    @State private var renaming: Chat?
+    @State private var naming: ChatNamePrompt?
     @Namespace private var sectionPill
 
     init(browser: Browser, chats: Chats, width: CGFloat, height: CGFloat) {
@@ -19,15 +20,17 @@ struct NewTabShelf: View {
         self.tasks = AgentTasks.shared
         self.width = width
         self.height = height
-        _showingTasks = State(initialValue: chats.all.isEmpty)
+        _shelf = State(initialValue: chats.ordered.isEmpty ? .tasks : .chats)
     }
 
     var body: some View {
+        let showingTasks = shelf != .chats
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 6) {
-                section("Chats", tasks: false)
-                section(browser.prefs.agentTasks ? "Tasks" : "Starters", tasks: true)
-                Spacer()
+                section("Chats", .chats)
+                section(browser.prefs.agentTasks ? "Tasks" : "Starters", .tasks)
+                section("Work", .work)
+                Spacer(minLength: 0)
                 if showingTasks ? browser.prefs.agentTasks : !chats.all.isEmpty {
                     Button {
                         if showingTasks { library = true }
@@ -45,34 +48,34 @@ struct NewTabShelf: View {
                 }
             }
             .frame(height: 28)
-            .animation(Motion.reduced ? nil : Motion.glide, value: showingTasks)
+            .animation(Motion.reduced ? nil : Motion.glide, value: shelf)
             ZStack {
-                if !showingTasks && chats.all.isEmpty {
-                    Text("Your chats will appear here.")
+                if !showingTasks && chats.ordered.isEmpty {
+                    Text(chats.all.isEmpty ? "Your chats will appear here." : "Find archived conversations in All chats.")
                         .font(.system(size: 13))
                         .foregroundStyle(Palette.muted)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     cards
-                        .id(showingTasks)
+                        .id(shelf)
                         .transition(Motion.reduced ? .opacity : .asymmetric(
                             insertion: .opacity.combined(with: .offset(x: showingTasks ? 9 : -9)),
                             removal: .opacity
                         ))
                 }
             }
-            .animation(Motion.settle, value: showingTasks)
+            .animation(Motion.settle, value: shelf)
         }
         .frame(width: width, height: height)
-        .modifier(ChatRenamer(chats: chats, chat: $renaming))
+        .modifier(ChatNaming(chats: chats, prompt: $naming))
         .sheet(isPresented: $library) {
             AgentTaskLibrary(agent: browser.agent, tasks: tasks, focus: browser.takeStage)
         }
     }
 
-    private func section(_ title: String, tasks: Bool) -> some View {
-        let selected = tasks == showingTasks
-        return Button { showingTasks = tasks } label: {
+    private func section(_ title: String, _ item: Shelf) -> some View {
+        let selected = shelf == item
+        return Button { shelf = item } label: {
             Text(title)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(selected ? Palette.ink : Palette.muted)
@@ -97,7 +100,17 @@ struct NewTabShelf: View {
         let cardHeight = height - 44
         return ScrollView(.horizontal) {
             HStack(spacing: 16) {
-                if showingTasks {
+                if shelf == .work {
+                    ForEach(AgentTask.workStarters) { starter in
+                        ShelfCard(caption: starter.field, icon: starter.icon, title: starter.title,
+                                  preview: starter.detail, compact: height < 240) {
+                            browser.openNewTabDraft(starter.prompt)
+                        }
+                        .frame(width: cardWidth, height: cardHeight)
+                        .accessibilityHint("Add to an editable draft")
+                        .help("Add to draft")
+                    }
+                } else if shelf == .tasks {
                     let saved = browser.prefs.agentTasks ? tasks.all : []
                     ForEach((saved + AgentTask.examples).prefix(3)) { task in
                         ShelfCard(caption: saved.contains(task) ? "Saved task" : "Starter",
@@ -111,6 +124,7 @@ struct NewTabShelf: View {
                 } else {
                     ForEach(chats.ordered.prefix(3)) { chat in
                         ShelfCard(caption: When.said(chat.updated), pinned: chat.isPinned,
+                                  unread: chat.isUnread, project: chat.project,
                                   title: chat.title.isEmpty ? "Untitled" : chat.title,
                                   preview: chat.failed ?? Self.preview(chat.gist), compact: height < 205,
                                   failed: chat.failed != nil) {
@@ -118,7 +132,7 @@ struct NewTabShelf: View {
                         }
                         .frame(width: cardWidth, height: cardHeight)
                         .contextMenu {
-                            ChatMenu(chat: chat, agent: browser.agent) { renaming = chat }
+                            ChatMenu(chat: chat, agent: browser.agent, naming: $naming)
                         }
                         .accessibilityHint("Resume conversation")
                         .help(chat.title)
@@ -144,7 +158,10 @@ struct NewTabShelf: View {
 
 private struct ShelfCard: View {
     let caption: String
+    var icon: String?
     var pinned = false
+    var unread = false
+    var project: String?
     let title: String
     let preview: String
     let compact: Bool
@@ -157,16 +174,21 @@ private struct ShelfCard: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: compact ? 6 : 9) {
                 HStack(spacing: 5) {
-                    Text(caption)
+                    if let icon { Image(systemName: icon).accessibilityHidden(true) }
+                    if unread { UnreadMark() }
+                    Text(caption).fixedSize()
                     if pinned {
                         Image(systemName: "pin.fill")
                             .font(.system(size: 10))
                             .accessibilityLabel("Pinned")
                     }
+                    if let project {
+                        Text("·")
+                        Text(verbatim: project).lineLimit(1)
+                    }
                 }
                 .font(.system(size: 11.5))
                 .foregroundStyle(Palette.muted)
-                .fixedSize()
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Palette.ink)
@@ -184,6 +206,18 @@ private struct ShelfCard: View {
                         .foregroundStyle(Palette.ink.opacity(0.67))
                         .lineSpacing(3)
                         .lineLimit(12)
+                }
+                if icon != nil, !compact {
+                    Spacer(minLength: 0)
+                    HStack(spacing: 5) {
+                        Text("Add to draft")
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 10, weight: .medium))
+                            .offset(x: hovering && !Motion.reduced ? 2 : 0)
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(hovering ? Palette.ink : Palette.muted)
+                    .fixedSize()
                 }
             }
             .multilineTextAlignment(.leading)

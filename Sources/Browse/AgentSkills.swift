@@ -80,21 +80,25 @@ struct DiaSkill: Identifiable, Equatable {
     ]
 
     /// Converts saved `AgentTask` items into `/slug` inline skills.
-    static func all(customTasks: [AgentTask]) -> [DiaSkill] {
+    static func all(customTasks: [AgentTask], includeExamples: Bool = false) -> [DiaSkill] {
         var list = builtIn
         var used = Set(list.map(\.slug))
-        for task in customTasks {
+        func append(_ task: AgentTask, custom: Bool) {
             let slug = makeSlug(from: task.title)
-            guard !slug.isEmpty, used.insert(slug).inserted else { continue }
+            guard !slug.isEmpty, used.insert(slug).inserted else { return }
             list.append(DiaSkill(
-                id: "custom-\(task.id.uuidString)",
+                id: (custom ? "custom-" : "example-") + task.id.uuidString,
                 slug: slug,
                 title: task.title,
                 description: task.prompt.replacingOccurrences(of: "\n", with: " "),
-                icon: "sparkles",
+                icon: custom ? "sparkles" : "doc.text",
                 prompt: task.prompt,
-                isCustom: true
+                isCustom: custom
             ))
+        }
+        for task in customTasks { append(task, custom: true) }
+        if includeExamples {
+            for task in AgentTask.workExamples { append(task, custom: false) }
         }
         return list
     }
@@ -128,7 +132,8 @@ struct DiaSkill: Identifiable, Equatable {
     }
 
     static func suggestions(for query: String, customTasks: [AgentTask]) -> [DiaSkill] {
-        let skills = all(customTasks: customTasks)
+        // Work examples are editable $ insertions. A saved version wins if the names match.
+        let skills = all(customTasks: customTasks, includeExamples: !query.isEmpty)
         let matches = skills.filter {
             query.isEmpty || $0.slug.contains(query) || $0.title.localizedCaseInsensitiveContains(query)
         }

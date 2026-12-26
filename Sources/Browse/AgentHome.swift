@@ -20,7 +20,8 @@ struct AgentHome: View {
     @State private var everything = false
     /// What the chats are being searched for.
     @State private var looking = ""
-    @State private var renaming: Chat?
+    @State private var naming: ChatNamePrompt?
+    @State private var filter = ChatFilter()
     @State private var shake: CGFloat = 0
     @FocusState private var focused: Bool
 
@@ -88,7 +89,7 @@ struct AgentHome: View {
             .scrollIndicators(.never)
         }
         .background(Palette.ground)
-        .modifier(ChatRenamer(chats: chats, chat: $renaming))
+        .modifier(ChatNaming(chats: chats, prompt: $naming))
         .animation(Motion.settle, value: everything)
         .animation(Motion.quick, value: mode)
     }
@@ -184,6 +185,7 @@ struct AgentHome: View {
 
     @ViewBuilder
     private var recent: some View {
+        let found = filter.matches(chats, query: looking)
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Chats")
@@ -206,7 +208,7 @@ struct AgentHome: View {
                 .padding(.vertical, 6)
                 .frame(maxWidth: 220)
                 .background(Palette.hover, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                if chats.all.count > 4, looking.isEmpty {
+                if found.count > 4, looking.isEmpty {
                     Button { everything.toggle() } label: {
                         HStack(spacing: 4) {
                             Text(everything ? "Fewer" : "All Chats")
@@ -220,10 +222,10 @@ struct AgentHome: View {
                     .buttonStyle(.plain)
                 }
             }
-            let found = chats.ordered.filter { $0.mentions(looking) }
+            ChatFilters(chats: chats, filter: $filter)
             let shown = everything || !looking.isEmpty ? found : Array(found.prefix(4))
             if shown.isEmpty {
-                Text("No chat mentions “\(looking)”.")
+                Text(looking.isEmpty ? filter.emptyMessage : "No chat mentions “\(looking)”.")
                     .font(.system(size: 12.5))
                     .foregroundStyle(Palette.muted)
                     .padding(.vertical, 20)
@@ -233,7 +235,7 @@ struct AgentHome: View {
                     ChatRow(chat: chat) {
                         browser.openChat(chat)
                     }
-                    .contextMenu { ChatMenu(chat: chat, agent: agent) { renaming = chat } }
+                    .contextMenu { ChatMenu(chat: chat, agent: agent, naming: $naming) }
                 }
             }
         }
@@ -272,27 +274,43 @@ private struct ChatRow: View {
 
     var body: some View {
         Button(action: open) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: chat.isPinned ? "pin.fill" : "bubble.left")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Palette.muted)
-                    .frame(width: 20, height: 20)
+            HStack(alignment: .top, spacing: 8) {
+                Group {
+                    if chat.isUnread && !chat.isPinned { UnreadMark() }
+                    else { Image(systemName: chat.isPinned ? "pin.fill" : "bubble.left") }
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.muted)
+                .frame(width: 16, height: 16)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(chat.title.isEmpty ? "Untitled" : chat.title)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Palette.ink)
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        if chat.isUnread && chat.isPinned { UnreadMark() }
+                        Text(verbatim: chat.title.isEmpty ? "Untitled" : chat.title)
+                            .font(.system(size: 13, weight: chat.isUnread ? .semibold : .medium))
+                            .foregroundStyle(Palette.ink)
+                            .lineLimit(1)
+                        if chat.project == nil {
+                            Spacer(minLength: 0)
+                            timestamp
+                        }
+                    }
                     Text(Self.cachedRich(chat.failed ?? Self.preview(chat.gist)))
                         .font(.system(size: 12))
                         .foregroundStyle(chat.failed == nil ? Palette.muted : .red.opacity(0.85))
                         .lineLimit(1)
                         .allowsHitTesting(false)
+                    if let project = chat.project {
+                        HStack(spacing: 6) {
+                            Image(systemName: "folder")
+                            Text(verbatim: project).lineLimit(1)
+                            Spacer(minLength: 0)
+                            timestamp
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Palette.muted)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Text(abs(chat.updated.timeIntervalSinceNow) < 60 ? "Now" : Self.ago.localizedString(for: chat.updated, relativeTo: Date()))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Palette.faint)
-                    .fixedSize()
             }
             .padding(12)
             .background(selected ? Palette.ink.opacity(0.09) : hovering ? Palette.wash : .clear, in: RoundedRectangle(cornerRadius: 12))
@@ -303,6 +321,13 @@ private struct ChatRow: View {
         .animation(Motion.quick, value: hovering)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .help(chat.title)
+    }
+
+    private var timestamp: some View {
+        Text(abs(chat.updated.timeIntervalSinceNow) < 60 ? "Now" : Self.ago.localizedString(for: chat.updated, relativeTo: Date()))
+            .font(.system(size: 10.5))
+            .foregroundStyle(Palette.muted)
+            .fixedSize()
     }
 
     private static func preview(_ text: String) -> String {
@@ -483,7 +508,8 @@ struct ChatHistory: View {
     var close: (() -> Void)? = nil
     let select: (Chat) -> Void
     @State private var looking = ""
-    @State private var renaming: Chat?
+    @State private var naming: ChatNamePrompt?
+    @State private var filter = ChatFilter()
     @FocusState private var searching: Bool
 
     var body: some View {
@@ -498,32 +524,44 @@ struct ChatHistory: View {
                         .accessibilityLabel("Hide conversations")
                 }
             }
-            let found = chats.ordered.filter { $0.mentions(looking) }
-            TextField("Search conversations", text: $looking)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
-                .padding(10)
-                .background(Palette.wash, in: RoundedRectangle(cornerRadius: 9))
-                .focused($searching)
-                .onSubmit { if close != nil, let first = found.first { select(first) } }
+            let found = filter.matches(chats, query: looking)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Palette.muted)
+                TextField("Search conversations", text: $looking)
+                    .textFieldStyle(.plain)
+                    .focused($searching)
+                    .onSubmit { if close != nil, let first = found.first { select(first) } }
+                if !looking.isEmpty {
+                    Button { looking = ""; searching = true } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .font(.system(size: 12.5))
+            .padding(10)
+            .background(Palette.wash, in: RoundedRectangle(cornerRadius: 9))
+            ChatFilters(chats: chats, filter: $filter)
             ScrollView {
                 LazyVStack(spacing: 4) {
                     if found.isEmpty {
-                        Text(chats.all.isEmpty ? "Your conversations will appear here." : "No conversations found.")
+                        Text(chats.all.isEmpty ? "Your conversations will appear here." :
+                             looking.isEmpty ? filter.emptyMessage : "No conversations found.")
                             .font(.system(size: 12))
                             .foregroundStyle(Palette.muted)
                             .padding(.vertical, 24)
                     }
                     ForEach(found) { chat in
                         ChatRow(chat: chat, selected: chat.id == agent.chatID) { select(chat) }
-                            .contextMenu { ChatMenu(chat: chat, agent: agent) { renaming = chat } }
+                            .contextMenu { ChatMenu(chat: chat, agent: agent, naming: $naming) }
                     }
                 }
             }
         }
         .padding(16)
         .background(Palette.ground)
-        .modifier(ChatRenamer(chats: chats, chat: $renaming))
+        .modifier(ChatNaming(chats: chats, prompt: $naming))
         .onAppear { if close != nil { searching = true } }
     }
 }
@@ -579,45 +617,5 @@ struct AgentNotice: View {
             .foregroundStyle(Palette.muted)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-/// What can be done to a chat wherever it's listed — on the Ask page and in
-/// the sidebar: renamed, pinned to the top, or deleted.
-struct ChatMenu: View {
-    let chat: Chat
-    let agent: Agent
-    let rename: () -> Void
-
-    var body: some View {
-        Button("Rename…", action: rename)
-        Button(chat.isPinned ? "Unpin" : "Pin to Top") { agent.chats.pin(chat.id, !chat.isPinned) }
-        Divider()
-        Button("Delete Chat", role: .destructive) { agent.forget(chat) }
-            .disabled(chat.id == agent.chatID && (!agent.canSwitchChat || agent.waitingForTab))
-    }
-}
-
-/// Asks what a chat should be called. Left empty, it's named after the
-/// first thing asked again.
-struct ChatRenamer: ViewModifier {
-    let chats: Chats
-    @Binding var chat: Chat?
-
-    @State private var name = ""
-
-    func body(content: Content) -> some View {
-        content
-            .alert("Rename Chat", isPresented: Binding(get: { chat != nil }, set: { if !$0 { chat = nil } })) {
-                TextField("Name", text: $name)
-                Button("Rename") {
-                    if let chat { chats.rename(chat.id, to: name) }
-                    chat = nil
-                }
-                Button("Cancel", role: .cancel) { chat = nil }
-            } message: {
-                Text("Leave it empty to name it after the first thing asked.")
-            }
-            .onChange(of: chat?.id) { _, _ in name = chat?.title ?? "" }
     }
 }

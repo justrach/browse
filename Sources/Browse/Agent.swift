@@ -765,6 +765,13 @@ final class Agent: ObservableObject {
     /// NanoHarness full-page distraction-free Write editor (`⌘⇧E`).
     @Published var writeMode = false
     @Published var frontend: FrontendSession?
+    /// Mount one saved result per transcript. Earlier revisions stay available
+    /// by name without keeping a WebKit process alive for every turn.
+    func inlineArtifact(full: Bool) -> Entry? {
+        guard full, !writeMode, frontend == nil else { return nil }
+        return entries.last { $0.artifact != nil }
+    }
+
     var requestsPage: Bool { frontend?.requestsPage == true }
 
     var streamingPage: Bool {
@@ -1686,7 +1693,9 @@ final class Agent: ObservableObject {
     /// where it was left: its session loaded again, or — if graff has lost
     /// it — what was said, sent ahead of the next message.
     func resume(_ chat: Chat) {
-        guard chat.id != chatID, !waitingForTab else { return }
+        guard !waitingForTab else { return }
+        if chat.isUnread { chats.markUnread(chat.id, false) }
+        guard chat.id != chatID else { return }
         pinned = nil
         moveDraft(to: AgentTools.shared.browser?.active)
         passage = nil
@@ -1714,16 +1723,18 @@ final class Agent: ObservableObject {
         guard later.prefix(while: { $0.kind != .you }).allSatisfy({ $0.kind == .note }),
               later.contains(where: { $0.kind == .you }) || (stumble == nil && outcome != .stopped) else { return false }
 
-        let source = chats.all.first { $0.id == original }?.title ?? title
+        let parent = chats.all.first { $0.id == original }
+        let source = parent?.title ?? title
         let name = source.isEmpty ? "Untitled" : source
         let now = Date()
         let branch = Chat(
             id: UUID(), session: nil,
             title: name.hasPrefix("Branch of ") ? name : "Branch of " + name,
-            started: now, updated: now, entries: Array(entries[...index]), named: true, nanoModel: nanoModel
+            started: now, updated: now, entries: Array(entries[...index]), named: true, nanoModel: nanoModel,
+            project: parent?.project
         )
         chats.keep(branch, preserving: original)
-        guard chats.all.first?.id == branch.id else { return false } // Every other chat is pinned.
+        guard chats.all.first?.id == branch.id else { return false }
         resume(branch)
         return true
     }
@@ -2702,7 +2713,13 @@ final class Agent: ObservableObject {
             return names.isEmpty ? nil : names.joined(separator: " · ")
         }()
         lastActive = Date()
-        if chatID == nil { chatID = UUID() }
+        if let chatID {
+            // Reading an archived chat leaves it filed. A new turn brings it back.
+            chats.archive(chatID, false)
+            chats.markUnread(chatID, false)
+        } else {
+            chatID = UUID()
+        }
         let entry = Entry(kind: .you, text: text, page: displayPage, passage: passage,
                           images: images.isEmpty ? nil : images, frontend: frontend ? true : nil, frontendTarget: target)
         entries.append(entry)

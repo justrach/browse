@@ -19,7 +19,7 @@ APP = ROOT / "build/browse.app"
 BENCH = runpy.run_path(str(ROOT / "bench"))
 
 
-def check(scratch, enabled):
+def check(scratch, enabled, *, work=False):
     world = "tab-home-" + uuid.uuid4().hex[:10]
     suite = "com.codegraff.search.test." + world
     profile = Path(BENCH["folder"](world))
@@ -75,6 +75,26 @@ def check(scratch, enabled):
 
         state = ask("probe")
         assert state["newTabHome"] == enabled and not state["newTabAsking"], "Unexpected blank-tab home"
+        if work:
+            # Exercise the visible cards with the optional Task library off.
+            ask("resize", width=1200.0, height=800.0, steps=2)
+            for index, (x, prompt) in enumerate([(306, "Compare the current contract"),
+                                                 (602, "Compare actual spending"),
+                                                 (863, "Compare the vendor proposals")]):
+                if index:
+                    ask("agent-context", draft="")
+                    ask("hit", x=1174.0, y=75.0, click=True)
+                ask("picture", path=str(scratch / "window.png"), page=False)
+                assert ask("probe")["newTabHome"]
+                ask("hit", x=354.0, y=452.0, click=True)
+                time.sleep(0.4)
+                ask("picture", path=str(scratch / "window.png"), page=False)
+                ask("hit", x=float(x), y=620.0, click=True)
+                state = ask("probe")
+                assert state["talkOnStage"] and state["agent"]["draft"].startswith(prompt), state["agent"]["draft"]
+                assert not state["agent"]["entries"] and not prompts()
+            print("PASS Work opens each of the three starter drafts without sending anything")
+            return
         if enabled:
             print("PASS A fresh profile opens on Search with Ask available by default")
 
@@ -198,3 +218,4 @@ if __name__ == "__main__":
         graff.chmod(0o700)
         check(scratch, enabled=False)
         check(scratch, enabled=True)
+        check(scratch, enabled=True, work=True)

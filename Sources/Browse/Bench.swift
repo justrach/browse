@@ -593,11 +593,31 @@ final class Bench {
                 out["peekFailure"] = browser.peekTab?.failure ?? ""
                 out["littleFailure"] = LittleWindow.all.last?.tab.failure ?? ""
                 out["connectedAppDriving"] = Connect.shared.driving != nil
+                // Measure the actual preview surface, including across a
+                // resize, without evaluating anything inside the document.
+                if browser.agent.inlineArtifact(full: browser.agentFull) != nil,
+                   let window = Links.window, let root = window.contentView {
+                    func preview(in view: NSView) -> WKWebView? {
+                        if let page = view as? WKWebView {
+                            return page.navigationDelegate is FrontendWebView.Coordinator ? page : nil
+                        }
+                        for child in view.subviews {
+                            if let found = preview(in: child) { return found }
+                        }
+                        return nil
+                    }
+                    if let page = preview(in: root) {
+                        let rect = page.convert(page.bounds, to: nil)
+                        out["previewFrame"] = [rect.minX, window.frame.height - rect.maxY, rect.width, rect.height]
+                        out["previewInstance"] = ObjectIdentifier(page).hashValue
+                    }
+                }
                 out["agent"] = [
                     "shown": browser.consulting && browser.prefs.usesAgent,
                     "full": browser.agentFull,
                     "frontend": browser.agent.frontend != nil,
                     "artifacts": browser.agent.entries.compactMap { $0.artifact?.id },
+                    "inlineArtifact": browser.agent.inlineArtifact(full: browser.agentFull)?.artifact?.id ?? "",
                     "visibleReplies": AgentColumn.visibleReplies(in: browser.agent.entries),
                     "requestsPage": browser.agent.requestsPage,
                     "streamingPage": browser.agent.streamingPage,
