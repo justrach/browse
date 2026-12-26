@@ -4,7 +4,9 @@ import WebKit
     @MainActor static func main() async throws {
         _ = NSApplication.shared
         let preview = FrontendWebView.Coordinator()
-        let web = preview.makeWebView()
+        let web = preview.makeWebView(links: true)
+        var offered: URL?
+        preview.picker.offerLink = { offered = $0 }
         web.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
         precondition(!web.configuration.websiteDataStore.isPersistent)
         // The page world must never see the isolated picker bridge.
@@ -16,9 +18,11 @@ import WebKit
         <!doctype html>
         <style>button{font-size:23px}</style>
         <button onclick="parent.postMessage(this.textContent+' '+getComputedStyle(this).fontSize,'*')">A &amp; B</button>
+        <a href="https://example.org/">Link</a>
         <script>
         function report(s) {parent.postMessage(s, '*')}
         document.querySelector('button').click()
+        document.querySelector('a').click()
         try {parent.document.body.innerHTML = 'Replaced'} catch {report('isolated')}
         try {localStorage.a = 'test'} catch {report('no storage')}
         if (!window.RTCPeerConnection && !window.webkitRTCPeerConnection) report('no peers')
@@ -57,6 +61,7 @@ import WebKit
         try await Task.sleep(nanoseconds: 300_000_000)
         let unchanged = try await events()
         precondition(unchanged.contains("retained"))
+        precondition(offered == nil, "Generated scripts cannot offer a link on the reader’s behalf")
 
         // Even when armed, a page script cannot choose an element for the user.
         var picked = false

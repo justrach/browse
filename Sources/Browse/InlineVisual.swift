@@ -149,11 +149,7 @@ private struct VisualCard: View {
         .overlay(shape.strokeBorder(Palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
         .shadow(color: .black.opacity(expanded ? 0.18 : 0.035), radius: expanded ? 24 : 6, y: expanded ? 10 : 2)
         .onAppear {
-            if let open = html.range(of: "<title>", options: .caseInsensitive),
-               let close = html[open.upperBound...].range(of: "</title>", options: .caseInsensitive) {
-                let result = html[open.upperBound..<close.lowerBound].prefix(128).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !result.isEmpty { title = result }
-            }
+            title = FrontendDocument.title(in: html) ?? "Visual"
         }
     }
 }

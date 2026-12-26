@@ -35,6 +35,7 @@ struct AgentColumn: View {
     @State private var showingGuide = false
     @State private var showingTasks = false
     @State private var showingBrowserChat = false
+    @State private var artifact: ChatArtifact?
     @State private var showingMCP = false
     @State private var menuHover = false
     @State private var scrolledUp = false
@@ -117,8 +118,7 @@ struct AgentColumn: View {
         .clipShape(RoundedRectangle(cornerRadius: full && !fullHeight ? 0 : Split.corner, style: .continuous))
         .overlay {
             if full && fullHeight {
-                card.strokeBorder(Palette.hairline, lineWidth: 0.75)
-                    .allowsHitTesting(false)
+                ChatPaneBorder()
             } else if !full {
                 ZStack {
                     card.strokeBorder(
@@ -169,11 +169,20 @@ struct AgentColumn: View {
                 browser.active?.seekVideo(to: seconds)
                 return .handled
             }
+            if url.isFileURL || url.scheme == nil {
+                guard let view = ChatArtifact(link: url) else {
+                    browser.announce("This local link isn’t a saved HTML preview.")
+                    return .discarded
+                }
+                artifact = view
+                return .handled
+            }
             guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return .systemAction }
             browser.openChatLink(url)
             return .handled
         })
         .onChange(of: agent.chatID) { _, _ in
+            artifact = nil
             if full, browser.chatSource != nil { browser.closePeek() }
         }
         .onAppear {
@@ -181,6 +190,9 @@ struct AgentColumn: View {
             focusInput()
         }
         .onChange(of: browser.agentFocusRequest) { _, _ in focusInput() }
+        .sheet(item: $artifact) { view in
+            ChatArtifactPreview(artifact: view, visit: browser.openChatLink)
+        }
         .sheet(item: $browser.agentFeedback) { draft in
             AgentFeedbackView(draft: draft)
         }
@@ -394,9 +406,9 @@ struct AgentColumn: View {
                 }
                 .fixedSize()
             }
-            .padding(.horizontal, chatPage ? 12 : full ? 20 : (compact ? 9 : 14))
+            .padding(.horizontal, chatPage ? Metrics.chatHeaderInset : full ? 20 : (compact ? 9 : 14))
         }
-        .frame(height: chatPage ? 46 : full ? 52 : 42)
+        .frame(height: chatPage ? Metrics.chatHeader : full ? 52 : 42)
         .overlay(alignment: .bottom) {
             if !full {
                 Rectangle()
@@ -1697,6 +1709,10 @@ private struct Turn: Identifiable, Equatable {
     }
 
     var started: Date? { you?.at ?? work.first?.at }
+    var artifacts: [ChatArtifact] {
+        var seen = Set<String>()
+        return work.compactMap(\.artifact).filter { seen.insert($0.id).inserted }
+    }
     var canRecoverVisual: Bool {
         you?.frontend == true && work.contains {
             guard let step = $0.step, $0.status == "completed", step.kind == .edit || step.kind == .write else { return false }
@@ -1797,6 +1813,9 @@ private struct TurnView: View, Equatable {
                     EntryRow(entry: entry, full: full, visit: visit)
                         .equatable()
                 }
+            }
+            ForEach(turn.artifacts) { artifact in
+                ChatArtifactButton(artifact: artifact)
             }
             if inline && page {
                 VisualSlot(building: true)

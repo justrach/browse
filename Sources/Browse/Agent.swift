@@ -86,6 +86,15 @@ final class Agent: ObservableObject {
         var status = ""
         /// What a tool printed or changed.
         var output = ""
+        /// The snapshot ID travels with this tool call, including on replay.
+        var artifactID: String?
+        var artifact: ChatArtifact? {
+            guard kind == .tool, status == "completed" else { return nil }
+            if let artifactID { return ChatArtifact(id: artifactID) }
+            // Chats saved before structured view metadata kept only the tool text.
+            guard text == "render_html" else { return nil }
+            return ChatArtifact(output: output)
+        }
         /// What sort of thing a tool does, as ACP names it: read, edit,
         /// execute, fetch, search, think, other.
         var act = ""
@@ -3204,6 +3213,9 @@ final class Agent: ObservableObject {
     /// A call's result as it arrives: what it printed, and what an edit
     /// changed.
     private func took(_ update: [String: Any], into index: Int) {
+        if let meta = update["_meta"] as? [String: Any], let view = meta["graff/view"] as? [String: Any] {
+            entries[index].artifactID = ChatArtifact(metadata: view)?.id
+        }
         let shown = Agent.shown(update["content"])
         if !shown.isEmpty { entries[index].output = String(shown.prefix(16_000)) }
         if let diff = Steps.diff(update) { entries[index].diff = diff }
@@ -3397,7 +3409,8 @@ final class Agent: ObservableObject {
         read the supporting passage, link to a short exact quote using a percent-encoded text \
         fragment, e.g. [Guide](https://example.org/guide#:~:text=ships%20in%20two%20days). \
         Only quote public page text, never user input, secrets or private data. If there is no \
-        exact match use a normal source link.
+        exact match use a normal source link. After render_html succeeds, Browse shows a clickable \
+        preview in the conversation. Leave it there unless asked to open a separate tab.
         """
         if AgentTools.harnessAvailable {
             text += " The local CodeGraff app was detected. If its MCP tools (`harness`, mcp__harness__*) are available, use them when the user asks to inspect or coordinate with CodeGraff app chats, projects, devices, rooms, or bots."

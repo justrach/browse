@@ -35,6 +35,7 @@ jobs:
           bash tests/agent-mentions.sh
           bash tests/agent-comparison.sh
           bash tests/agent-evidence.sh
+          bash tests/chat-artifact.sh
           bash tests/agent-mcp-servers.sh
           bash tests/mcp-http-probe.sh
           bash tests/mcp-stdio-probe.sh

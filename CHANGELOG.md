@@ -6,6 +6,11 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Fixed
+
+- Open interactive HTML artifacts directly from a chat link or the preview under the answer, including in saved conversations.
+- Links opened beside a chat now share its rounded corners and toolbar alignment, with an even gap between the two panes in framed windows.
+
 ## 1.17.2 — 26 December 2026
 
 ### Fixed
