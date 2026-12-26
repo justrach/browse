@@ -44,7 +44,7 @@ struct BrowseApp: App {
                 Button("Open Address…") { browser.edit() }
                     .shortcut(shortcuts.key(for: .openAddress))
                 Divider()
-                Button("Close Tab") { if let tab = browser.active { browser.close(tab) } }
+                Button("Close Tab") { browser.closeCurrentTab() }
                     .shortcut(shortcuts.key(for: .closeTab))
             }
             CommandGroup(replacing: .printItem) {
@@ -1834,13 +1834,7 @@ struct ContentView: View {
         case .openAddress:
             browser.edit()
         case .closeTab:
-            if browser.chatSource != nil {
-                browser.returnToChat()
-            } else if browser.peekTab != nil {
-                browser.closePeek()
-            } else if let tab = browser.active {
-                browser.close(tab)
-            }
+            browser.closeCurrentTab()
         case .share:
             browser.share()
         case .printPage:

@@ -473,6 +473,10 @@ def check_chat_links(ask, until, prompts, origin):
     check_chat("")
 
     ask("agent-context", action="open-chat-link", url=link)
+    ask("press", code=13, chars="w", mods=["cmd"])
+    check_chat("")
+
+    ask("agent-context", action="open-chat-link", url=link)
     check_chat(link)
     ask("agent-context", action="keep-chat-link")
     until(lambda: any(t["view"] == link and t["title"] == "Plan /plans" and not t["loading"]

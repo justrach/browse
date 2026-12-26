@@ -69,6 +69,13 @@ extension Browser {
         focusAgent()
     }
 
+    /// Both the File menu and ⌘W dismiss the page in front first.
+    func closeCurrentTab() {
+        if chatSource != nil { returnToChat() }
+        else if peekTab != nil { closePeek() }
+        else if let active { close(active) }
+    }
+
     /// Shift-click on a link, from a tab in the row.
     func peek(_ url: URL, from tab: Tab) {
         let page = Tab(shy: tab.shy)
