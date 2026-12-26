@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.17.2 — 26 December 2026
+
 ### Fixed
 
 - Opening a link or citation in a full-page chat keeps the conversation and draft in place. Read beside the chat in wide windows, press Escape to return, or keep the page in a background tab.

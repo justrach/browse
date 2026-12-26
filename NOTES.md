@@ -1,3 +1,5 @@
+Open links and citations beside your chat without losing your place or your draft. In smaller windows, use Back to chat or press Escape to return. Choose Keep in tabs to save a page in the background.
+
 When your ChatGPT session expires, Browse opens ChatGPT sign-in and reconnects your conversation without resending your message. Turn on Update CodeGraff with browse in Settings › About to update the installed Mac app and supported standalone graff command with each Browse release.
 
 New tabs open to Search and Ask. Press Tab to switch, choose a model and watch graff browse with live page previews. Turn on Frontend previews to design and edit an interactive page. On Apple silicon, use the CodeGraff Mac app for local chat models and on-device dictation.
