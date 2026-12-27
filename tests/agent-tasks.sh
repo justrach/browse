@@ -11,3 +11,6 @@ swiftc -swift-version 5 -parse-as-library Sources/Browse/AgentTasks.swift Source
 swiftc -swift-version 5 Sources/Browse/AgentActivitySummary.swift Sources/Browse/AgentSteps.swift \
     tests/agent-activity/main.swift -o "$SCRATCH/activity"
 "$SCRATCH/activity"
+swiftc -swift-version 5 Sources/Browse/BrowseGuide.swift Sources/Browse/GuideIntent.swift \
+    tests/guide-intent/main.swift -o "$SCRATCH/guide-intent"
+"$SCRATCH/guide-intent"

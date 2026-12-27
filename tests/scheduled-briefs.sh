@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp/}browse-briefs.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
-swiftc -swift-version 5 -parse-as-library Sources/Browse/AgentTasks.swift Sources/Browse/Chats.swift \
+swiftc -swift-version 5 -parse-as-library Sources/Browse/AgentTasks.swift Sources/Browse/BrowseGuide.swift Sources/Browse/Chats.swift \
     Sources/Browse/ScheduledBriefs.swift tests/scheduled-briefs/main.swift -o "$SCRATCH/check"
 cat > "$SCRATCH/mock" <<'MOCK'
 #!/bin/sh
