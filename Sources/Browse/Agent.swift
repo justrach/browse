@@ -75,7 +75,7 @@ final class Agent: ObservableObject {
     struct Entry: Identifiable, Equatable, Codable {
         /// `page`: one graff read through the browser's tools, with its
         /// address in `key`, for the user to open.
-        /// `plan`: graff's to-do list, kept up to date in place (see Steps.plan).
+        /// `plan`: an ACP checklist refreshed in place.
         enum Kind: String, Codable { case you, reply, thought, tool, note, page, plan }
         var id = UUID()
         let kind: Kind
@@ -83,6 +83,9 @@ final class Agent: ObservableObject {
         /// Older chats stored unclassified thought chunks. Only show text
         /// identified as a provider summary when it arrived.
         var isThinkingSummary: Bool?
+        /// Remember which agent handled the request when reopening the conversation.
+        var guideID: String?
+        var guide: BrowseGuide? { guideID.flatMap(BrowseGuide.init(rawValue:)) }
         var thinkingSummary: String? {
             guard kind == .thought, isThinkingSummary == true else { return nil }
             let summary = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -127,7 +130,7 @@ final class Agent: ObservableObject {
         var step: Step?
         /// What an edit changed.
         var diff: StepDiff?
-        /// A plan's lines.
+        /// An ACP plan or the proposed list on a todo_write call.
         var todo: [TodoItem]?
         /// When it began, and when it last changed: a reply grows, a tool
         /// finishes. How long a turn worked is read from these.
@@ -820,6 +823,15 @@ final class Agent: ObservableObject {
     @Published var passage: AgentPassage?
     lazy var tasks = AgentTasks.shared
     lazy var browserChat = AgentBrowserChat(agent: self, prefs: prefs)
+    private var guidesEnabled: Bool {
+        prefs.usesAgent && prefs.agentGuides && backend == .graff && nanoModel == nil
+    }
+
+    var activeGuide: BrowseGuide? {
+        guard guidesEnabled else { return nil }
+        return entries.last(where: { $0.kind == .you })?.guide
+    }
+
     /// Unsent words and excerpts stay in memory, including on private tabs.
     /// They are never added to history or written to a draft file.
     private struct Draft {
@@ -1624,7 +1636,7 @@ final class Agent: ObservableObject {
         }
         if let asking {
             guard asking.isQuestion else { return false }
-            entries.append(Entry(kind: .you, text: text))
+            entries.append(Entry(kind: .you, text: text, guideID: activeGuide?.rawValue))
             respond(asking, text: text, preserveDraft: true)
         } else if phase == .working || prompting {
             guard queue.count < 8 else { return false }
@@ -2667,7 +2679,7 @@ final class Agent: ObservableObject {
         if let asking, asking.isQuestion {
             guard !text.isEmpty else { return }
             draft = ""
-            entries.append(Entry(kind: .you, text: text))
+            entries.append(Entry(kind: .you, text: text, guideID: activeGuide?.rawValue))
             respond(asking, text: text)
             return
         }
@@ -2797,6 +2809,9 @@ final class Agent: ObservableObject {
         frontend: Bool = false,
         target: FrontendTarget? = nil
     ) {
+        // Classify only the outgoing request, never drafts, attachments or
+        // page text. A queued follow-up gets its own choice on dispatch.
+        let guide: BrowseGuide? = guidesEnabled ? (frontend ? .muse : BrowseGuide.matching(text)) : nil
         let generation = self.generation
         // The current page can also be an explicit mention. Read it once,
         // but keep that requirement even if this message waited in the queue.
@@ -2824,7 +2839,7 @@ final class Agent: ObservableObject {
         } else {
             chatID = UUID()
         }
-        let entry = Entry(kind: .you, text: text, page: displayPage, passage: passage,
+        let entry = Entry(kind: .you, text: text, guideID: guide?.rawValue, page: displayPage, passage: passage,
                           images: images.isEmpty ? nil : images, frontend: frontend ? true : nil, frontendTarget: target)
         entries.append(entry)
         outcome = nil
@@ -2869,7 +2884,7 @@ final class Agent: ObservableObject {
                 keep()
                 return
             }
-            let blocks = Agent.blocks(
+            var blocks = Agent.blocks(
                 wireText,
                 page: page,
                 extras: extras,
@@ -2878,6 +2893,9 @@ final class Agent: ObservableObject {
                 images: images,
                 only: self.pinned != nil && tab === self.pinned
             )
+            if let guide {
+                blocks.insert(["type": "text", "text": guide.instructions], at: 0)
+            }
             switch phase {
             case .ready, .working:
                 prompt(blocks)
@@ -2906,6 +2924,9 @@ final class Agent: ObservableObject {
         if !introduced && nanoModel == nil {
             introduced = true
             var intro = Agent.introduction
+            if backend == .graff {
+                intro += " For research with several distinct stages, use `todo_write` if available to keep a short checklist current as you work. Skip it for simple lookups."
+            }
             let memory = prefs.agentMemory.trimmingCharacters(in: .whitespacesAndNewlines)
             if !memory.isEmpty {
                 let cappedMemory = memory.count > 8_000 ? String(memory.prefix(8_000)) + "\n…" : memory
@@ -3185,7 +3206,7 @@ final class Agent: ObservableObject {
                 ?? ["outcome": "cancelled"]
             reply(to: request, result: ["outcome": outcome])
         case .question:
-            if let option { entries.append(Entry(kind: .you, text: option.name)) }
+            if let option { entries.append(Entry(kind: .you, text: option.name, guideID: activeGuide?.rawValue)) }
             respond(ask, text: option?.name, preserveDraft: preserveDraft)
         }
     }
@@ -3356,6 +3377,16 @@ final class Agent: ObservableObject {
     /// A call's result as it arrives: what it printed, and what an edit
     /// changed.
     private func took(_ update: [String: Any], into index: Int) {
+        // An ordinary question may turn into research. Attribute the lookup
+        // to the turn that issued it, without changing an explicit task.
+        if guidesEnabled, entries[index].step?.isWebSearch == true,
+           let user = entries.lastIndex(where: { $0.kind == .you }), user < index,
+           entries[user].guideID == nil, entries[user].frontend != true {
+            entries[user].guideID = BrowseGuide.scout.rawValue
+        }
+        if entries[index].step?.kind == .todo, let items = Steps.todoWrite(update) {
+            entries[index].todo = items
+        }
         if let meta = update["_meta"] as? [String: Any], let view = meta["graff/view"] as? [String: Any] {
             entries[index].artifactID = ChatArtifact(metadata: view)?.id
         }

@@ -394,6 +394,9 @@ final class Preferences: ObservableObject {
     @Published var agentSelection: Bool {
         didSet { store.set(agentSelection, forKey: "agent.selection") }
     }
+    @Published var agentGuides: Bool {
+        didSet { store.set(agentGuides, forKey: "agent.guides") }
+    }
     @Published var agentTasks: Bool {
         didSet { store.set(agentTasks, forKey: "agent.tasks") }
     }
@@ -625,6 +628,7 @@ final class Preferences: ObservableObject {
         Themes.start(chosenTheme)
         agentJev = store.object(forKey: "agent.jev") as? Bool ?? true
         agentSelection = store.object(forKey: "agent.selection") as? Bool ?? false
+        agentGuides = store.bool(forKey: "agent.guides")
         agentTasks = store.bool(forKey: "agent.tasks")
         agentFrontends = store.bool(forKey: "agent.frontends")
         agentNanoAttention = store.bool(forKey: "agent.nanoAttention")

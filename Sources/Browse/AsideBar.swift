@@ -253,6 +253,7 @@ private struct AddressSummaryButton: View {
     let browser: Browser
     let isDark: Bool
     @Binding var hovering: Bool
+    var inPage = false
     @ObservedObject private var shortcuts = ShortcutStore.shared
     @ObservedObject private var shield = Shield.shared
     @State private var copyHover = false
@@ -466,6 +467,7 @@ private struct AddressSummaryButton: View {
                 .fill(isDark
                     ? Color.white.opacity(hovering ? 0.105 : 0.068)
                     : Color.white.opacity(hovering ? 0.88 : 0.62))
+                .opacity(inPage && !hovering ? 0 : 1)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8.5, style: .continuous)
@@ -475,6 +477,7 @@ private struct AddressSummaryButton: View {
                         : Color.black.opacity(hovering ? 0.095 : 0.055),
                     lineWidth: 0.75
                 )
+                .opacity(inPage && !hovering ? 0 : 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
         .onHover { hovering = $0 }
@@ -704,6 +707,7 @@ private struct AsideDownloadsButton: View {
 struct EmbeddedAddressBar: View {
     @ObservedObject var browser: Browser
     let tint: PageTint?
+    var inPage = false
     @Environment(\.colorScheme) private var scheme
     @State private var addressHover = false
 
@@ -712,10 +716,11 @@ struct EmbeddedAddressBar: View {
     var body: some View {
         let isDark = tint?.dark ?? (scheme == .dark)
         HStack(spacing: 8) {
+            if inPage { Helm(browser: browser).fixedSize() }
             if let tab = browser.active, tab.isChat, !browser.newTabHomeShowing {
                 ChatSummary(tab: tab)
             } else if let tab = browser.active, !tab.isChat {
-                AddressSummaryButton(tab: tab, browser: browser, isDark: isDark, hovering: $addressHover)
+                AddressSummaryButton(tab: tab, browser: browser, isDark: isDark, hovering: $addressHover, inPage: inPage)
             } else {
                 Button { browser.edit() } label: {
                     Text("Search or enter website name")
@@ -728,9 +733,10 @@ struct EmbeddedAddressBar: View {
                 .buttonStyle(.plain)
             }
             Spacer(minLength: 0)
+            if inPage { ExtensionSlot() }
         }
-        .padding(.horizontal, 12)
-        .frame(height: Self.height)
+        .padding(.horizontal, inPage ? 7 : 12)
+        .frame(height: inPage ? Metrics.taskHeader : Self.height)
         .frame(maxWidth: .infinity)
         .background {
             if let tint {

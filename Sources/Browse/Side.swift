@@ -1267,7 +1267,7 @@ private struct SideRow: View {
                     .frame(height: 16)
             } else {
                 if showsIcon || tab.isChat {
-                    Mark.site(tab, size: 16)
+                    Mark.site(tab, browser: browser, size: 16)
                 }
                 if tab.bench {
                     // A script's tab, not yours.

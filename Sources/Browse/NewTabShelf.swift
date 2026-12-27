@@ -123,7 +123,8 @@ struct NewTabShelf: View {
                     }
                 } else {
                     ForEach(chats.ordered.prefix(3)) { chat in
-                        ShelfCard(caption: When.said(chat.updated), pinned: chat.isPinned,
+                        ShelfCard(caption: When.said(chat.updated), guide: browser.prefs.agentGuides ? chat.guide : nil,
+                                  pinned: chat.isPinned,
                                   unread: chat.isUnread, project: chat.project,
                                   title: chat.title.isEmpty ? "Untitled" : chat.title,
                                   preview: chat.failed ?? Self.preview(chat.gist), compact: height < 205,
@@ -159,6 +160,7 @@ struct NewTabShelf: View {
 private struct ShelfCard: View {
     let caption: String
     var icon: String?
+    var guide: BrowseGuide?
     var pinned = false
     var unread = false
     var project: String?
@@ -174,6 +176,10 @@ private struct ShelfCard: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: compact ? 6 : 9) {
                 HStack(spacing: 5) {
+                    if let guide {
+                        GuideAvatar(guide: guide, size: 20)
+                        Text(guide.name + " ·")
+                    }
                     if let icon { Image(systemName: icon).accessibilityHidden(true) }
                     if unread { UnreadMark() }
                     Text(caption).fixedSize()

@@ -6,6 +6,7 @@ import WebKit
 /// of one and into the other.
 struct TabBar: View {
     @ObservedObject var browser: Browser
+    var navigationInPage = false
     @ObservedObject private var shortcuts = ShortcutStore.shared
 
     @Namespace private var pill
@@ -41,24 +42,16 @@ struct TabBar: View {
             ZStack(alignment: .leading) {
                 // The empty half of the strip is what you grab to move the
                 // window; the tabs keep the run they sit on.
-                DragStrip(reserved: Metrics.lights + dot + (making ? min(540, layout.roomWidth) : layout.runWidth) + Metrics.tabGap + Metrics.plusWidth, trailing: doorWidth + 24, onDoubleClick: browser.newTab)
+                DragStrip(reserved: Metrics.lights + leadingControlsWidth + (making ? min(540, layout.roomWidth) : layout.runWidth) + Metrics.tabGap + Metrics.plusWidth, trailing: doorWidth + 24, onDoubleClick: browser.newTab)
                 // And the corner the lights sit in, which is title bar too —
                 // the one stretch left to take hold of when tabs fill the row.
                 DragStrip()
                     .frame(width: Metrics.lights)
 
                 HStack(spacing: Metrics.tabGap) {
-                    // The space on screen, first, when there are spaces.
+                    TabLayoutButton(browser: browser, sidebar: false)
+                        .frame(width: Self.layoutWidth)
                     if browser.prefs.usesSpaces { SpaceDot(browser: browser) }
-                    // Codegraff's own tab, a square ahead of the others.
-                    if browser.prefs.usesAgent {
-                        if browser.active?.isChat == true && !showingNewTab {
-                            NewChatTabButton(browser: browser)
-                                .frame(width: agentButtonWidth)
-                        } else {
-                            AskTab(browser: browser, pill: pill)
-                        }
-                    }
 
                     // The tabs, in a run of their own. While they fit, it is
                     // exactly as wide as they are and nothing about the row
@@ -98,6 +91,7 @@ struct TabBar: View {
                                                 browser: browser,
                                                 tab: tab,
                                                 live: tab.id == activeID && tabVisible,
+                                                raised: navigationInPage,
                                                 editing: isEditing,
                                                 editingPin: editingPin == tab.id,
                                                 showsIcon: showsIcon,
@@ -219,13 +213,15 @@ struct TabBar: View {
                     HStack(spacing: Metrics.tabGap) {
                         if browser.prefs.usesAgent { AgentTabsButton(browser: browser) }
                         UpdateChip(browser: browser)
-                        ExtensionSlot()
-                        Helm(browser: browser, trailingPadding: 8)
-                        TabLayoutButton(browser: browser, sidebar: false)
+                        if !navigationInPage {
+                            ExtensionSlot()
+                            Helm(browser: browser, trailingPadding: 8)
+                        }
                         Door(icon: "bookmark", help: "Bookmarks") { browser.bookmarksOpen.toggle() }
                             .popover(isPresented: $browser.bookmarksOpen, arrowEdge: .bottom) {
                                 BookmarksDropdown(browser: browser, bookmarks: browser.bookmarks)
                             }
+                        if browser.prefs.usesAgent { TaskToggle(browser: browser) }
                     }
                     .background {
                         GeometryReader { box in
@@ -392,6 +388,7 @@ struct TabBar: View {
                         browser: browser,
                         tab: tab,
                         live: tab.id == row.active,
+                        raised: navigationInPage,
                         editing: false,
                         editingPin: false,
                         showsIcon: showsIcon,
@@ -522,19 +519,15 @@ struct TabBar: View {
 
     /// Keep the tab strip out of the measured toolbar and the window controls.
     private func room(in strip: CGFloat) -> CGFloat {
-        max(0, strip - Metrics.lights - dot - 12 - Metrics.plusWidth - Metrics.tabRowHold - doorWidth - 3 * Metrics.tabGap)
+        max(0, strip - Metrics.lights - leadingControlsWidth - 12 - Metrics.plusWidth - Metrics.tabRowHold - doorWidth - 3 * Metrics.tabGap)
     }
 
-    private var agentButtonWidth: CGFloat {
-        let width = AskTab.compactWidth(for: shortcuts.key(for: .toggleAgent)?.display)
-        return browser.active?.isChat == true && !showingNewTab ? max(92, width) : width
-    }
+    private static let layoutWidth: CGFloat = 32
 
-    /// What goes before the tabs: the space's dot, when there are spaces,
-    /// and the Ask button with its shortcut keycap, while Codegraff is on.
-    private var dot: CGFloat {
-        (browser.prefs.usesSpaces ? SpaceDot.width + Metrics.tabGap : 0)
-            + (browser.prefs.usesAgent ? agentButtonWidth + Metrics.tabGap : 0)
+    /// Fixed across page and chat tabs so switching never moves the first tab.
+    private var leadingControlsWidth: CGFloat {
+        Self.layoutWidth + Metrics.tabGap
+            + (browser.prefs.usesSpaces ? SpaceDot.width + Metrics.tabGap : 0)
             + (showingNewTab ? Self.pendingWidth + Metrics.tabGap : 0)
     }
 
@@ -633,148 +626,55 @@ struct AgentRunLabel: ViewModifier {
     }
 }
 
-/// The agent button also brings a full conversation back after a tab change.
-struct AskTab: View {
+/// The task control stays over the column it opens. New chats use the same
+/// tab strip as pages and remain available from the + menu and this button.
+private struct TaskToggle: View {
     @ObservedObject var browser: Browser
     @ObservedObject private var shortcuts = ShortcutStore.shared
-    let pill: Namespace.ID
-    /// Wider in the column of tabs, where it is a row.
-    var title: String?
-
     @State private var hovering = false
     @State private var running = false
 
-    static func compactWidth(for key: String?) -> CGFloat {
-        guard let key, !key.isEmpty else { return 64 }
-        return key.count >= 3 ? 104 : 92
-    }
-
     var body: some View {
-        let live = browser.talkOnStage && browser.active?.isChat != true
         let returning = browser.offersChatReturn && browser.active?.isChat != true
-        let sidebarOpen = browser.consulting && !browser.agentFull && browser.prefs.usesAgent
-        let open = live || sidebarOpen
-        let toggleKey = shortcuts.key(for: .toggleAgent)?.display
-        let expandKey = shortcuts.key(for: .expandAgent)?.display
-        let badgeKey = toggleKey ?? "."
-        let compactW = Self.compactWidth(for: toggleKey)
-
-        HStack(spacing: 0) {
-            Button {
-                if returning { browser.takeStage() }
-                else { browser.toggleAgent() }
-            } label: {
-                HStack(spacing: title == nil ? 5 : 8) {
-                    Image(systemName: returning || live ? "bubble.left" : "sparkle")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(open ? Palette.accent : (hovering ? Palette.ink : Palette.ink.opacity(0.76)))
-                        .frame(width: title == nil ? 13 : 16, height: 16)
-                    if let title {
-                        Text(title)
-                            .font(.system(size: 13, weight: open ? .medium : .regular))
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                    } else {
-                        Text(returning || live ? "Chat" : "Ask")
-                            .font(.system(size: 12, weight: open ? .semibold : .medium))
-                            .lineLimit(1)
-                    }
-                    if returning {
-                        Image(systemName: "arrow.uturn.left")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Palette.muted)
-                            .frame(width: 17, height: 16)
-                    } else if title == nil {
-                        ShortcutBadge(keys: badgeKey, active: open)
-                    }
+        let open = browser.consulting && !browser.agentFull
+        let label = returning ? "Back to chat" : open ? "Hide task sidebar" : "Show task sidebar"
+        let key = shortcuts.key(for: returning ? .expandAgent : .toggleAgent)?.display
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        Button {
+            if returning { browser.takeStage() }
+            else { browser.toggleAgent() }
+        } label: {
+            ZStack {
+                if running {
+                    Ring(size: 14)
+                } else {
+                    Image(systemName: returning ? "arrow.uturn.left" : "sidebar.right")
+                        .font(.system(size: 14, weight: .medium))
                 }
-                .foregroundStyle(open || hovering ? Palette.ink
-                                 : title != nil ? Palette.ink.opacity(0.84)
-                                 : Palette.ink.opacity(0.82))
-                .padding(.leading, title == nil ? 8 : 10)
-                .padding(.trailing, title == nil ? 6 : 4)
-                .padding(.vertical, 5)
-                .frame(maxWidth: title == nil ? nil : .infinity, alignment: .leading)
-                .modifier(AgentRunLabel(agent: browser.agentLoaded ? browser.agent : nil, running: $running))
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(returning ? "Back to chat" : open ? "Hide graff" : "Show graff")
-            .accessibilityValue(running ? "Running" : "")
-
-            if title != nil {
-                HStack(spacing: 5) {
-                    if hovering || open {
-                        Button { browser.toggleAgentFull() } label: {
-                            Image(systemName: live ? "sidebar.right" : "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(Palette.muted)
-                                .frame(width: 20, height: 20)
-                                .background(Palette.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .chromeTooltip(
-                            (live ? "Move Agent to Sidebar" : "Expand Full View")
-                                + (expandKey.map { "   \($0)" } ?? ""),
-                            edge: .bottom
-                        )
-                    }
-                    ShortcutBadge(keys: badgeKey, active: open)
-                        .allowsHitTesting(false)
-                }
-                .padding(.trailing, 8)
-            }
+            .foregroundStyle(Palette.ink.opacity(open || hovering ? 0.92 : 0.72))
+            .frame(width: 32, height: 32)
+            .background(Palette.ink.opacity(hovering ? 0.12 : open ? 0.075 : 0), in: shape)
+            .contentShape(shape)
         }
-        .frame(width: title == nil ? compactW : nil)
-        .frame(maxWidth: title == nil ? nil : .infinity, alignment: .leading)
-        .background {
-            if live, title != nil {
-                // The column's raised glass, as its tabs have.
-                Raised(corner: 9)
-                    .matchedGeometryEffect(id: "live", in: pill)
-            } else if live {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Palette.wash)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(Palette.accent.opacity(0.32), lineWidth: 0.75)
-                    )
-                    .matchedGeometryEffect(id: "live", in: pill)
-            } else if sidebarOpen {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(title != nil ? Palette.ink.opacity(0.085) : Palette.wash)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(Palette.accent.opacity(title != nil ? 0.30 : 0.38), lineWidth: 0.75)
-                    )
-            } else {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(title != nil ? Palette.ink.opacity(hovering ? 0.055 : 0)
-                          : (hovering ? Palette.hover : Palette.wash.opacity(0.68)))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(title != nil ? Color.clear : Palette.hairline, lineWidth: 0.75)
-                    )
-            }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .buttonStyle(TactilePress())
         .onHover { hovering = $0 }
-        .contextMenu { NewChatTabItem(browser: browser) }
-        .chromeTooltip(helpText(open: open, toggleKey: toggleKey, expandKey: expandKey), edge: .bottom)
         .animation(Motion.quick, value: hovering)
         .animation(Motion.quick, value: open)
-    }
-
-    private func helpText(open: Bool, toggleKey: String?, expandKey: String?) -> String {
-        if browser.offersChatReturn, browser.active?.isChat != true {
-            return "Back to chat" + (expandKey.map { "   \($0)" } ?? "")
-                + (toggleKey.map { "  ·  Sidebar \($0)" } ?? "")
+        .background {
+            if browser.agentLoaded {
+                Color.clear.onReceive(browser.agent.$phase) { phase in
+                    running = phase == .working
+                }
+            }
         }
-        let primary = (open ? "Hide Agent Sidebar" : "Show Agent Sidebar") + (toggleKey.map { "   \($0)" } ?? "")
-        let secondary = expandKey.map { "  ·  Full view \($0)" } ?? ""
-        let chatKey = shortcuts.key(for: .newChatTab)?.display
-        return (running ? "Task running  ·  " : "") + primary + secondary
-            + "  ·  New Chat" + (chatKey.map { "   \($0)" } ?? " (right-click)")
+        .accessibilityLabel(label)
+        .accessibilityValue(running ? "Running" : "")
+        .chromeTooltip((running ? "Task running  ·  " : "") + label + (key.map { "   \($0)" } ?? ""), edge: .bottom)
+        .contextMenu {
+            NewChatTabItem(browser: browser)
+            Button(browser.talkOnStage ? "Beside the page" : "Expand full view") { browser.toggleAgentFull() }
+        }
     }
 }
 
@@ -985,8 +885,10 @@ private struct HistoryNavDoor: View {
 extension Mark {
     /// Keep a blank tab's title aligned with sites as the first page loads.
     @ViewBuilder
-    static func site(_ tab: Tab, size: CGFloat) -> some View {
-        if tab.isChat || tab.isBlank {
+    static func site(_ tab: Tab, browser: Browser, size: CGFloat) -> some View {
+        if tab.isChat, let id = tab.chatID, browser.prefs.usesAgent, browser.prefs.agentGuides {
+            ChatMark(chats: browser.chats, id: id, size: size)
+        } else if tab.isChat || tab.isBlank {
             Image(systemName: tab.isChat ? "bubble.left" : "doc")
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(Palette.ink.opacity(0.68))
@@ -1021,6 +923,7 @@ private struct TabPill: View {
     let browser: Browser
     @ObservedObject var tab: Tab
     let live: Bool
+    let raised: Bool
     let editing: Bool
     let editingPin: Bool
     let showsIcon: Bool
@@ -1117,7 +1020,7 @@ private struct TabPill: View {
                 if tab.loading {
                     Ring()
                 } else if showsIcon || tab.isChat {
-                    Mark.site(tab, size: 15)
+                    Mark.site(tab, browser: browser, size: 15)
                 } else {
                     Mark(icon: nil, letter: tab.monogram, size: 15, dim: tab.asleep)
                 }
@@ -1141,7 +1044,7 @@ private struct TabPill: View {
                     .frame(height: 16)
             } else {
                 if showsIcon || tab.isChat {
-                    Mark.site(tab, size: 15)
+                    Mark.site(tab, browser: browser, size: 15)
                 }
                 if tab.bench {
                     // A script's tab, not yours.
@@ -1225,7 +1128,7 @@ private struct TabPill: View {
             // the one thing in the window that says how far in you are, and
             // it says it without adding anything to the window.
             ZStack(alignment: .leading) {
-                Rectangle().fill(Palette.wash)
+                Rectangle().fill(raised ? Palette.ground : Palette.wash)
                 // Not on a pinned square, nor a tab down to its mark. Thirty
                 // points of grey filling from the left behind a single letter
                 // says nothing about anything — it needs the width of a title
@@ -1235,6 +1138,12 @@ private struct TabPill: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay {
+                if raised {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Palette.ink.opacity(0.1), lineWidth: 0.6)
+                }
+            }
             .matchedGeometryEffect(id: "live", in: pill)
         } else if hovering {
             RoundedRectangle(cornerRadius: 9, style: .continuous)

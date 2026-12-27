@@ -132,14 +132,103 @@ struct StepCard: View {
     }
 }
 
+struct TaskProgressButton: View {
+    let progress: AgentPlanProgress
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var open = false
+    @State private var hovered = false
+    @State private var appeared = false
+
+    var body: some View {
+        let total = progress.items.count
+        let fill = appeared || reduceMotion ? progress.fraction : 0
+        Button { open.toggle() } label: {
+            HStack(spacing: 6) {
+                ZStack {
+                    Circle().stroke(Palette.safe.opacity(0.15), lineWidth: 2)
+                    Circle()
+                        .trim(from: 0, to: fill)
+                        .stroke(Palette.safe, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.52), value: fill)
+                }
+                .frame(width: 12, height: 12)
+                .accessibilityHidden(true)
+                Text("\(progress.completed)/\(total) \(total == 1 ? "task" : "tasks")")
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Palette.ink.opacity(0.72))
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(hovered || open ? Palette.hover : Palette.ground, in: Capsule())
+            .overlay(Capsule().strokeBorder(Palette.ink.opacity(0.12), lineWidth: 0.75))
+            .shadow(color: .black.opacity(0.06), radius: 3, y: 1)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(TactilePress())
+        .onHover { hovered = $0 }
+        .onAppear { appeared = true }
+        .help("Show task progress")
+        .accessibilityLabel("Task progress")
+        .accessibilityValue("\(progress.completed) of \(total) complete")
+        .accessibilityHint("Show the checklist")
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Tasks").font(.headline).accessibilityAddTraits(.isHeader)
+                ViewThatFits(in: .vertical) {
+                    TodoRows(items: progress.items, live: true)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ScrollView {
+                        TodoRows(items: progress.items, live: true)
+                            .padding(.trailing, 8)
+                    }
+                }
+                .frame(maxHeight: 280)
+            }
+            .padding(16)
+            .frame(width: 316, alignment: .leading)
+        }
+    }
+}
+
+private struct TodoRows: View {
+    let items: [TodoItem]
+    let live: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                let active = live && item.inProgress == true && !item.done
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: item.done ? "checkmark.circle.fill" : active ? "circle.inset.filled" : "circle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(item.done ? Palette.safe : active ? Palette.ink : Palette.muted)
+                    Text(verbatim: item.text)
+                        .font(.system(size: 12.5, weight: active ? .medium : .regular))
+                        .foregroundStyle(item.done ? Palette.muted : Palette.ink)
+                        .strikethrough(item.done, color: Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: item.text))
+                .accessibilityValue(item.done ? "Complete" : active ? "In progress" : "Pending")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// graff's plan: "Todo  1/2 done", opening to its lines.
 struct TodoCard: View {
     let items: [TodoItem]
+    let live: Bool
 
     @State private var open = false
 
     init(items: [TodoItem], expanded: Bool = false) {
         self.items = items
+        live = expanded
         self._open = State(initialValue: expanded)
     }
 
@@ -173,23 +262,10 @@ struct TodoCard: View {
             .buttonStyle(.plain)
             if open {
                 Rectangle().fill(Palette.hairline).frame(height: 1)
-                VStack(alignment: .leading, spacing: 7) {
-                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Image(systemName: item.done ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(item.done ? Palette.accent : Palette.muted)
-                            Text(item.text)
-                                .font(.system(size: 12))
-                                .foregroundStyle(item.done ? Palette.muted : Palette.ink)
-                                .strikethrough(item.done, color: Palette.muted)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .transition(.opacity)
+                TodoRows(items: items, live: live)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .transition(.opacity)
             }
         }
         .background(Palette.ink.opacity(0.03), in: RoundedRectangle(cornerRadius: 6, style: .continuous))

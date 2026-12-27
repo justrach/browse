@@ -5,6 +5,7 @@
 # installed copy finds it from there.
 #
 #   ./release.sh 1.1.0 "What's new, in a paragraph."   from main: cuts release/v1.1
+#   ./release.sh 1.2.0 "What's new, in a paragraph." "Big Sur"
 #   ./release.sh 1.1.1 "What's new, in a paragraph."   from release/v1.1: a fix
 #
 # Every X.Y has a branch of its own, release/vX.Y, and its tags are made
@@ -20,12 +21,18 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-[ $# -eq 2 ] || { echo 'usage: ./release.sh X.Y.Z "What'\''s new, in a paragraph."' >&2; exit 1; }
+[ $# -ge 2 ] && [ $# -le 3 ] || { echo 'usage: ./release.sh X.Y.Z "What'\''s new, in a paragraph." ["Release name"]' >&2; exit 1; }
 VERSION="$1"
 NOTES="$2"
 [[ "$VERSION" =~ ^([0-9]+\.[0-9]+)\.([0-9]+)$ ]] || { echo "a version is three numbers, like 1.0.2" >&2; exit 1; }
 LINE="${BASH_REMATCH[1]}"
 PATCH="${BASH_REMATCH[2]}"
+if [ $# -eq 3 ] && [ "$PATCH" != 0 ]; then
+  echo "patch releases keep the name of their release line" >&2; exit 1
+fi
+RELEASE_NAME="${3-$(cat RELEASE_NAME)}"
+[[ "$RELEASE_NAME" =~ ^[A-Za-z][A-Za-z0-9\ -]{0,31}$ ]] && [[ "$RELEASE_NAME" != *" " ]] \
+  || { echo "choose a release name of up to 32 letters, digits, spaces and hyphens, starting with a letter" >&2; exit 1; }
 BRANCH="release/v$LINE"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "commit or put away what's changed first" >&2; exit 1; }
 git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null && { echo "v$VERSION is already a tag" >&2; exit 1; }
@@ -51,20 +58,21 @@ CURRENT="$(tr -d '[:space:]' < VERSION)"
   || { echo "$VERSION isn't newer than $CURRENT" >&2; exit 1; }
 
 echo "$VERSION" > VERSION
-{ printf '%s\n\n' "$NOTES"; cat NOTES.md; } > NOTES.md.new && mv NOTES.md.new NOTES.md
-python3 - "$VERSION" <<'PY'
+printf '%s\n' "$RELEASE_NAME" > RELEASE_NAME
+{ printf 'Browse %s · %s\n\n' "$RELEASE_NAME" "$NOTES"; cat NOTES.md; } > NOTES.md.new && mv NOTES.md.new NOTES.md
+python3 - "$VERSION" "$RELEASE_NAME" <<'PY'
 import sys, datetime
-version = sys.argv[1]
+version, name = sys.argv[1:]
 text = open("CHANGELOG.md").read()
 head = "## Unreleased"
 assert head in text, "CHANGELOG.md has no Unreleased section"
-dated = f"## {version} — {datetime.date.today():%-d %B %Y}"
+dated = f"## {version} ({name}) — {datetime.date.today():%-d %B %Y}"
 open("CHANGELOG.md", "w").write(text.replace(head, f"{head}\n\n{dated}", 1))
 PY
 
-git add VERSION NOTES.md CHANGELOG.md
+git add VERSION RELEASE_NAME NOTES.md CHANGELOG.md
 git commit -q -m "browse $VERSION"
-git tag -a "v$VERSION" -m "browse $VERSION"
+git tag -a "v$VERSION" -m "browse $VERSION · $RELEASE_NAME"
 git push -q -u origin "$BRANCH" "v$VERSION"
 echo "v$VERSION pushed from $BRANCH — the release workflow takes it from here:"
 echo "  gh run watch -R justrach/browse \$(gh run list -R justrach/browse -w release -L 1 --json databaseId -q '.[0].databaseId')"

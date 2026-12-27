@@ -369,8 +369,7 @@ final class Browser: NSObject, ObservableObject {
         agentFeedback = AgentFeedbackDraft(kind: kind, details: details)
     }
 
-    /// The talk on the stage where a page would be: the Ask tab is the one
-    /// in front (see AskTab in TabBar.swift).
+    /// A full-page conversation occupies the stage in place of the website.
     var talkOnStage: Bool { consulting && agentFull && prefs.usesAgent }
 
     /// ⌘;. Toggle Codegraff's agent sidebar beside the current page — or close

@@ -345,6 +345,7 @@ struct AgentStarters: View {
     @ObservedObject var agent: Agent
     var page: Tab? = nil
     var compact = false
+    var inMenu = false
     private var canCompare: Bool { browser.tabs.lazy.filter { AgentMention.eligible($0) }.prefix(2).count > 1 }
 
     private var hasPage: Bool { page?.isBlank == false }
@@ -370,7 +371,11 @@ struct AgentStarters: View {
     }
 
     var body: some View {
-        if compact {
+        if inMenu {
+            ForEach(prompts, id: \.0) { title, icon, prompt in
+                Button { start(prompt) } label: { Label(title, systemImage: icon) }
+            }
+        } else if compact {
             VStack(alignment: .leading, spacing: 1) {
                 ForEach(prompts, id: \.0) { title, icon, prompt in
                     CompactStarterRow(title: title, icon: icon, disabled: agent.asking?.isQuestion == true) {

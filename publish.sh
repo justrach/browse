@@ -79,8 +79,9 @@ if [ "$1" = "github" ]; then
   if [ -n "$NEWEST" ] && [ "$(printf '%s\n%s\n' "${NEWEST#v}" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]; then
     LATEST=false
   fi
+  RELEASE_NAME="$(plutil -extract BrowseReleaseName raw -o - build/browse.app/Contents/Info.plist 2>/dev/null || true)"
   gh release create "v$VERSION" -R "$REPO" --verify-tag --latest="$LATEST" \
-    --title "browse $VERSION" --notes-file "$NOTES_FILE" \
+    --title "browse $VERSION${RELEASE_NAME:+ · $RELEASE_NAME}" --notes-file "$NOTES_FILE" \
     "${FILES[@]/#/build/}"
   exit 0
 fi

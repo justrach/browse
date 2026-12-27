@@ -6,6 +6,9 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -123,6 +126,49 @@ class ReleaseNotesTests(unittest.TestCase):
     def test_patch_line_previous_tag_selection(self) -> None:
         prev = release_notes.find_prev_tag((1, 13, 1), self.changelog_text)
         self.assertEqual(prev, "v1.13.0")
+
+    def test_named_release_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copy(ROOT / "release.sh", root)
+            (root / "VERSION").write_text("2.0.0\n")
+            (root / "RELEASE_NAME").write_text("Pacific\n")
+            (root / "CHANGELOG.md").write_text("## Unreleased\n\n### Added\n\n- One\n\n## 2.0.0\n")
+            (root / "NOTES.md").write_text("Earlier.\n")
+            # Only emulate the release script's Git preconditions. All files stay here.
+            git = root / "git"
+            git.write_text("""#!/bin/sh
+case "$*" in
+  'rev-parse -q --verify '*) exit 1 ;;
+  'rev-parse --abbrev-ref HEAD') echo "$FAKE_BRANCH" ;;
+  'rev-parse '*) echo commit ;;
+  'tag '*) echo "$*" >> tags ;;
+esac
+""")
+            git.chmod(0o700)
+
+            def cut(version, *name, branch="main", ok=True):
+                env = dict(os.environ, FAKE_BRANCH=branch, PATH=tmp + os.pathsep + os.environ["PATH"])
+                run = subprocess.run(
+                    ["/bin/bash", "release.sh", version, "Summary.", *name],
+                    cwd=tmp, env=env, capture_output=True, text=True,
+                )
+                self.assertEqual(run.returncode == 0, ok, run.stderr)
+
+            cut("2.1.0")
+            self.assertIn("## 2.1.0 (Pacific) — ", (root / "CHANGELOG.md").read_text())
+            cut("2.2.0", "Big Sur")
+            cut("2.2.1", "Rename", branch="release/v2.2", ok=False)
+            cut("2.2.1", branch="release/v2.2")
+            cut("2.3.0", "Bad\nName", ok=False)
+            self.assertEqual((root / "VERSION").read_text().strip(), "2.2.1")
+            self.assertEqual((root / "RELEASE_NAME").read_text().strip(), "Big Sur")
+            self.assertIn("tag -a v2.2.1 -m browse 2.2.1 · Big Sur", (root / "tags").read_text())
+            self.assertTrue((root / "NOTES.md").read_text().startswith("Browse Big Sur · Summary.\n"))
+            change = (root / "CHANGELOG.md").read_text()
+            self.assertIn("## 2.2.1 (Big Sur) — ", change)
+            self.assertEqual(release_notes.find_prev_tag((2, 2, 1), change), "v2.2.0")
+            self.assertIn("- One", release_notes.extract_changelog_section(change, "2.1.0"))
 
     def test_notes_fallback_when_changelog_misses_version(self) -> None:
         notes_text = "First line of notes\ncontinued on line two.\n\nOlder release line.\n"

@@ -13,6 +13,7 @@ struct AgentActivity: View {
     let responding: Bool
     let full: Bool
     let visit: (URL) -> Void
+    var guide: BrowseGuide? = nil
     var design = false
     var waiting: String? = nil
     var onReconnect: (() -> Void)? = nil
@@ -37,7 +38,7 @@ struct AgentActivity: View {
         // Decide from this turn's activity. An open page can outlive a turn
         // and mustn't turn an unrelated follow-up into a browsing task.
         let compact = design || overview.latestThinking != nil || entries.contains { entry in
-            if entry.kind == .page { return true }
+            if entry.kind == .page || entry.kind == .plan || entry.todo != nil { return true }
             guard entry.kind == .tool else { return false }
             switch (entry.step ?? Steps.fallback(entry)).kind {
             case .browse, .web, .fetch: return true
@@ -62,6 +63,7 @@ struct AgentActivity: View {
                 }
             } else if !entries.isEmpty || !live {
                 HStack(spacing: 8) {
+                    if !live, let guide { GuideLabel(guide: guide, full: full) }
                     disclosure(overview, activity: entries)
                     if !overview.sources.isEmpty { sourcesMenu(overview.sources) }
                 }
@@ -95,6 +97,15 @@ struct AgentActivity: View {
     private func browserHeading(_ title: String, _ overview: AgentActivitySummary) -> some View {
         let canExpand = !live || entries.count != 1 || overview.latestThinking == nil
         return HStack(spacing: 10) {
+            if let guide {
+                let working = live && waiting == nil && columnVisible
+                ViewThatFits(in: .horizontal) {
+                    GuideLabel(guide: guide, full: full, active: working)
+                    GuideAvatar(guide: guide, size: 22, active: working)
+                        .help(guide.name)
+                }
+                .layoutPriority(-1)
+            }
             Button { expanded.toggle() } label: {
                 HStack(spacing: 6) {
                     Text(title)
@@ -152,7 +163,8 @@ struct AgentActivity: View {
         if columnVisible {
             let running = entries.last { $0.kind == .tool && $0.status == "in_progress" }
             let lastTool = compact ? entries.last { $0.kind == .tool } : nil
-            let plan = entries.last { $0.kind == .plan }?.todo?.first { !$0.done }?.text
+            let items = AgentPlanProgress.latest(in: entries[...])
+            let plan = (items?.first { $0.inProgress == true } ?? items?.first { !$0.done })?.text
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let elapsed = max(0, Int(context.date.timeIntervalSince(started ?? context.date)))
                 // The last stream update can predate this turn.
@@ -226,7 +238,9 @@ struct AgentActivity: View {
         }()
 
         HStack(spacing: 7) {
-            if waiting != nil {
+            if let guide {
+                GuideLabel(guide: guide, full: full, active: waiting == nil && columnVisible)
+            } else if waiting != nil {
                 Image(systemName: "pause.circle")
                     .font(.system(size: 10.5))
                     .foregroundStyle(Palette.accent)

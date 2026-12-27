@@ -69,6 +69,16 @@ enum Palette {
     }
 }
 
+/// A solid continuation of the tab strip, even where a narrow window puts
+/// the task over a live web view.
+struct TaskBackdrop: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Palette.ground.overlay(Palette.ink.opacity(scheme == .dark ? 0.055 : 0.078))
+    }
+}
+
 /// Light, dark, or the Mac's own — the one choice that colours everything.
 enum Look: String, CaseIterable, Identifiable {
     case light, dark, system
@@ -156,7 +166,8 @@ enum Metrics {
     static let sideMin: CGFloat = 176
     static let sideMax: CGFloat = 440
     /// The agent's column down the right, when it is on (see Agent.swift).
-    static let agent: CGFloat = 360
+    static let agent: CGFloat = 306
+    static let taskHeader: CGFloat = 42
     static let agentMin: CGFloat = 300
     static let agentMax: CGFloat = 640
     /// The measure its talk is held to when it fills the stage (see

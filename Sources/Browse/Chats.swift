@@ -29,6 +29,11 @@ struct Chat: Codable, Identifiable, Equatable {
     var unread: Bool?
     var archived: Bool?
 
+    var guide: BrowseGuide? {
+        guard nanoModel == nil else { return nil }
+        return entries.last(where: { $0.kind == .you })?.guide
+    }
+
     var isPinned: Bool { pinned == true }
     var isUnread: Bool { unread == true }
     var isArchived: Bool { archived == true }
