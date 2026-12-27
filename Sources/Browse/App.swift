@@ -35,6 +35,9 @@ struct BrowseApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("New Tab") { browser.newTab() }
                     .shortcut(shortcuts.key(for: .newTab))
+                Button("New Chat Tab") { browser.newChatTab() }
+                    .shortcut(shortcuts.key(for: .newChatTab))
+                    .disabled(!browser.prefs.usesAgent)
                 Button("New Private Tab") { browser.newShyTab() }
                     .shortcut(shortcuts.key(for: .newPrivateTab))
                 Button("Reopen Closed Tab") { browser.reopen() }
@@ -141,7 +144,7 @@ struct BrowseApp: App {
                     if let tab = browser.active { browser.talk(about: tab, task: Browser.fillTask) }
                 }
                 .shortcut(shortcuts.key(for: .fillFormWithAgent))
-                .disabled(browser.active?.isBlank != false)
+                .disabled(browser.active?.isBlank != false || browser.active?.isChat == true)
                 Divider()
                 Button("Zoom In") { browser.zoom(by: 1.1) }
                     .shortcut(shortcuts.key(for: .zoomIn))
@@ -238,7 +241,8 @@ struct BrowseApp: App {
                             Button {
                                 browser.reopen(ghost)
                             } label: {
-                                MenuLine(title: ghost.label, url: ghost.url)
+                                if let url = ghost.url { MenuLine(title: ghost.label, url: url) }
+                                else { Label(ghost.label, systemImage: "bubble.left") }
                             }
                         }
                     }
@@ -622,6 +626,7 @@ struct ContentView: View {
                 ChatWithSource(browser: browser, framed: arcFrame) {
                     AgentColumn(browser: browser, agent: browser.agent, prefs: browser.prefs,
                                 full: true, fullHeight: arcFrame, darkCanvas: darkCanvas)
+                        .id(browser.active?.isChat == true ? browser.activeID : nil)
                 }
                 .padding(.leading, arcFrame && !sidebar ? Split.gap : 0)
                 .padding(.trailing, arcFrame ? Split.gap : 0)
@@ -872,7 +877,7 @@ struct ContentView: View {
             sheet { ShortcutGuide(browser: browser) }
                 close: { browser.showingShortcuts = false }
         }
-        if browser.isTabCycling {
+        if browser.tabCycleVisible {
             ZStack {
                 Color.black.opacity(0.08)
                     .ignoresSafeArea()
@@ -944,7 +949,10 @@ struct ContentView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-            .overlay { panels.id(themes.tick) }
+            .overlay {
+                panels.id(themes.tick)
+                    .animation(Motion.reduced ? nil : .easeOut(duration: 0.11), value: browser.tabCycleVisible)
+            }
             .overlay { TooltipOverlay(hub: tooltipHub).id(themes.tick).ignoresSafeArea() }
             .coordinateSpace(name: TooltipSpace.name)
             .environment(tooltipHub)
@@ -1071,9 +1079,11 @@ struct ContentView: View {
     /// WebAuthn refuses to run on a document that isn't focused, and so do a
     /// number of paste and shortcut handlers pages install for themselves.
     private func handBack() {
-        guard !browser.fieldShowing, browser.editingTab == nil else { return }
+        guard let id = browser.activeID, !browser.fieldShowing, browser.editingTab == nil else { return }
         DispatchQueue.main.async {
-            guard let web = browser.active?.web, let window = web.window else { return }
+            guard browser.activeID == id, !browser.fieldShowing, browser.editingTab == nil,
+                  !browser.talkOnStage, !browser.hasModalOverlay, !browser.finding, browser.peekTab == nil,
+                  let web = browser.active?.built, let window = web.window else { return }
             window.makeFirstResponder(web)
         }
     }
@@ -1682,7 +1692,7 @@ struct ContentView: View {
                 browser.picked = nil
                 return true
             }
-            guard browser.editing, browser.active?.isBlank == false else { return false }
+            guard browser.editing, browser.openingNewTab || browser.active?.isBlank == false else { return false }
             browser.dismiss()
             return true
         }
@@ -1742,9 +1752,7 @@ struct ContentView: View {
 
         // Tab is the page's: it moves between a form's fields and a page's
         // links, as in every browser. It used to walk the row of tabs, which
-        // took it from anyone filling in a form. ⌃Tab walks the row and comes
-        // round to the first again, ⌃⇧Tab the other way — the keys every
-        // other browser uses for that.
+        // took it from anyone filling in a form. ⌃Tab cycles recent tabs.
         //
         // While an address is being typed, the list under the field is what
         // there is to move through, and Return takes whatever the walk landed on.
@@ -1786,7 +1794,11 @@ struct ContentView: View {
         if flags.contains(.command), !flags.contains(.option), !flags.contains(.control),
            event.keyCode == 36, browser.fieldShowing, !browser.talkOnStage, !browser.omnibox.showingChats,
            !(event.window?.firstResponder is NanoTextView) {
-            browser.askFromAddress(browser.typed)
+            if browser.newTabHomeShowing && browser.agentLoaded && browser.agent.hasDraft {
+                browser.openNewTabDraft(browser.typed)
+            } else {
+                browser.askFromAddress(browser.typed)
+            }
             return true
         }
 
@@ -1828,6 +1840,8 @@ struct ContentView: View {
         switch id {
         case .newTab:
             browser.newTab()
+        case .newChatTab:
+            browser.newChatTab()
         case .newPrivateTab:
             browser.newShyTab()
         case .reopenTab:

@@ -267,7 +267,7 @@ final class Tab: ObservableObject, Identifiable {
     @MainActor static let byWebView = NSMapTable<WKWebView, Tab>.weakToWeakObjects()
 
     private func syncStageModel() {
-        let live = !isBlank && !asleep && !floating
+        let live = !isChat && !isBlank && !asleep && !floating
         if stageModel.showsLiveWeb != live { stageModel.showsLiveWeb = live }
         let overlay = cover != nil || floating || failure != nil || firstPageStatus != nil || (loading && !isBlank) || pull != nil
         if stageModel.hasOverlay != overlay { stageModel.hasOverlay = overlay }
@@ -792,6 +792,8 @@ final class Tab: ObservableObject, Identifiable {
     /// When you last looked at it. The summon lists pages by this, because
     /// what you were just reading is what you are most likely to want back.
     private(set) var touched = Date()
+    /// Background opens count as activity for sleep, but have never been selected.
+    var lastSelected: TimeInterval = 0
 
     /// Set on a tab brought back from the last session and not yet opened. It
     /// has a name and an address in the row, and costs nothing until you go to
@@ -820,7 +822,19 @@ final class Tab: ObservableObject, Identifiable {
 
     /// A tab that has never been anywhere shows the address field instead of a
     /// page. It still owns a web view — built now, warm by the time it's needed.
-    var isBlank: Bool { address == nil }
+    var isBlank: Bool { address == nil && !isChat }
+
+    // A conversation owns a place in the row without a WebKit document.
+    // It gets a history identifier only after the first question is sent.
+    private(set) var isChat = false
+    private(set) var chatID: UUID?
+
+    func showChat(_ id: UUID?, title: String) {
+        isChat = true
+        chatID = id
+        let label = title.isEmpty ? "New Chat" : title
+        if self.title != label { self.title = label }
+    }
 
     /// The title if the page has offered one, the address until it does. A tab
     /// that says nothing at all for the first second of every load is a tab you
@@ -1269,6 +1283,7 @@ final class Tab: ObservableObject, Identifiable {
     }
 
     func go(to url: URL) {
+        guard !isChat else { return }
         // Judged by the page it shows, not by how it was made: a tab an
         // extension's page opened with window.open is built from that
         // extension's configuration too. A tab with no page yet was just
@@ -1562,6 +1577,7 @@ final class Tab: ObservableObject, Identifiable {
     private static let reviveProbeCooldown: TimeInterval = 60
 
     func revive(idleFor: TimeInterval? = nil) {
+        guard !isChat else { return }
         // Keeping a Little Window selects the tab. It can still be waiting
         // for Shield or its window and has no WebKit URL to revive yet.
         guard !startPending else { return }

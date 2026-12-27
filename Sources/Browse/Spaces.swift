@@ -351,7 +351,7 @@ extension Browser {
         }
         var destination = parked[targetID] ?? Parked(tabs: [], active: nil)
 
-        let sharedStore = Spaces.store(for: spaceID) === Spaces.store(for: targetID)
+        let sharedStore = tab.isChat || Spaces.store(for: spaceID) === Spaces.store(for: targetID)
         let moved: Tab
         if sharedStore {
             moved = tab
@@ -399,6 +399,11 @@ extension Browser {
         var entries: [Session.Entry] = []
         var activeIndex = 0
         for tab in row.tabs {
+            if !tab.shy, !tab.bench, let id = tab.chatID {
+                if tab.id == row.active { activeIndex = entries.count }
+                entries.append(Session.Entry(url: "", title: "", groupID: tab.userGroupID, chatID: id))
+                continue
+            }
             guard !tab.shy, !tab.bench,
                   let url = tab.pending ?? tab.address,
                   url.scheme?.hasPrefix("http") == true

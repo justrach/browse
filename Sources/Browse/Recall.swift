@@ -115,7 +115,7 @@ struct HistoryPanel: View {
                                                     browser.open(trace.url, foreground: foreground, from: browser.active)
                                                 } else {
                                                     browser.recalling = false
-                                                    browser.active?.go(to: trace.url)
+                                                    browser.visit(trace.url)
                                                 }
                                             },
                                             forget: {
@@ -571,14 +571,16 @@ private struct GhostRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            let host = ghost.url.host()?.lowercased() ?? ""
-            Mark(icon: Favicons.shared.cached(host), letter: String(host.replacingOccurrences(of: "www.", with: "").prefix(1)).uppercased(), size: 16)
+            if let url = ghost.url {
+                let host = url.host()?.lowercased() ?? ""
+                Mark(icon: Favicons.shared.cached(host), letter: String(host.replacingOccurrences(of: "www.", with: "").prefix(1)).uppercased(), size: 16)
+            } else { Image(systemName: "bubble.left") }
             Text(ghost.label)
                 .font(.system(size: 13))
                 .foregroundStyle(Palette.ink)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            Text(Address.pretty(ghost.url))
+            Text(ghost.url.map { Address.pretty($0) } ?? "Chat")
                 .font(.system(size: 11.5))
                 .foregroundStyle(Palette.muted)
                 .lineLimit(1)

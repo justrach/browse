@@ -183,8 +183,7 @@ struct AgentComposer: View {
         switch chosen.action {
         case .newChat:
             agent.draft = ""
-            agent.startOver()
-            browser.focusAgent()
+            browser.newChatTab()
         case .model:
             agent.draft = ""
             modelOpenRequest &+= 1
@@ -250,17 +249,15 @@ struct AgentComposer: View {
     @ViewBuilder
     private var choices: some View {
         HStack(spacing: 6) {
-            if let current = agent.pickerModel {
-                ModelPicker(agent: agent, current: current, openRequest: modelOpenRequest)
-                    .help("Switch agent, model, or reasoning effort   /model")
-            } else if agent.availableBackends.count > 1 || agent.phase == .starting || agent.nanoPreferences.agentNanoAttention {
-                let placeholder = Agent.Model(
+            if agent.pickerModel != nil || agent.availableBackends.count > 1 || agent.phase == .starting || agent.nanoPreferences.agentNanoAttention {
+                // Keep an open picker mounted when the first model arrives.
+                let current = agent.pickerModel ?? Agent.Model(
                     provider: agent.backend.providerKey,
                     name: agent.backend.rawValue,
                     displayName: agent.phase == .starting ? "Starting \(agent.backend.shortName)…" : agent.backend.title
                 )
-                ModelPicker(agent: agent, current: placeholder, openRequest: modelOpenRequest)
-                    .help("Switch agent or model   /model")
+                ModelPicker(agent: agent, current: current, openRequest: modelOpenRequest)
+                    .help("Switch agent, model, reasoning effort or speed   /model")
             }
         }
         .disabled(agent.phase == .working)
@@ -330,7 +327,7 @@ struct AgentComposer: View {
                 }
                 .padding(.horizontal, 9)
             }
-            if full, agent.entries.isEmpty, agent.pinned == nil, let tab = browser.active, !tab.isBlank, agent.asking == nil {
+            if full, agent.entries.isEmpty, agent.pinned == nil, let tab = browser.active, !tab.isChat, !tab.isBlank, agent.asking == nil {
                 Button { agent.pin(tab) } label: {
                     Label("Attach current page", systemImage: "plus")
                         .font(.system(size: 11.5))
@@ -794,7 +791,7 @@ struct AgentComposer: View {
         Menu {
             Button(action: pickImageFiles) { Label("Attach images…", systemImage: "photo") }
             Button(action: insertAtMention) { Label("Mention tabs or history", systemImage: "at") }
-            if agent.pinned == nil, let tab = browser.active, !tab.isBlank {
+            if agent.pinned == nil, let tab = browser.active, !tab.isChat, !tab.isBlank {
                 Button { agent.pin(tab) } label: {
                     Label("Attach current page", systemImage: "pin")
                 }

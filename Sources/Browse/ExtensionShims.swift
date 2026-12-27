@@ -929,20 +929,20 @@ enum ExtensionShims {
         // MARK: sessions — the tabs you closed
         case "sessions.getRecentlyClosed":
             let limit = (first as? [String: Any])?["maxResults"] as? Int ?? 25
-            return browser.ghosts.reversed().prefix(limit).map { ghost in
+            return browser.ghosts.reversed().filter { $0.url != nil }.prefix(limit).map { ghost in
                 ["lastModified": Int(Date().timeIntervalSince1970),
-                 "tab": ["sessionId": ghost.id.uuidString, "url": ghost.url.absoluteString, "title": ghost.title,
+                 "tab": ["sessionId": ghost.id.uuidString, "url": ghost.url?.absoluteString ?? "", "title": ghost.title,
                          "index": ghost.index, "windowId": 1, "active": false, "pinned": false, "highlighted": false,
                          "incognito": false, "selected": false, "discarded": false, "autoDiscardable": true, "groupId": -1]] as [String: Any]
             }
         case "sessions.getDevices":
             return []
         case "sessions.restore":
-            let ghost = (first as? String).flatMap { key in browser.ghosts.first { $0.id.uuidString == key } } ?? browser.ghosts.last
-            guard let ghost else { throw Unsupported(what: "Nothing to restore") }
+            let ghost = (first as? String).flatMap { key in browser.ghosts.first { $0.id.uuidString == key } } ?? browser.ghosts.last { $0.url != nil }
+            guard let ghost, let url = ghost.url else { throw Unsupported(what: "Nothing to restore") }
             browser.reopen(ghost)
             return ["lastModified": Int(Date().timeIntervalSince1970),
-                    "tab": ["url": ghost.url.absoluteString, "title": ghost.title, "index": ghost.index, "windowId": 1]]
+                    "tab": ["url": url.absoluteString, "title": ghost.title, "index": ghost.index, "windowId": 1]]
 
         // MARK: top sites — the most visited in history
         case "topSites.get":

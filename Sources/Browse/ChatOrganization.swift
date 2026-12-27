@@ -45,7 +45,15 @@ private struct ChatNameEditor: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(project ? "Move" : "Rename") {
                     if project { chats.move(request.chat.id, to: trimmed) }
-                    else { chats.rename(request.chat.id, to: name) }
+                    else {
+                        chats.rename(request.chat.id, to: name)
+                        if let chat = chats.all.first(where: { $0.id == request.chat.id }),
+                           let browser = AgentTools.shared.browser {
+                            for tab in browser.tabs where tab.chatID == chat.id {
+                                tab.showChat(chat.id, title: chat.title)
+                            }
+                        }
+                    }
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)

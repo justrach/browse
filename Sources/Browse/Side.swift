@@ -7,6 +7,7 @@ import SwiftUI
 /// other way. The traffic lights keep their corner; the column starts under
 /// them and the page takes the whole height beside it.
 struct SideBar: View {
+    private var showingNewTab: Bool { browser.openingNewTab && browser.newTabHomeShowing }
     @ObservedObject var browser: Browser
     @ObservedObject var prefs: Preferences
     /// True when sliding out over the page from a folded edge (Fold.swift),
@@ -50,6 +51,14 @@ struct SideBar: View {
     /// as favourites are in Arc, rather than a key on a keyboard.
     private static let square: CGFloat = 48
     private static let pinGap: CGFloat = 6
+    private static let actionsHeight: CGFloat = 36
+
+    private var compactHelm: Bool { prefs.sideWidth < Metrics.sideLights + Metrics.helm + 48 }
+
+    private var helmWidth: CGFloat {
+        guard let tab = browser.active, !tab.isChat, !tab.isBlank, browser.chatSource == nil else { return 0 }
+        return compactHelm ? 54 : Metrics.helm
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -65,7 +74,7 @@ struct SideBar: View {
                 DragStrip()
                     .frame(width: 10 + Metrics.sideLights)
                 Color.clear
-                    .frame(width: Metrics.helm)
+                    .frame(width: helmWidth)
                     .allowsHitTesting(false)
                 DragStrip()
                 Color.clear
@@ -79,27 +88,31 @@ struct SideBar: View {
                 // them and the sidebar toggle tucked cleanly into the top-right
                 // corner — no horizontal rule cutting across the column edge.
                 let foldKey = shortcuts.key(for: .toggleFold)?.display
+                let foldAction = browser.folded ? "Keep Sidebar Open" : "Hide Sidebar"
                 HStack(spacing: 0) {
                     Color.clear.frame(width: Metrics.sideLights)
-                    Helm(browser: browser)
+                    Helm(browser: browser, compact: compactHelm)
                     Spacer(minLength: 0)
                     Door(
                         icon: "sidebar.left",
-                        help: "Hide Sidebar" + (foldKey.map { "   \($0)" } ?? "")
+                        help: foldAction + (foldKey.map { "   \($0)" } ?? "")
                     ) {
                         browser.toggleFold()
                     }
+                    .accessibilityLabel(foldAction)
                 }
                 .frame(height: Metrics.strip)
                 .padding(.bottom, 2)
+
+                tabActions
 
                 // The spaces side by side, as pages: two fingers sideways move
                 // the one on screen and the next one together, the next one
                 // coming in as this one goes, with nothing between them.
                 pages
-                    .animation(Motion.glide, value: browser.activeID)
+                    .animation(Motion.reduced ? nil : .easeOut(duration: 0.16), value: browser.activeID)
                     .animation(Motion.glide, value: browser.editingTab)
-                    .animation(Motion.settle, value: browser.tabs.map(\.id))
+                    .animation(Motion.reduced ? nil : Motion.settle, value: browser.tabs.map(\.id))
                     .animation(Motion.settle, value: browser.pinnedCount)
 
                 Spacer(minLength: 0)
@@ -248,6 +261,55 @@ struct SideBar: View {
         browser.makingSpace ? browser.spaces.count : (browser.spaces.firstIndex { $0.id == browser.spaceID } ?? 0)
     }
 
+    /// Stay in reach even after scrolling through a long list of tabs.
+    private var tabActions: some View {
+        let chat = prefs.usesAgent
+        let title = chat ? "New Chat" : "Search Tabs"
+        let shortcut = shortcuts.key(for: chat ? .newChatTab : .searchTabs)?.display
+        let searchKey = shortcuts.key(for: .searchTabs)?.display
+        return HStack(spacing: 2) {
+            Button {
+                if chat { browser.newChatTab() }
+                else { browser.summon() }
+            } label: {
+                HStack(spacing: 0) {
+                    Image(systemName: chat ? "square.and.pencil" : "magnifyingglass")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(width: 16)
+                        .padding(.trailing, 6)
+                    Text(title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize()
+                    Spacer(minLength: 0)
+                    if let shortcut {
+                        ViewThatFits(in: .horizontal) {
+                            ShortcutBadge(keys: shortcut).padding(.leading, 6).fixedSize()
+                            Color.clear.frame(width: 0, height: 0)
+                        }
+                        .accessibilityHidden(true)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 30)
+                .foregroundStyle(Palette.ink.opacity(0.88))
+                .background(Palette.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(TactilePress())
+            .accessibilityLabel(title)
+            .chromeTooltip(title + (shortcut.map { "   \($0)" } ?? ""), edge: .bottom)
+            if chat {
+                Door(icon: "magnifyingglass", help: "Search Tabs" + (searchKey.map { "   \($0)" } ?? "")) {
+                    browser.summon()
+                }
+                .accessibilityLabel("Search Tabs")
+            }
+            TabLayoutButton(browser: browser, sidebar: true)
+        }
+        .frame(height: SideBar.actionsHeight, alignment: .top)
+    }
+
     private var pages: some View {
         let width = prefs.sideWidth
         let swipe = browser.spaceSwipe
@@ -306,7 +368,13 @@ struct SideBar: View {
                         // ⇧⌘], a link opening beside the one on screen.
                         .onChange(of: browser.activeID) { _, id in
                             guard let id else { return }
-                            withAnimation(Motion.glide) { proxy.scrollTo(id) }
+                            withAnimation(Motion.reduced ? nil : Motion.glide) { proxy.scrollTo(id) }
+                        }
+                        .onChange(of: showingNewTab) { _, pending in
+                            withAnimation(Motion.reduced ? nil : Motion.glide) {
+                                if pending { proxy.scrollTo("pending-tab") }
+                                else if let id = browser.activeID { proxy.scrollTo(id) }
+                            }
                         }
                         .onAppear {
                             if let id = browser.activeID { proxy.scrollTo(id, anchor: .center) }
@@ -404,14 +472,20 @@ struct SideBar: View {
         let pinRows = pins == 0 ? 0 : (pins + cols - 1) / cols
         let pinBlock = pinRows == 0 ? 0
             : CGFloat(pinRows) * pinHeight + CGFloat(pinRows - 1) * SideBar.pinGap + 10
-        return Metrics.strip + 2 + pinBlock + rowsContentHeight + 6
+        return Metrics.strip + 2 + SideBar.actionsHeight + pinBlock + rowsContentHeight + 6
     }
 
     // MARK: - the pinned squares
 
     private var pinnedTabs: [Tab] { browser.tabs.filter { $0.pin != nil } }
     private var agentTabs: [Tab] { browser.agentTabs }
-    private var looseTabs: [Tab] { browser.personalLooseTabs }
+    private var looseTabs: [Tab] { Self.visibleLooseTabs(browser) }
+
+    private static func visibleLooseTabs(_ browser: Browser) -> [Tab] {
+        let tabs = browser.personalLooseTabs
+        guard let blank = browser.blankBehindNewTab else { return tabs }
+        return tabs.filter { $0.id != blank }
+    }
 
     /// Three columns is the block's own shape — up to six pins, that's two
     /// full rows, and one or two is just those same three places with a
@@ -457,7 +531,7 @@ struct SideBar: View {
         // would shuttle between two cells for as long as the finger stayed.
         let showsIcon = prefs.glyph == .icons
         let editingPin = browser.editingPin
-        let activeID = browser.activeID
+        let activeID = showingNewTab ? nil : browser.activeID
         let talkOnStage = browser.talkOnStage
         return VStack(spacing: 0) { PinGrid(columns: cols, width: width, height: height, spacing: SideBar.pinGap) {
             ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
@@ -561,7 +635,7 @@ struct SideBar: View {
         let tops = pairTops(in: tabs)
         return VStack(spacing: SideBar.gap) {
             ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
-                let isLive = tab.id == activeID && !talkOnStage
+                let isLive = tab.id == activeID && (!talkOnStage || tab.isChat)
                 let isEditing = editingTab == tab.id
                 let inSplit = splitPair.map { $0.left == tab.id || $0.right == tab.id } ?? false
                 SideRow(
@@ -596,6 +670,7 @@ struct SideBar: View {
                 .modifier(Carried(
                     index: index, count: tabs.count, step: step, vertical: true, space: "rows",
                     outside: { point in
+                        guard !tab.isChat else { return false }
                         let at = CGPoint(x: point.x + rowsOrigin.x, y: point.y + rowsOrigin.y)
                         let out = at.x > prefs.sideWidth + 16
                         browser.dragOut(tab, at: out ? at : nil)
@@ -607,7 +682,7 @@ struct SideBar: View {
                     browserID: ObjectIdentifier(browser),
                     onMerge: { targetID, onLeft in
                         guard let target = browser.tabs.first(where: { $0.id == targetID }),
-                              !target.isBlank
+                              !target.isBlank, !target.isChat, !tab.isChat
                         else { return }
                         if browser.activeID != target.id { browser.select(target) }
                         browser.open(tab, on: onLeft ? .left : .right)
@@ -708,7 +783,7 @@ struct SideBar: View {
 
                     VStack(spacing: SideBar.gap) {
                         let step = SideBar.row + SideBar.gap
-                        let activeID = browser.activeID
+                        let activeID = showingNewTab ? nil : browser.activeID
                         let talkOnStage = browser.talkOnStage
                         let editingTab = browser.editingTab
                         let splitPair = browser.shownSplit.map { ($0.left.id, $0.right.id) }
@@ -718,7 +793,7 @@ struct SideBar: View {
                         let refusals = browser.refusals
                         let pinnedCount = browser.pinnedCount
                         ForEach(Array(grouped.enumerated()), id: \.element.id) { index, tab in
-                            let isLive = tab.id == activeID && !talkOnStage
+                            let isLive = tab.id == activeID && (!talkOnStage || tab.isChat)
                             let isEditing = editingTab == tab.id
                             let inSplit = splitPair.map { $0.0 == tab.id || $0.1 == tab.id } ?? false
                             SideRow(
@@ -737,6 +812,7 @@ struct SideBar: View {
                             .modifier(Carried(
                                 index: index, count: grouped.count, step: step, vertical: true, space: "agentRows",
                                 outside: { point in
+                                    guard !tab.isChat else { return false }
                                     let at = CGPoint(x: point.x + agentRowsOrigin.x, y: point.y + agentRowsOrigin.y)
                                     let out = at.x > prefs.sideWidth + 16
                                     browser.dragOut(tab, at: out ? at : nil)
@@ -769,7 +845,7 @@ struct SideBar: View {
         let agentList = agentTabs
         let looseList = looseTabs
         let pinnedCount = browser.pinnedCount
-        let activeID = browser.activeID
+        let activeID = showingNewTab ? nil : browser.activeID
         let talkOnStage = browser.talkOnStage
         let editingTab = browser.editingTab
         let splitPair = browser.shownSplit.map { (left: $0.left.id, right: $0.right.id) }
@@ -792,7 +868,7 @@ struct SideBar: View {
                 if !members.isEmpty {
                     let indexByID = Dictionary(uniqueKeysWithValues: members.enumerated().map { ($0.element.id, $0.offset) })
                     UserGroupSection(browser: browser, group: group, members: members) { tab in
-                        let isLive = tab.id == activeID && !talkOnStage
+                        let isLive = tab.id == activeID && (!talkOnStage || tab.isChat)
                         let isEditing = editingTab == tab.id
                         let inSplit = splitPair.map { $0.left == tab.id || $0.right == tab.id } ?? false
                         let groupIndex = indexByID[tab.id] ?? 0
@@ -816,6 +892,7 @@ struct SideBar: View {
                             vertical: true,
                             space: "rows",
                             outside: { point in
+                                guard !tab.isChat else { return false }
                                 let at = CGPoint(x: point.x + rowsOrigin.x, y: point.y + rowsOrigin.y)
                                 let out = at.x > prefs.sideWidth + 16
                                 browser.dragOut(tab, at: out ? at : nil)
@@ -827,7 +904,7 @@ struct SideBar: View {
                             browserID: ObjectIdentifier(browser),
                             onMerge: { targetID, onLeft in
                                 guard let target = browser.tabs.first(where: { $0.id == targetID }),
-                                      !target.isBlank
+                                      !target.isBlank, !target.isChat, !tab.isChat
                                 else { return }
                                 if browser.activeID != target.id { browser.select(target) }
                                 browser.open(tab, on: onLeft ? .left : .right)
@@ -843,7 +920,8 @@ struct SideBar: View {
                 }
             }
             today(loose: !looseList.isEmpty)
-            NewTabRow(browser: browser, shortcut: shortcuts.key(for: .newTab)?.display)
+            NewTabRow(browser: browser, shortcut: shortcuts.key(for: .newTab)?.display, pending: showingNewTab)
+                .id("pending-tab")
                 .padding(.bottom, SideBar.gap)
             loose(
                 tabs: looseList,
@@ -893,7 +971,7 @@ struct SideBar: View {
             y += 26
             if !group.collapsed {
                 let insetWidth = max(0, width - 8)
-                for (i, tab) in members.enumerated() {
+                for (i, tab) in members.enumerated() where !tab.isChat {
                     rects[tab.id] = CGRect(x: 8, y: y + CGFloat(i) * step, width: insetWidth, height: SideBar.row)
                 }
                 y += CGFloat(members.count) * SideBar.row + CGFloat(max(0, members.count - 1)) * SideBar.gap + 6
@@ -902,7 +980,7 @@ struct SideBar: View {
 
         y += (SideBar.todayHeight + 4) + step
 
-        for (i, tab) in browser.personalLooseTabs.enumerated() {
+        for (i, tab) in visibleLooseTabs(browser).enumerated() where !tab.isChat {
             rects[tab.id] = CGRect(x: 0, y: y + CGFloat(i) * step, width: width, height: SideBar.row)
         }
         return rects
@@ -1095,12 +1173,13 @@ private struct PinSquare: View {
 private struct NewTabRow: View {
     let browser: Browser
     let shortcut: String?
+    let pending: Bool
     @State private var hovering = false
 
     var body: some View {
         Button { browser.newTab() } label: {
             HStack(spacing: 9) {
-                Image(systemName: "plus")
+                Image(systemName: pending ? "magnifyingglass" : "plus")
                     .font(.system(size: 12, weight: .medium))
                     .frame(width: 16, height: 16)
                 Text("New Tab")
@@ -1108,7 +1187,9 @@ private struct NewTabRow: View {
                     .lineLimit(1)
                     .fixedSize()
                 Spacer(minLength: 4)
-                if let shortcut {
+                if pending {
+                    Color.clear.frame(width: 20, height: 20)
+                } else if let shortcut {
                     ViewThatFits(in: .horizontal) {
                         Text(shortcut)
                             .font(.system(size: 11, weight: .medium))
@@ -1125,13 +1206,27 @@ private struct NewTabRow: View {
             .frame(height: SideBar.row)
             .background(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Palette.ink.opacity(hovering ? 0.055 : 0))
+                    .fill(pending ? Palette.wash : Palette.ink.opacity(hovering ? 0.055 : 0))
             )
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .accessibilityLabel("New Tab")
+        .accessibilityAddTraits(pending ? .isSelected : [])
+        .overlay(alignment: .trailing) {
+            if pending {
+                Button { browser.dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .medium))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close new tab")
+                .padding(.trailing, 6)
+            }
+        }
         .chromeTooltip("New Tab" + (shortcut.map { "   \($0)" } ?? ""), edge: .trailing)
         .animation(Motion.quick, value: hovering)
     }
@@ -1163,7 +1258,7 @@ private struct SideRow: View {
     private var speaker: Bool { !tab.loading && (tab.noisy || tab.muted) }
 
     var body: some View {
-        let showBadge = live && !tab.isBlank && consultingAgent && !status
+        let showBadge = live && !tab.isChat && !tab.isBlank && consultingAgent && !status
         let fadeTrailing = (hovering || showBadge) && !editing && !status
 
         HStack(spacing: 9) {
@@ -1171,7 +1266,7 @@ private struct SideRow: View {
                 TabAddressField(browser: browser)
                     .frame(height: 16)
             } else {
-                if showsIcon {
+                if showsIcon || tab.isChat {
                     Mark.site(tab, size: 16)
                 }
                 if tab.bench {
@@ -1196,6 +1291,9 @@ private struct SideRow: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .foregroundStyle(colour)
+                    .accessibilityAddTraits(live ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityAction { browser.select(tab) }
+                    .accessibilityAction(named: "Close Tab", close)
             }
 
             if status {
@@ -1251,14 +1349,16 @@ private struct SideRow: View {
         .animation(Motion.quick, value: speaker)
         .background { ground }
         .overlay {
-            if tab.pin == nil {
+            if tab.pin == nil, !tab.isChat {
                 MergeHint(browser: browser, tab: tab)
             }
         }
         .modifier(Shake(travel: shake))
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .modifier(OneClick(double: false) {
-            if live { browser.beginTabEdit(tab) } else { browser.select(tab) }
+            if live && tab.isChat { browser.focusAgent() }
+            else if live { browser.beginTabEdit(tab) }
+            else { browser.select(tab) }
         })
         .overlay { MiddleClick(act: close) }
         .onHover { hovering = $0 }
@@ -1279,7 +1379,7 @@ private struct SideRow: View {
         if live {
             ZStack(alignment: .leading) {
                 Raised(corner: 9)
-                if showsReading {
+                if showsReading && !tab.isChat {
                     GeometryReader { geo in
                         ReadingFill(meter: tab.meter, width: geo.size.width)
                     }

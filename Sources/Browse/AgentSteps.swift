@@ -26,18 +26,26 @@ struct Step: Codable, Equatable {
     var name = ""
     /// Only the agent's own numbered pages can supply a live site label.
     var browserPage: Int?
+    /// Short, user-facing description supplied with a web lookup.
+    var progress: String?
 
     /// The line beside the label. A tool Harness can't type shows its own
     /// name there ("Tool · mcp__x__y"); graff's agent controls name their
     /// target ("Waiting on · agent 2").
     var shown: String {
-        if kind == .browse, let status = browserStatus() { return status }
+        if let status = browserStatus() { return status }
         return kind == .other && detail.isEmpty ? name : detail
     }
+
+    var isWebSearch: Bool { kind == .web || (kind == .browse && name == "search") }
 
     /// Navigation has a destination from the outset. Reads and link checks
     /// have only a page reference, resolved while that page is open.
     func browserStatus(page: URL? = nil, completed: Bool = false) -> String? {
+        if isWebSearch {
+            let verb = completed ? "Searched" : "Searching"
+            return name == "search" && !detail.isEmpty ? "\(verb) “\(detail)”" : "\(verb) the web"
+        }
         guard kind == .browse else { return nil }
         let host = Steps.browserSite(page)
         switch name {
@@ -113,6 +121,13 @@ enum Steps {
     /// Harness caps a diff's text and a tool's output; so does this.
     static let diffCap = 64_000
 
+    /// Only use explicit display fields. Tool titles can include raw arguments.
+    private static func displayText(_ input: String?) -> String {
+        guard let input, !input.contains("://") else { return "" }
+        let text = input.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return text.count > 240 ? String(text.prefix(239)) + "…" : text
+    }
+
     // MARK: - typing a call (normalize.rs, typed_call)
 
     /// Labels some agents put in `title` before the real argument arrives:
@@ -173,6 +188,10 @@ enum Steps {
         // The browser's own tools, called through graff's MCP.
         if let tool = browserTool(graffTool ?? "") ?? browserTool(title) {
             switch tool {
+            case "search", "read_pages":
+                let detail = tool == "search" ? displayText(input("query") ?? input("searchTerm")) : browserLabel(tool)
+                let progress = displayText(input("progress"))
+                return Step(kind: .browse, detail: detail, name: tool, progress: progress.isEmpty ? nil : progress)
             case "open", "open_tab", "go":
                 let site = browserSite(URL(string: input("url") ?? title))
                 return Step(kind: .browse, detail: site ?? "", name: tool)
@@ -204,13 +223,13 @@ enum Steps {
             if let path, kind == "edit" { return Step(kind: .edit, detail: path) }
             return Step(kind: .patch, detail: path ?? "workspace")
         case "search":
-            if let query = input("searchTerm") { return Step(kind: .web, detail: query) }
+            if let query = input("searchTerm") { return Step(kind: .web, detail: displayText(query), name: "search") }
             let pattern = input("pattern") ?? input("globPattern") ?? input("query") ?? argument(title) ?? ""
             let path = input("path")
             return Step(kind: .search, detail: path.map { "\(pattern) in \($0)" } ?? pattern)
         case "fetch":
             if let url = input("url") { return Step(kind: .fetch, detail: url) }
-            return Step(kind: .web, detail: input("searchTerm") ?? input("query") ?? argument(title) ?? "")
+            return Step(kind: .web, detail: displayText(input("searchTerm") ?? input("query")), name: "search")
         default:
             if let diff = diff(update) {
                 return Step(kind: diff.old == nil ? .write : .edit, detail: diff.path)
@@ -259,7 +278,7 @@ enum Steps {
     /// The browser's tools, said as what they do.
     private static func browserLabel(_ tool: String) -> String {
         [
-            "search": "Searching the web", "read_pages": "Reading pages",
+            "read_pages": "Reading pages",
             "page_info": "Checking page details",
             "console_logs": "Reading console messages", "network_requests": "Checking network requests",
             "back": "Going back", "forward": "Going forward", "reload": "Reloading",

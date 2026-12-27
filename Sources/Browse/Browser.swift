@@ -114,16 +114,15 @@ final class Browser: NSObject, ObservableObject {
     @Published var activeID: Tab.ID? {
         didSet {
             guard oldValue != activeID else { return }
+            cancelTabCycle()
             let previous = cachedActive
             cachedActive = activeID.flatMap { tab(withID: $0) }
+            cachedActive?.lastSelected = ProcessInfo.processInfo.systemUptime
             pageSelection = nil
             let nextHue = (prefs.sideTint || prefs.tintedTitleBar) ? active?.hue : nil
             if activeHue != nextHue { activeHue = nextHue }
-            if agentLoaded { agent.moveDraft(to: active) }
+            activateConversation(previousID: oldValue)
             if fieldShowing || summoning { guess() }
-            // Another tab picked, opened or come to the front while the talk
-            // fills the stage is a page wanted: the stage goes back to it.
-            if talkOnStage { leaveStage() }
             // A question the page asked while it was in the background.
             if let id = activeID, let held = heldDialogs.removeValue(forKey: id) {
                 DispatchQueue.main.async { held.forEach { $0.present() } }
@@ -278,7 +277,57 @@ final class Browser: NSObject, ObservableObject {
     }()
     /// Its column, down the right — only when asked for by the door in the
     /// talk's head. Codegraff fills the stage otherwise.
-    @Published var consulting = false
+    @Published var consulting = false {
+        didSet { if consulting { leftFullChat = false } }
+    }
+    private var leftFullChat = false
+    private var dockedChatID: Tab.ID?
+    var conversationOwner: Tab? {
+        dockedChatID.flatMap { tab(withID: $0) } ?? active
+    }
+
+    private func activateConversation(previousID: Tab.ID?) {
+        if active?.isChat == true {
+            guard prefs.usesAgent else { return }
+            dockedChatID = nil
+            if agent.pinned != nil { agent.pin(nil) }
+            agent.moveDraft(to: active)
+            chatHistoryShown = false
+            if !talkOnStage { takeStage() } else { focusAgent() }
+            return
+        }
+        if talkOnStage {
+            leaveStage()
+            if previousID == agent.chatTab { leftFullChat = false }
+        }
+        if agentLoaded { agent.moveDraft(to: conversationOwner) }
+    }
+
+    func newChatTab() {
+        openConversationTab(nil)
+    }
+
+    func openConversationTab(_ chat: Chat?, at index: Int? = nil) {
+        guard prefs.usesAgent else { announce("Enable graff in Settings to open a chat"); return }
+        if let chat, let existing = tabs.first(where: { $0.chatID == chat.id }) {
+            select(existing)
+            focusAgent()
+            return
+        }
+        cancelTabCycle()
+        dismissOverlays()
+        if peekTab != nil { closePeek() }
+        typed = ""
+        let tab = Tab()
+        tab.showChat(chat?.id, title: chat?.title ?? "")
+        prepare(tab)
+        tabs.insert(tab, at: min(tabs.count, max(pinnedCount, index ?? placeForNew())))
+        select(tab)
+    }
+    var offersChatReturn: Bool {
+        // An independent draft or conversation belongs to its own page.
+        leftFullChat && !consulting && !prefs.agentDrafts && !prefs.agentTabChats
+    }
     @Published var chatHistoryShown = false
     /// The same talk filling the stage instead, as a page of its own (see
     /// AgentColumn.swift): where it opens unless the column is already up.
@@ -328,8 +377,17 @@ final class Browser: NSObject, ObservableObject {
     /// it if it is already open (beside the page or on the full stage).
     func toggleAgent() {
         if !prefs.usesAgent { prefs.usesAgent = true }
+        if active?.isChat == true {
+            if openingNewTab { dismiss() } else { talkToColumn() }
+            return
+        }
         prepareActivePagesForLiveResize()
         if consulting {
+            if dockedChatID != nil {
+                dockedChatID = nil
+                if agent.pinned != nil { agent.pin(nil) }
+                agent.moveDraft(to: active)
+            }
             withAnimation(Motion.panelSlide) {
                 agentFull = false
                 consulting = false
@@ -390,6 +448,10 @@ final class Browser: NSObject, ObservableObject {
     }
 
     func takeStage() {
+        if let dockedChatID, let chat = tab(withID: dockedChatID) {
+            select(chat)
+            return
+        }
         guard !talkOnStage else { return }
         if !prefs.usesAgent { prefs.usesAgent = true }
         if newTabHomeShowing { typed = "" }
@@ -405,6 +467,7 @@ final class Browser: NSObject, ObservableObject {
     /// typed is a page wanted, not the talk squeezed down the side of it.
     func leaveStage() {
         guard agentFull else { return }
+        leftFullChat = active?.isChat != true && agentLoaded && (agent.hasDraft || !agent.entries.isEmpty)
         prepareActivePagesForLiveResize()
         withAnimation(Motion.panelSlide) {
             agentFull = false
@@ -416,6 +479,12 @@ final class Browser: NSObject, ObservableObject {
     func talkToColumn() {
         if !prefs.usesAgent { prefs.usesAgent = true }
         editing = false
+        if let chat = active, chat.isChat {
+            let page = tabs.filter { !$0.isChat && !$0.shy }.max { $0.lastSelected < $1.lastSelected }
+            dockedChatID = chat.id
+            if let page { select(page) }
+            else { newTab(immediate: true) }
+        }
         prepareActivePagesForLiveResize()
         withAnimation(Motion.panelSlide) {
             consulting = true
@@ -478,6 +547,7 @@ final class Browser: NSObject, ObservableObject {
     /// at once. The form pill, the tab's menu and View › Fill In This Form
     /// all come here.
     func talk(about tab: Tab, task: String? = nil) {
+        guard !tab.isChat else { return }
         if !prefs.usesAgent { prefs.usesAgent = true }
         if activeID != tab.id { select(tab) }
         guard !agent.waitingForTab else {
@@ -689,7 +759,10 @@ final class Browser: NSObject, ObservableObject {
     /// True while `⌘T` / `+ New Tab` has raised the floating Arc-style Command
     /// Bar over the current page: submitting creates a new tab, while `Esc`
     /// dismisses cleanly without leaving an orphan blank tab behind.
-    @Published var openingNewTab = false
+    @Published var openingNewTab = false {
+        didSet { if !openingNewTab { newTabFromChat = false } }
+    }
+    private var newTabFromChat = false
     /// Isolated omnibox typing state so keystrokes never trigger full-window
     /// SwiftUI invalidations across `ContentView` / `SideBar` / `AgentColumn`.
     let omnibox = OmniboxState()
@@ -807,6 +880,12 @@ final class Browser: NSObject, ObservableObject {
     var newTabHomeShowing: Bool {
         prefs.newTabHome && prefs.usesAgent && !consulting && !summoning && !hasModalOverlay
             && active?.shy == false && (openingNewTab || (active?.isBlank == true && shownSplit == nil))
+    }
+
+    // A chat can already be sitting on an empty page. Its temporary New Tab
+    // stands in for that page until dismissed or given an address.
+    var blankBehindNewTab: Tab.ID? {
+        openingNewTab && newTabHomeShowing && active?.isBlank == true ? activeID : nil
     }
 
     /// Typed plus whatever the field is quietly finishing for you.
@@ -1279,6 +1358,8 @@ final class Browser: NSObject, ObservableObject {
     /// Visual `⌃Tab` MRU tab switcher order & currently highlighted tab.
     @Published private(set) var tabCycleOrder: [Tab] = [] { didSet { if !tabCycleOrder.isEmpty { dismissOverlays(keeping: .tabCycle) } } }
     @Published private(set) var tabCycleSelectedID: Tab.ID?
+    @Published private(set) var tabCycleVisible = false
+    private var cycleDelay: Task<Void, Never>?
 
     var isTabCycling: Bool { !tabCycleOrder.isEmpty }
 
@@ -1781,21 +1862,28 @@ final class Browser: NSObject, ObservableObject {
     /// Visual `⌃Tab` / `⌃⇧Tab` MRU preview switcher: holding Control cycles
     /// recent tabs with live thumbnails; releasing Control commits the switch.
     func stepMRU(_ direction: Int) {
-        guard tabs.count > 1 else { return }
-        if tabCycleOrder.isEmpty {
-            let active = tabs.filter { $0.id == activeID }
-            let others = tabs.filter { $0.id != activeID }.sorted { $0.touched > $1.touched }
-            let order = active + others
-            tabCycleOrder = order
-            let nextIdx = (0 + direction + order.count) % order.count
-            tabCycleSelectedID = order[nextIdx].id
-            primeMRUPreviews(around: nextIdx, in: order)
-        } else {
-            let cur = tabCycleOrder.firstIndex { $0.id == tabCycleSelectedID } ?? 0
-            let nextIdx = (cur + direction + tabCycleOrder.count) % tabCycleOrder.count
-            tabCycleSelectedID = tabCycleOrder[nextIdx].id
-            primeMRUPreviews(around: nextIdx, in: tabCycleOrder)
+        if openingNewTab { dismiss(); return }
+        guard tabs.count > 1 else {
+            if talkOnStage && active?.isChat != true { leaveStage() }
+            return
         }
+        if tabCycleOrder.isEmpty {
+            guard let active else { return }
+            let others = tabs.filter { $0.id != active.id }.sorted { $0.lastSelected > $1.lastSelected }
+            tabCycleOrder = [active] + others
+            // A tap can switch on release without flashing thumbnails or
+            // capturing pages the user won't see.
+            cycleDelay = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(135)) } catch { return }
+                guard let self, let index = tabCycleOrder.firstIndex(where: { $0.id == self.tabCycleSelectedID }) else { return }
+                primeMRUPreviews(around: index, in: tabCycleOrder)
+                tabCycleVisible = true
+            }
+        }
+        let current = tabCycleOrder.firstIndex { $0.id == tabCycleSelectedID } ?? 0
+        let next = (current + direction + tabCycleOrder.count) % tabCycleOrder.count
+        tabCycleSelectedID = tabCycleOrder[next].id
+        if tabCycleVisible { primeMRUPreviews(around: next, in: tabCycleOrder) }
     }
 
     private func primeMRUPreviews(around index: Int, in order: [Tab]) {
@@ -1809,24 +1897,21 @@ final class Browser: NSObject, ObservableObject {
     }
 
     func commitTabCycle() {
-        guard !tabCycleOrder.isEmpty else { return }
-        let targetID = tabCycleSelectedID
-        let order = tabCycleOrder
-        tabCycleOrder = []
-        tabCycleSelectedID = nil
-        if let targetID, let tab = order.first(where: { $0.id == targetID }), tabs.contains(where: { $0.id == tab.id }) {
-            select(tab)
-        }
+        guard let id = tabCycleSelectedID else { return }
+        cancelTabCycle()
+        if let tab = tab(withID: id) { select(tab) }
     }
 
     func pickFromTabCycle(_ tab: Tab) {
-        tabCycleOrder = []
-        tabCycleSelectedID = nil
+        cancelTabCycle()
         if tabs.contains(where: { $0.id == tab.id }) { select(tab) }
     }
 
     func cancelTabCycle() {
         guard !tabCycleOrder.isEmpty else { return }
+        cycleDelay?.cancel()
+        cycleDelay = nil
+        tabCycleVisible = false
         tabCycleOrder = []
         tabCycleSelectedID = nil
     }
@@ -1839,7 +1924,7 @@ final class Browser: NSObject, ObservableObject {
         guard hours > 0 else { return }
         let cutoff = Date().addingTimeInterval(-Double(hours) * 3600)
         let stale = tabs.filter { tab in
-            tab.id != activeID && tab.pin == nil && !tab.isBlank && !tab.noisy && tab.touched < cutoff
+            tab.id != activeID && tab.pin == nil && !tab.isBlank && !tab.isChat && !tab.noisy && tab.touched < cutoff
         }
         guard !stale.isEmpty else { return }
         for tab in stale { close(tab) }
@@ -1979,6 +2064,7 @@ final class Browser: NSObject, ObservableObject {
     var pinnedCount: Int { tabs.filter { $0.pin != nil }.count }
 
     func pin(_ tab: Tab) {
+        guard !tab.isChat else { return }
         if tab.pin == nil {
             tab.agentGroup = nil
             tab.userGroupID = nil
@@ -2161,11 +2247,12 @@ final class Browser: NSObject, ObservableObject {
 
     struct Ghost: Identifiable, Equatable {
         let id = UUID()
-        let url: URL
+        let url: URL?
         let title: String
         let index: Int
+        var chatID: UUID? = nil
 
-        var label: String { title.isEmpty ? Address.pretty(url) : title }
+        var label: String { title.isEmpty ? (url.map { Address.pretty($0) } ?? "Chat") : title }
     }
 
     private var bag = Set<AnyCancellable>()
@@ -2459,7 +2546,15 @@ final class Browser: NSObject, ObservableObject {
                 guard !on else { return }
                 consulting = false
                 agentFull = false
+                dockedChatID = nil
                 if agentLoaded { agent.shutDown() }
+                if active?.isChat == true {
+                    if let page = tabs.filter({ !$0.isChat }).max(by: { $0.lastSelected < $1.lastSelected }) {
+                        select(page)
+                    } else {
+                        newTab(immediate: true)
+                    }
+                }
             }
             .store(in: &bag)
         prefs.$agentFrontends.dropFirst().sink { [weak self] on in
@@ -2474,7 +2569,7 @@ final class Browser: NSObject, ObservableObject {
             .dropFirst()
             .sink { [weak self] drafts, chats in
                 guard let self else { return }
-                if agentLoaded { agent.configureTabs(drafts: drafts, chats: chats, page: active) }
+                if agentLoaded { agent.configureTabs(drafts: drafts, chats: chats, page: conversationOwner) }
             }
             .store(in: &bag)
         // Spaces turned off: back to the first, whose tabs are the ones there
@@ -2666,8 +2761,13 @@ final class Browser: NSObject, ObservableObject {
         var written: [Tab.ID: Int] = [:]
         var active = 0
         for tab in tabs {
-            guard kept(tab), let url = tab.pending ?? tab.address else { continue }
+            guard kept(tab) else { continue }
             if tab.id == activeID { active = entries.count }
+            if let chatID = tab.chatID {
+                entries.append(Session.Entry(url: "", title: "", groupID: tab.userGroupID, chatID: chatID))
+                continue
+            }
+            guard let url = tab.pending ?? tab.address else { continue }
             written[tab.id] = entries.count
             entries.append(Session.Entry(
                 url: url.absoluteString, title: tab.title, pin: tab.pin, name: tab.name,
@@ -2724,7 +2824,7 @@ final class Browser: NSObject, ObservableObject {
     /// address in `pending`; asking for it there too means a pin can never
     /// be written out of existence by whatever its web view is showing.
     func kept(_ tab: Tab) -> Bool {
-        !tab.shy && !tab.bench && (tab.pending ?? tab.address)?.scheme?.hasPrefix("http") == true
+        !tab.shy && !tab.bench && (tab.chatID != nil || (tab.pending ?? tab.address)?.scheme?.hasPrefix("http") == true)
     }
 
     private func rememberSession() {
@@ -2754,6 +2854,11 @@ final class Browser: NSObject, ObservableObject {
     /// `immediate: true` when a blank tab must exist right away (Split View,
     /// closing the last tab, or bench commands).
     func newTab(immediate: Bool) {
+        cancelTabCycle()
+        if openingNewTab, !immediate {
+            askFocus()
+            return
+        }
         // On a private tab, a new one is private too: ⌘T from a page that
         // keeps nothing and landing on one that keeps everything is how a
         // private search ends up in the history.
@@ -2763,6 +2868,7 @@ final class Browser: NSObject, ObservableObject {
             return
         }
         // ⌘T over the talk: a page is wanted, even the empty tab already in front.
+        let fromChat = talkOnStage
         leaveStage()
         // An extension's new tab page, if one asked and you said yes.
         if #available(macOS 15.4, *), let page = Extensions.shared.newTabPage {
@@ -2773,9 +2879,10 @@ final class Browser: NSObject, ObservableObject {
         }
         // Arc-style deferred new tab: float the Command Bar over the current
         // page first and only create the tab when a destination is submitted.
-        if !immediate, active?.isBlank == false {
+        if !immediate, active?.isBlank == false || (fromChat && active != nil) {
             summoning = false
             openingNewTab = true
+            newTabFromChat = fromChat
             typed = ""
             editing = true
             focusRequest += 1
@@ -2826,6 +2933,20 @@ final class Browser: NSObject, ObservableObject {
     }
 
     func select(_ tab: Tab) {
+        if tab.isChat && !prefs.usesAgent {
+            if active == nil {
+                if let page = tabs.first(where: { !$0.isChat }) { select(page) }
+                else { newTab(immediate: true) }
+                return
+            }
+            announce("Enable graff in Settings to open a chat")
+            return
+        }
+        cancelTabCycle()
+        if openingNewTab {
+            editing = false
+            typed = ""
+        }
         if tab.isAgentTab, agentGroupCollapsed {
             agentGroupCollapsed = false
         }
@@ -2840,7 +2961,10 @@ final class Browser: NSObject, ObservableObject {
         suggesting = nil
         // The tab already in front, picked while the talk has the stage: its
         // page comes back.
-        if talkOnStage, tab.id == activeID { leaveStage() }
+        if tab.id == activeID {
+            if tab.isChat { takeStage(); focusAgent() }
+            else if talkOnStage { leaveStage() }
+        }
         // Back on a tab with the caret still in a box, the list may come again.
         looked = nil
         if field?.tab != tab.id { field = nil }
@@ -2887,6 +3011,18 @@ final class Browser: NSObject, ObservableObject {
     /// behind; closing that blank tab closes the window.
     func close(_ tab: Tab) {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        cancelTabCycle()
+        if tab.isChat {
+            if agentLoaded && agent.chatTab == tab.id {
+                guard agent.canLeaveChatTab else {
+                    select(tab)
+                    announce("Finish or stop this task before closing its chat")
+                    return
+                }
+                agent.keep()
+            }
+            if dockedChatID == tab.id { toggleAgent() }
+        }
         heldDialogs.removeValue(forKey: tab.id)?.forEach { $0.dismiss() }
 
         // Half a pair gone is no pair: the other half is a tab of its own,
@@ -2908,6 +3044,7 @@ final class Browser: NSObject, ObservableObject {
         // looking at before. Only Unpin takes it out of the row.
         if tab.pin != nil {
             tab.rest()
+            guard activeID == tab.id else { writeSession(); return }
             // Prefer the most recently viewed awake tab (including another pin)
             // rather than bouncing back onto an unrelated loose tab; since `tab`
             // just went to sleep above, `others` never bounces back to it.
@@ -3048,6 +3185,11 @@ final class Browser: NSObject, ObservableObject {
     /// One of them by name, from the History menu.
     func reopen(_ ghost: Ghost) {
         ghosts.removeAll { $0.id == ghost.id }
+        if let id = ghost.chatID {
+            if let chat = chats.all.first(where: { $0.id == id }) { openConversationTab(chat, at: ghost.index) }
+            return
+        }
+        guard let url = ghost.url else { return }
         let tab = Tab()
         prepare(tab)
         leaving()
@@ -3055,12 +3197,12 @@ final class Browser: NSObject, ObservableObject {
         activeID = tab.id
         editing = false
         typed = ""
-        tab.go(to: ghost.url)
+        tab.go(to: url)
     }
 
     private func remember(_ tab: Tab, at index: Int) {
-        guard !tab.shy, let url = tab.address else { return }
-        ghosts.append(Ghost(url: url, title: tab.title, index: index))
+        guard !tab.shy, tab.address != nil || tab.chatID != nil else { return }
+        ghosts.append(Ghost(url: tab.address, title: tab.title, index: index, chatID: tab.chatID))
         if ghosts.count > 12 { ghosts.removeFirst() }
     }
 
@@ -3079,6 +3221,11 @@ final class Browser: NSObject, ObservableObject {
     }
 
     func step(_ direction: Int) {
+        if openingNewTab || (talkOnStage && active?.isChat != true) {
+            // Ask precedes the pages and the temporary New Tab follows them.
+            if let page = direction < 0 ? tabs.last : tabs.first { select(page) }
+            return
+        }
         guard tabs.count > 1, let activeID, let here = position(of: activeID) else { return }
         let next = (here + direction + tabs.count) % tabs.count
         select(tabs[next])
@@ -3293,7 +3440,7 @@ final class Browser: NSObject, ObservableObject {
     /// held, or when the one you are on is busy playing in the float.
     func visit(_ url: URL) {
         let apart = NSApp.currentEvent?.modifierFlags.contains(.command) ?? false
-        if let active, !apart, !active.floating {
+        if let active, !active.isChat, !apart, !active.floating {
             active.go(to: url)
             editing = false
             typed = ""
@@ -3395,7 +3542,8 @@ final class Browser: NSObject, ObservableObject {
             refusals += 1
             return
         }
-        (active ?? tabs.first)?.go(to: url)
+        if active?.isChat == true { open(url, foreground: true) }
+        else { (active ?? tabs.first)?.go(to: url) }
         editing = false
         typed = ""
     }
@@ -3412,6 +3560,14 @@ final class Browser: NSObject, ObservableObject {
     }
 
     private func restoredTab(_ entry: Session.Entry, space: UUID? = nil) -> Tab? {
+        if let id = entry.chatID {
+            guard prefs.usesAgent, let chat = chats.all.first(where: { $0.id == id }) else { return nil }
+            let tab = Tab(space: space)
+            tab.showChat(id, title: chat.title)
+            tab.userGroupID = entry.groupID
+            prepare(tab)
+            return tab
+        }
         guard let url = URL(string: entry.url) else { return nil }
         let tab = Tab(space: space)
         tab.restore(url: url, title: entry.title, name: entry.name)
@@ -3717,6 +3873,7 @@ final class Browser: NSObject, ObservableObject {
     }
 
     func openTabSwitcher(_ mode: TabSwitcherMode) {
+        if openingNewTab && active?.isChat == true { dismiss() }
         reviewing = false
         editing = false
         summoning = false
@@ -3769,14 +3926,15 @@ final class Browser: NSObject, ObservableObject {
             var recent: [SwitcherAction] = []
             for ghost in ghosts.reversed() {
                 guard recent.count < min(limit, 5) else { break }
-                let key = ghost.url.absoluteString.lowercased()
+                guard let url = ghost.url else { continue }
+                let key = url.absoluteString.lowercased()
                 guard seenURLs.insert(key).inserted else { continue }
                 recent.append(SwitcherAction(
                     id: "closed:\(ghost.id.uuidString)",
                     kind: .closed,
                     title: ghost.label,
-                    subtitle: Address.pretty(ghost.url),
-                    url: ghost.url,
+                    subtitle: Address.pretty(url),
+                    url: url,
                     ghostID: ghost.id
                 ))
             }
@@ -3792,14 +3950,15 @@ final class Browser: NSObject, ObservableObject {
         }
 
         for ghost in ghosts.reversed() {
+            guard let url = ghost.url else { continue }
             if ghost.label.localizedCaseInsensitiveContains(q)
-                || Address.pretty(ghost.url).localizedCaseInsensitiveContains(q) {
+                || Address.pretty(url).localizedCaseInsensitiveContains(q) {
                 add(SwitcherAction(
                     id: "closed:\(ghost.id.uuidString)",
                     kind: .closed,
                     title: ghost.label,
-                    subtitle: Address.pretty(ghost.url),
-                    url: ghost.url,
+                    subtitle: Address.pretty(url),
+                    url: url,
                     ghostID: ghost.id
                 ))
                 if actions.count >= 3 { break }
@@ -3924,6 +4083,7 @@ final class Browser: NSObject, ObservableObject {
     }
 
     func openActionFromSwitcher(_ action: SwitcherAction, split: Bool = false) {
+        guard !split || active?.isChat != true else { return }
         closeTabSwitcher()
         if action.kind == .ask {
             ask(action.prompt ?? action.title)
@@ -3977,7 +4137,7 @@ final class Browser: NSObject, ObservableObject {
                 // Recency-ordered with other tabs first so ⌘K → ↩ jumps back
                 // to your previous tab in one keystroke, while the active tab
                 // stays visible at the end for quick inspection/overview.
-                let others = pool.filter { $0.tab.id != activeID }.sorted { $0.tab.touched > $1.tab.touched }
+                let others = pool.filter { $0.tab.id != activeID }.sorted { $0.tab.lastSelected > $1.tab.lastSelected }
                 let current = pool.filter { $0.tab.id == activeID }
                 return others + current
             case .grid:
@@ -4118,7 +4278,7 @@ final class Browser: NSObject, ObservableObject {
     }
 
     func splitSelectedTabFromSwitcher() {
-        guard let mode = tabSwitcher else { return }
+        guard let mode = tabSwitcher, active?.isChat != true else { return }
         let list = switcherItems(matching: tabSwitcherState.query, mode: mode)
         let actions = mode == .palette
             ? switcherFallbackActions(
@@ -4134,6 +4294,7 @@ final class Browser: NSObject, ObservableObject {
             return
         }
         if let target = list.first(where: { $0.id == tabSwitcherState.selectedID }) ?? list.first {
+            guard !target.tab.isChat else { return }
             if target.space != nil {
                 selectFromSwitcher(target)
                 return
@@ -4153,6 +4314,10 @@ final class Browser: NSObject, ObservableObject {
 
     func closeTabFromSwitcher(_ item: SwitcherItem) {
         guard let mode = tabSwitcher else { return }
+        if item.tab.isChat && agentLoaded && agent.chatTab == item.tab.id && !agent.canLeaveChatTab {
+            announce("Finish or stop this task before closing its chat")
+            return
+        }
         let before = switcherItems(matching: tabSwitcherState.query, mode: mode)
         let oldIndex = before.firstIndex { $0.id == item.id }
         if let space = item.space {
@@ -4179,9 +4344,12 @@ final class Browser: NSObject, ObservableObject {
     }
 
     func closeSelectedTabFromSwitcher() {
-        guard let mode = tabSwitcher else { return }
+        // The palette can highlight an action beside matching tabs. Never
+        // fall back to closing the first result if the highlight is gone.
+        guard let mode = tabSwitcher, mode == .grid || tabSwitcherState.selectedActionID == nil,
+              let id = tabSwitcherState.selectedID else { return }
         let list = switcherItems(matching: tabSwitcherState.query, mode: mode)
-        guard let target = list.first(where: { $0.id == tabSwitcherState.selectedID }) ?? list.first else { return }
+        guard let target = list.first(where: { $0.id == id }) else { return }
         closeTabFromSwitcher(target)
     }
 
@@ -4433,7 +4601,7 @@ final class Browser: NSObject, ObservableObject {
     /// Navigate either a newly created tab (when raised via Arc-style `⌘T` /
     /// `+ New Tab` or `⌥↩` from `⌘L`) or the current active tab (`⌘L`).
     private func navigateSubmitted(_ url: URL, searched: String?, forceNewTab: Bool = false) {
-        if openingNewTab || forceNewTab {
+        if (openingNewTab && active?.isBlank != true) || active?.isChat == true || forceNewTab {
             openingNewTab = false
             let tab = Tab(shy: active?.shy == true)
             adopt(tab)
@@ -4501,6 +4669,7 @@ final class Browser: NSObject, ObservableObject {
     /// ⌘L. The current address comes up focused and fully selected, so typing
     /// immediately replaces it and Escape puts it back.
     func edit() {
+        if openingNewTab && active?.isChat == true { dismiss() }
         if tabSwitcher != nil { closeTabSwitcher() }
         if finding { closeFind() }
         if tuning { tuning = false }
@@ -4516,9 +4685,16 @@ final class Browser: NSObject, ObservableObject {
     }
 
     func dismiss() {
+        let restoreChat = newTabFromChat
         summoning = false
         openingNewTab = false
         cycling = false
+        if restoreChat {
+            editing = false
+            typed = ""
+            if prefs.usesAgent { takeStage() }
+            return
+        }
         // A blank tab has nothing behind the field to go back to.
         guard active?.isBlank == false else { return }
         editing = false
@@ -4588,12 +4764,12 @@ final class Browser: NSObject, ObservableObject {
 
     // MARK: - the page
 
-    func zoom(by factor: CGFloat) { active?.magnify(by: factor) }
-    func resetZoom() { active?.resetZoom() }
+    func zoom(by factor: CGFloat) { if active?.isChat == false { active?.magnify(by: factor) } }
+    func resetZoom() { if active?.isChat == false { active?.resetZoom() } }
 
     /// ⌘⇧R. The article, and nothing that was arranged around it.
     func toggleReader() {
-        guard let tab = active else { return }
+        guard let tab = active, !tab.isChat else { return }
         tab.toggleReader(theme: prefs.readerTheme, font: prefs.readerFont, size: prefs.readerSize) { [weak self] worked in
             guard !worked else { return }
             self?.announce("Nothing to read on this page")
@@ -4609,13 +4785,13 @@ final class Browser: NSObject, ObservableObject {
     func reload(fromOrigin: Bool = false) {
         if let little = LittleWindow.owning(NSApp.keyWindow) {
             little.reload(fromOrigin: fromOrigin)
-        } else {
-            (chatSource ?? active)?.reload(fromOrigin: fromOrigin)
+        } else if let page = chatSource ?? active, !page.isChat {
+            page.reload(fromOrigin: fromOrigin)
         }
     }
     func back() {
         if let source = chatSource, !source.canGoBack { returnToChat() }
-        else { (chatSource ?? active)?.back() }
+        else if let page = chatSource ?? active, !page.isChat { page.back() }
     }
-    func forward() { (chatSource ?? active)?.forward() }
+    func forward() { if let page = chatSource ?? active, !page.isChat { page.forward() } }
 }

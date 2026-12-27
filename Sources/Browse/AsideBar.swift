@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Compact single-row top bar inspired by Aside, shown when tabs are in the
-/// sidebar or folded away (`⌘S`):
+/// Compact single-row top bar when tabs are in the sidebar or folded away.
 ///
 ///   [Sidebar ⌘S]  [< > ↻]  mail.google.com | Inbox — Gmail         [🔑] [🧩]  [✦ Ask ⌘;]
 ///
@@ -39,7 +38,9 @@ struct AsideBar: View {
     }
 
     var body: some View {
-        let agentOpen = browser.consulting && browser.prefs.usesAgent
+        let chatTab = browser.active?.isChat == true
+        let agentOpen = browser.consulting && browser.prefs.usesAgent && !chatTab
+        let returning = browser.offersChatReturn && !chatTab
         let splitOpen = browser.shownSplit != nil
         let isDark = fullScreen || (tint?.dark ?? (scheme == .dark))
         let toggleKey = shortcuts.key(for: .toggleAgent)?.display
@@ -55,12 +56,12 @@ struct AsideBar: View {
                 // available nav controls (Back / Forward / Reload) beside the
                 // traffic lights. When open, the sidebar holds them cleanly.
                 if !sidebarOpen {
-                    Door(
-                        icon: "sidebar.left",
-                        help: "Show Sidebar" + (foldKey.map { "   \($0)" } ?? "")
-                    ) {
+                    let showTabs = browser.prefs.sidebar ? "Show Sidebar" : "Show Tab Bar"
+                    Door(icon: browser.prefs.sidebar ? "sidebar.left" : "rectangle.topthird.inset.filled",
+                         help: showTabs + (foldKey.map { "   \($0)" } ?? "")) {
                         browser.toggleFold()
                     }
+                    .accessibilityLabel(showTabs)
                     .fixedSize()
                     .transition(.opacity)
 
@@ -71,7 +72,24 @@ struct AsideBar: View {
 
                 // Domain | Page Title — shrinks gracefully so right-side controls never clip.
                 Group {
-                    if let tab = browser.active {
+                    if browser.newTabHomeShowing {
+                        Button { browser.askFocus() } label: {
+                            Label("New Tab", systemImage: "magnifyingglass")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background(Palette.wash, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    } else if let tab = browser.active, tab.isChat {
+                        ChatSummary(tab: tab)
+                    } else if browser.talkOnStage {
+                        Label("Chat", systemImage: "bubble.left")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                    } else if let tab = browser.active {
                         AddressSummaryButton(tab: tab, browser: browser, isDark: isDark, hovering: $addressHover)
                     } else {
                         Button { browser.edit() } label: {
@@ -114,21 +132,28 @@ struct AsideBar: View {
                     ) {
                         browser.toggleSplit()
                     }
+                    .disabled(chatTab)
 
                     ExtensionSlot()
 
-                    if browser.prefs.usesAgent {
-                        let keyHint = toggleKey ?? "."
-                        Button { browser.toggleAgent() } label: {
+                    if browser.prefs.usesAgent, chatTab && !browser.newTabHomeShowing {
+                        NewChatTabButton(browser: browser).padding(.leading, 4)
+                    } else if browser.prefs.usesAgent {
+                        let keyHint = returning ? shortcuts.key(for: .expandAgent)?.display : toggleKey
+                        let action = returning ? "Back to chat" : agentOpen ? "Hide graff" : "Open graff"
+                        Button {
+                            if returning { browser.takeStage() }
+                            else { browser.toggleAgent() }
+                        } label: {
                             HStack(spacing: 5.5) {
                                 GraffMark(
                                     size: 14,
                                     color: agentOpen ? Palette.accent : Palette.ink.opacity(0.86)
                                 )
-                                Text("graff")
+                                Text(returning ? "Chat" : "graff")
                                     .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                                     .foregroundStyle(agentOpen ? Palette.accent : Palette.ink)
-                                if !agentOpen {
+                                if !agentOpen, let keyHint {
                                     ShortcutBadge(keys: keyHint)
                                 }
                             }
@@ -157,10 +182,11 @@ struct AsideBar: View {
                             .contentShape(Capsule())
                         }
                         .buttonStyle(TactilePress())
-                        .accessibilityLabel(agentOpen ? "Hide graff" : "Open graff")
+                        .accessibilityLabel(action)
                         .accessibilityValue(running ? "Running" : "")
+                        .contextMenu { NewChatTabItem(browser: browser) }
                         .onHover { askHover = $0 }
-                        .chromeTooltip((running ? "Task running  ·  " : "") + (agentOpen ? "Hide graff" : "Open graff") + "   \(keyHint)  ·  Press . while reading", edge: .bottom)
+                        .chromeTooltip((running ? "Task running  ·  " : "") + action + (keyHint.map { "   \($0)" } ?? "") + "  ·  Press . while reading", edge: .bottom)
                         .padding(.leading, 4)
                     }
                 }
@@ -207,6 +233,18 @@ struct AsideBar: View {
         )
         .environment(\.colorScheme, fullScreen ? .dark : (tint.map { $0.dark ? .dark : .light } ?? scheme))
         .animation(Motion.glide, value: tint)
+    }
+}
+
+private struct ChatSummary: View {
+    @ObservedObject var tab: Tab
+
+    var body: some View {
+        Label(tab.label, systemImage: "bubble.left")
+            .font(.system(size: 12.5, weight: .medium))
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .help(tab.label)
     }
 }
 
@@ -674,7 +712,9 @@ struct EmbeddedAddressBar: View {
     var body: some View {
         let isDark = tint?.dark ?? (scheme == .dark)
         HStack(spacing: 8) {
-            if let tab = browser.active {
+            if let tab = browser.active, tab.isChat, !browser.newTabHomeShowing {
+                ChatSummary(tab: tab)
+            } else if let tab = browser.active, !tab.isChat {
                 AddressSummaryButton(tab: tab, browser: browser, isDark: isDark, hovering: $addressHover)
             } else {
                 Button { browser.edit() } label: {

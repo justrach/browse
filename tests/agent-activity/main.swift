@@ -63,5 +63,26 @@ precondition(browserStep("read", "mcp__browse__read", ["page": "active"]).browse
 precondition(browserStep("open", "file:///private/test").shown == "Opening a page")
 precondition(browserStep("open", "https://user:password@example.test/").shown == "Opening a page")
 precondition(browserStep("search", "raw search query").shown == "Searching the web")
+let query = browserStep("search", "hidden tool title", ["query": "National Gallery\n  opening hours"])
+precondition(query.shown == "Searching “National Gallery opening hours”")
+precondition(query.browserStatus(completed: true) == "Searched “National Gallery opening hours”")
+precondition(browserStep("search", "private", ["query": "museum", "progress": "Checking  Friday\nhours"]).progress == "Checking Friday hours")
+precondition(browserStep("read_pages", "private", ["progress": "Checking last entry"]).progress == "Checking last entry")
+precondition(browserStep("read_pages", "private", ["progress": first]).progress == nil)
+precondition(browserStep("read", "private", ["progress": "unrelated"]).progress == nil)
+let parallel = AgentActivitySummary([
+    .init(kind: .thought, text: "Checking the museum website."),
+    .init(kind: .tool, status: "in_progress", step: query),
+    .init(kind: .tool, status: "completed", step: browserStep("search", "", ["query": "tickets"])),
+    .init(kind: .thought, text: "Checking last admission."),
+    .init(kind: .tool, status: "in_progress", step: read)
+])
+precondition(parallel.latestThinking?.text == "Checking last admission.")
+precondition(parallel.search?.step == query && parallel.search?.status == "in_progress")
+precondition(browserStep("search", "private", ["query": first]).shown == "Searching the web")
+precondition(Steps.typed(["kind": "fetch", "title": "private"]).shown == "Searching the web")
+precondition(Steps.typed(["kind": "search", "rawInput": ["searchTerm": "museum tickets"]]).shown == "Searching “museum tickets”")
+precondition(!Steps.typed(["kind": "search", "rawInput": ["pattern": "local files"]]).isWebSearch)
+print("PASS web searches show structured queries without tool titles or raw URLs")
 precondition(Step(kind: .browse, detail: "Opening a page").shown == "Opening a page")
 print("PASS browser actions distinguish live and completed steps and show only the target host")

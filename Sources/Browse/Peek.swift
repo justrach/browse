@@ -71,8 +71,15 @@ extension Browser {
 
     /// Both the File menu and ⌘W dismiss the page in front first.
     func closeCurrentTab() {
-        if chatSource != nil { returnToChat() }
+        if tabSwitcher != nil { closeSelectedTabFromSwitcher() }
+        else if isTabCycling {
+            let target = tabCycleVisible ? tabCycleSelectedID.flatMap { tab(withID: $0) } : nil
+            cancelTabCycle()
+            if let target { close(target) }
+        } else if openingNewTab { dismiss() }
+        else if chatSource != nil { returnToChat() }
         else if peekTab != nil { closePeek() }
+        else if talkOnStage && active?.isChat != true { leaveStage() }
         else if let active { close(active) }
     }
 

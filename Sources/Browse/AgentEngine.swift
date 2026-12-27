@@ -212,7 +212,11 @@ final class AgentEngine {
             let rawMaker = (row["maker"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let billing = (row["billing"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let context = row["context"] as? Int ?? 0
-            let levels = (row["reasoning_levels"] as? [Any] ?? []).compactMap { ($0 as? String)?.lowercased() }
+            let levels = (row["reasoningLevels"] as? [String] ?? row["reasoning_levels"] as? [String] ?? [])
+                .map { $0.lowercased() }
+            let options = row["options"] as? [[String: Any]]
+            let speed = options?.first { $0["id"] as? String == "serviceTier" }
+            let tiers = (speed?["choices"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
             let provider: String
             let name: String
             if (backend == .graff || backend == .opencode), let slash = rawID.firstIndex(of: "/") {
@@ -230,7 +234,8 @@ final class AgentEngine {
                 context: context,
                 rawMaker: rawMaker,
                 billing: billing ?? "plan",
-                effortLevels: levels
+                effortLevels: levels,
+                serviceTiers: backend == .graff ? tiers : []
             )
             guard model.talks, seen.insert(model.id).inserted else { continue }
             saved.append(CachedCatalog.SavedModel(from: model))
@@ -349,6 +354,8 @@ final class AgentEngine {
         var effort: Agent.Effort?
         var modelConfigID: String?
         var serviceTier: Agent.ServiceTier = .standard
+        /// Checkout can transfer the pipe before the catalog reply arrives.
+        var catalogRequestID: Int?
         var commands: [String] = []
         var nextID: Int = 1
         var lastUsed = Date()
@@ -565,10 +572,14 @@ final class AgentEngine {
                     worker.ready = true
                     worker.lastUsed = Date()
                     worker.finishWaiters(true)
+                    // A waiter may have checked out the worker synchronously.
+                    guard self.pool[backend] === worker else { return }
 
-                    // Apply remembered model/effort silently on the parked worker.
                     if backend == .graff {
+                        // Leave configuration writes to attach, which owns the live session.
+                        worker.catalogRequestID = worker.nextID
                         sendCall("graff/models", [:]) { [weak self, weak worker] modelsRes in
+                            worker?.catalogRequestID = nil
                             guard let self, let worker, !worker.failed,
                                   case .success(let mVal) = modelsRes,
                                   let reply = mVal as? [String: Any]
@@ -581,9 +592,11 @@ final class AgentEngine {
                                 self.saveCatalog(for: .graff, models: catalog.models, current: catalog.current, effort: worker.effort, modelConfigID: nil)
                             }
                         }
-                    } else if !savedModel.isEmpty,
-                              let match = worker.models.first(where: { $0.id == savedModel || $0.acpValue == savedModel }),
-                              match != worker.model {
+                        return
+                    }
+                    if !savedModel.isEmpty,
+                       let match = worker.models.first(where: { $0.id == savedModel || $0.acpValue == savedModel }),
+                       match != worker.model {
                         let wire = match.acpValue ?? match.name
                         if let configId = worker.modelConfigID {
                             sendCall("session/set_config_option", ["sessionId": id, "configId": configId, "value": wire]) { [weak worker] res in

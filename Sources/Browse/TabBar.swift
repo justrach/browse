@@ -31,7 +31,7 @@ struct TabBar: View {
             let layout = makeLayout(in: geo.size.width)
             let roomForEdit = geo.size.width - Metrics.lights - 12
             let activeID = browser.activeID
-            let talkOnStage = browser.talkOnStage
+            let tabVisible = !showingNewTab && (!browser.talkOnStage || browser.active?.isChat == true)
             let editingTab = browser.editingTab
             let editingPin = browser.editingPin
             let showsIcon = browser.prefs.glyph == .icons
@@ -41,7 +41,7 @@ struct TabBar: View {
             ZStack(alignment: .leading) {
                 // The empty half of the strip is what you grab to move the
                 // window; the tabs keep the run they sit on.
-                DragStrip(reserved: Metrics.lights + dot + (making ? min(540, layout.roomWidth) : layout.runWidth) + Metrics.tabGap + Metrics.plusWidth, trailing: Metrics.helm + 26 + 24, onDoubleClick: browser.newTab)
+                DragStrip(reserved: Metrics.lights + dot + (making ? min(540, layout.roomWidth) : layout.runWidth) + Metrics.tabGap + Metrics.plusWidth, trailing: doorWidth + 24, onDoubleClick: browser.newTab)
                 // And the corner the lights sit in, which is title bar too —
                 // the one stretch left to take hold of when tabs fill the row.
                 DragStrip()
@@ -51,7 +51,14 @@ struct TabBar: View {
                     // The space on screen, first, when there are spaces.
                     if browser.prefs.usesSpaces { SpaceDot(browser: browser) }
                     // Codegraff's own tab, a square ahead of the others.
-                    if browser.prefs.usesAgent { AskTab(browser: browser, pill: pill) }
+                    if browser.prefs.usesAgent {
+                        if browser.active?.isChat == true && !showingNewTab {
+                            NewChatTabButton(browser: browser)
+                                .frame(width: agentButtonWidth)
+                        } else {
+                            AskTab(browser: browser, pill: pill)
+                        }
+                    }
 
                     // The tabs, in a run of their own. While they fit, it is
                     // exactly as wide as they are and nothing about the row
@@ -90,7 +97,7 @@ struct TabBar: View {
                                             TabPill(
                                                 browser: browser,
                                                 tab: tab,
-                                                live: tab.id == activeID && !talkOnStage,
+                                                live: tab.id == activeID && tabVisible,
                                                 editing: isEditing,
                                                 editingPin: editingPin == tab.id,
                                                 showsIcon: showsIcon,
@@ -123,6 +130,7 @@ struct TabBar: View {
                                             .modifier(Carried(
                                                 index: index, count: visibleTabs.count, step: step, vertical: false, space: "strip",
                                                 outside: { point in
+                                                    guard !tab.isChat else { return false }
                                                     let at = CGPoint(x: point.x + stripOrigin.x, y: point.y + stripOrigin.y)
                                                     let out = at.y > Metrics.strip + 24
                                                     browser.dragOut(tab, at: out ? at : nil)
@@ -152,6 +160,9 @@ struct TabBar: View {
                                 .onAppear { reveal(reader, overflowing: layout.overflowing) }
                                 .onChange(of: layout.overflowing) { _, nowOverflowing in reveal(reader, overflowing: nowOverflowing) }
                                 .onChange(of: browser.activeID) { _, _ in reveal(reader, overflowing: layout.overflowing, gliding: true) }
+                                .onChange(of: showingNewTab) { _, pending in
+                                    if !pending { reveal(reader, overflowing: layout.overflowing, gliding: true) }
+                                }
                             }
                             .offset(y: browser.spaceSwipe)
                         }
@@ -166,9 +177,14 @@ struct TabBar: View {
                     }
                     .frame(width: making ? min(540, layout.roomWidth) : layout.runWidth, height: Metrics.strip, alignment: .leading)
                     .clipped()
-                    .animation(Motion.glide, value: browser.activeID)
+                    .animation(Motion.reduced ? nil : .easeOut(duration: 0.16), value: browser.activeID)
                     .animation(Motion.glide, value: browser.editingTab)
-                    .animation(Motion.settle, value: layout.visibleTabs.map(\.id))
+                    .animation(Motion.reduced ? nil : Motion.settle, value: layout.visibleTabs.map(\.id))
+
+                    if showingNewTab {
+                        pendingTab
+                            .transition(Motion.reduced ? .identity : .opacity.combined(with: .scale(scale: 0.94, anchor: .leading)))
+                    }
 
                     // Keep the plus in the space reserved for it, even when
                     // the pointer is over the page or the tabs have scrolled.
@@ -188,7 +204,11 @@ struct TabBar: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("New Tab")
-                    .chromeTooltip("New Tab" + (newTabKey.map { "   \($0)" } ?? ""))
+                    .contextMenu {
+                        Button("New Tab") { browser.newTab() }
+                        if browser.prefs.usesAgent { NewChatTabItem(browser: browser) }
+                    }
+                    .chromeTooltip("New Tab" + (newTabKey.map { "   \($0)" } ?? "") + newChatHint)
                     .onHover { plussed = $0 }
                     .animation(Motion.quick, value: plussed)
 
@@ -201,6 +221,7 @@ struct TabBar: View {
                         UpdateChip(browser: browser)
                         ExtensionSlot()
                         Helm(browser: browser, trailingPadding: 8)
+                        TabLayoutButton(browser: browser, sidebar: false)
                         Door(icon: "bookmark", help: "Bookmarks") { browser.bookmarksOpen.toggle() }
                             .popover(isPresented: $browser.bookmarksOpen, arrowEdge: .bottom) {
                                 BookmarksDropdown(browser: browser, bookmarks: browser.bookmarks)
@@ -229,6 +250,7 @@ struct TabBar: View {
                     }
                 }
                 .coordinateSpace(name: "strip")
+                .animation(Motion.reduced ? nil : .easeOut(duration: 0.16), value: showingNewTab)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -289,8 +311,10 @@ struct TabBar: View {
         var editedIsPin: Bool?
         let agentCollapsed = browser.agentGroupCollapsed
         let editingID = browser.editingTab
+        let blank = browser.blankBehindNewTab
 
         for tab in browser.tabs {
+            if tab.id == blank { continue }
             if tab.pin != nil { pinnedTotal += 1 }
             if tab.isAgentTab {
                 agentCount += 1
@@ -391,7 +415,8 @@ struct TabBar: View {
     private func reveal(_ reader: ScrollViewProxy, overflowing: Bool, gliding: Bool = false) {
         guard overflowing, let id = browser.activeID else { return }
         DispatchQueue.main.async {
-            if gliding {
+            guard browser.activeID == id, !showingNewTab else { return }
+            if gliding && !Motion.reduced {
                 withAnimation(Motion.glide) { reader.scrollTo(id) }
             } else {
                 reader.scrollTo(id)
@@ -449,19 +474,68 @@ struct TabBar: View {
         }
     }
 
-    /// The strip, less the lights, the plus, the doors at the far end and
-    /// the air around them. The doors are measured; until they have been,
-    /// the three of the helm and the bookmarks stand in for them.
+    private var showingNewTab: Bool { browser.openingNewTab && browser.newTabHomeShowing }
+    private static let pendingWidth: CGFloat = 126
+
+    /// Give the temporary home a visible destination without creating a
+    /// WebKit tab or adding it to recently closed pages.
+    private var pendingTab: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Palette.muted)
+                .accessibilityHidden(true)
+            Text("New Tab")
+                .font(.system(size: 13, weight: .medium))
+                .accessibilityAddTraits(.isSelected)
+            Spacer(minLength: 0)
+            Button { browser.dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Palette.ink.opacity(0.72))
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close new tab")
+            .help("Close new tab")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 5)
+        .frame(width: Self.pendingWidth, height: 28)
+        .background {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Palette.wash)
+                .matchedGeometryEffect(id: "live", in: pill)
+        }
+        .overlay { MiddleClick(act: browser.dismiss) }
+    }
+
+    private var newChatHint: String {
+        guard browser.prefs.usesAgent else { return "" }
+        return "  ·  New Chat" + (shortcuts.key(for: .newChatTab).map { "   \($0.display)" } ?? " (right-click)")
+    }
+
+    private var doorWidth: CGFloat {
+        doors > 0 ? doors : Metrics.helm + 2 * (28 + Metrics.tabGap)
+    }
+
+    /// Keep the tab strip out of the measured toolbar and the window controls.
     private func room(in strip: CGFloat) -> CGFloat {
-        let far = doors > 0 ? doors : Metrics.helm + 26
-        return max(0, strip - Metrics.lights - dot - 12 - Metrics.plusWidth - Metrics.tabRowHold - far - 3 * Metrics.tabGap)
+        max(0, strip - Metrics.lights - dot - 12 - Metrics.plusWidth - Metrics.tabRowHold - doorWidth - 3 * Metrics.tabGap)
+    }
+
+    private var agentButtonWidth: CGFloat {
+        let width = AskTab.compactWidth(for: shortcuts.key(for: .toggleAgent)?.display)
+        return browser.active?.isChat == true && !showingNewTab ? max(92, width) : width
     }
 
     /// What goes before the tabs: the space's dot, when there are spaces,
     /// and the Ask button with its shortcut keycap, while Codegraff is on.
     private var dot: CGFloat {
         (browser.prefs.usesSpaces ? SpaceDot.width + Metrics.tabGap : 0)
-            + (browser.prefs.usesAgent ? AskTab.compactWidth(for: shortcuts.key(for: .toggleAgent)?.display) + Metrics.tabGap : 0)
+            + (browser.prefs.usesAgent ? agentButtonWidth + Metrics.tabGap : 0)
+            + (showingNewTab ? Self.pendingWidth + Metrics.tabGap : 0)
     }
 
     private func width(in strip: CGFloat, pinned pins: Int, count: Int) -> CGFloat {
@@ -471,6 +545,60 @@ struct TabBar: View {
         let spent = pinned * Metrics.pinWidth
             + CGFloat(max(0, count - 1)) * Metrics.tabGap
         return max(Metrics.tabMinWidth, min(Metrics.tabWidth, (room(in: strip) - spent) / loose))
+    }
+}
+
+struct TabLayoutButton: View {
+    let browser: Browser
+    let sidebar: Bool
+    @ObservedObject private var shortcuts = ShortcutStore.shared
+
+    var body: some View {
+        let name = sidebar ? "Move Tabs to Top" : "Move Tabs to Sidebar"
+        let key = shortcuts.key(for: .toggleSidebarLayout)?.display
+        Door(icon: sidebar ? "rectangle.topthird.inset.filled" : "sidebar.left",
+             help: name + (key.map { "   \($0)" } ?? "")) {
+            browser.toggleSidebar()
+        }
+        .accessibilityLabel(name)
+    }
+}
+
+struct NewChatTabItem: View {
+    let browser: Browser
+
+    var body: some View {
+        Button { browser.newChatTab() } label: {
+            Label("New Chat Tab", systemImage: "square.and.pencil")
+        }
+    }
+}
+
+struct NewChatTabButton: View {
+    let browser: Browser
+    @ObservedObject private var shortcuts = ShortcutStore.shared
+    @State private var hovering = false
+
+    var body: some View {
+        let key = shortcuts.key(for: .newChatTab)?.display
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        Button { browser.newChatTab() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "plus").font(.system(size: 11, weight: .semibold))
+                Text("New Chat").font(.system(size: 12, weight: .medium))
+            }
+            .fixedSize()
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .foregroundStyle(Palette.ink.opacity(hovering ? 1 : 0.88))
+            .background(hovering ? Palette.hover : Palette.wash.opacity(0.68), in: shape)
+            .overlay(shape.strokeBorder(Palette.hairline, lineWidth: 0.75))
+            .contentShape(shape)
+        }
+        .buttonStyle(TactilePress())
+        .accessibilityLabel("New Chat Tab")
+        .onHover { hovering = $0 }
+        .chromeTooltip("New Chat Tab" + (key.map { "   \($0)" } ?? ""), edge: .bottom)
     }
 }
 
@@ -505,10 +633,7 @@ struct AgentRunLabel: ViewModifier {
     }
 }
 
-/// Codegraff's agent button: toggles the agent sidebar beside the current page
-/// and showcases its keyboard shortcut (`⌘;` by default) in a high-contrast
-/// keycap badge. In the sidebar it also offers a hover button to expand to full
-/// view (`⇧⌘;`).
+/// The agent button also brings a full conversation back after a tab change.
 struct AskTab: View {
     @ObservedObject var browser: Browser
     @ObservedObject private var shortcuts = ShortcutStore.shared
@@ -525,7 +650,8 @@ struct AskTab: View {
     }
 
     var body: some View {
-        let live = browser.talkOnStage
+        let live = browser.talkOnStage && browser.active?.isChat != true
+        let returning = browser.offersChatReturn && browser.active?.isChat != true
         let sidebarOpen = browser.consulting && !browser.agentFull && browser.prefs.usesAgent
         let open = live || sidebarOpen
         let toggleKey = shortcuts.key(for: .toggleAgent)?.display
@@ -534,9 +660,12 @@ struct AskTab: View {
         let compactW = Self.compactWidth(for: toggleKey)
 
         HStack(spacing: 0) {
-            Button { browser.toggleAgent() } label: {
+            Button {
+                if returning { browser.takeStage() }
+                else { browser.toggleAgent() }
+            } label: {
                 HStack(spacing: title == nil ? 5 : 8) {
-                    Image(systemName: "sparkle")
+                    Image(systemName: returning || live ? "bubble.left" : "sparkle")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(open ? Palette.accent : (hovering ? Palette.ink : Palette.ink.opacity(0.76)))
                         .frame(width: title == nil ? 13 : 16, height: 16)
@@ -546,11 +675,16 @@ struct AskTab: View {
                             .lineLimit(1)
                         Spacer(minLength: 4)
                     } else {
-                        Text("Ask")
+                        Text(returning || live ? "Chat" : "Ask")
                             .font(.system(size: 12, weight: open ? .semibold : .medium))
                             .lineLimit(1)
                     }
-                    if title == nil {
+                    if returning {
+                        Image(systemName: "arrow.uturn.left")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Palette.muted)
+                            .frame(width: 17, height: 16)
+                    } else if title == nil {
                         ShortcutBadge(keys: badgeKey, active: open)
                     }
                 }
@@ -565,7 +699,7 @@ struct AskTab: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(open ? "Hide graff" : "Show graff")
+            .accessibilityLabel(returning ? "Back to chat" : open ? "Hide graff" : "Show graff")
             .accessibilityValue(running ? "Running" : "")
 
             if title != nil {
@@ -625,15 +759,22 @@ struct AskTab: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .onHover { hovering = $0 }
+        .contextMenu { NewChatTabItem(browser: browser) }
         .chromeTooltip(helpText(open: open, toggleKey: toggleKey, expandKey: expandKey), edge: .bottom)
         .animation(Motion.quick, value: hovering)
         .animation(Motion.quick, value: open)
     }
 
     private func helpText(open: Bool, toggleKey: String?, expandKey: String?) -> String {
+        if browser.offersChatReturn, browser.active?.isChat != true {
+            return "Back to chat" + (expandKey.map { "   \($0)" } ?? "")
+                + (toggleKey.map { "  ·  Sidebar \($0)" } ?? "")
+        }
         let primary = (open ? "Hide Agent Sidebar" : "Show Agent Sidebar") + (toggleKey.map { "   \($0)" } ?? "")
         let secondary = expandKey.map { "  ·  Full view \($0)" } ?? ""
-        return (running ? "Task running  ·  " : "") + primary + secondary + "  ·  Press . while reading"
+        let chatKey = shortcuts.key(for: .newChatTab)?.display
+        return (running ? "Task running  ·  " : "") + primary + secondary
+            + "  ·  New Chat" + (chatKey.map { "   \($0)" } ?? " (right-click)")
     }
 }
 
@@ -644,10 +785,11 @@ struct AskTab: View {
 struct Helm: View {
     @ObservedObject var browser: Browser
     var trailingPadding: CGFloat = 0
+    var compact = false
 
     var body: some View {
-        if let tab = browser.active, browser.chatSource == nil {
-            Wheel(browser: browser, tab: tab, trailingPadding: trailingPadding)
+        if let tab = browser.active, !tab.isChat, browser.chatSource == nil {
+            Wheel(browser: browser, tab: tab, trailingPadding: trailingPadding, compact: compact)
         }
     }
 
@@ -655,6 +797,7 @@ struct Helm: View {
         let browser: Browser
         @ObservedObject var tab: Tab
         let trailingPadding: CGFloat
+        let compact: Bool
 
         var body: some View {
             let back = !tab.isBlank && tab.canGoBack
@@ -690,11 +833,13 @@ struct Helm: View {
                         }
                     )
                     // Reload, or stop while it is still coming.
-                    Door(
-                        icon: tab.loading ? "xmark" : "arrow.clockwise",
-                        help: tab.loading ? "Stop   ⌘." : "Reload   ⌘R"
-                    ) {
-                        if tab.loading { tab.stop() } else { browser.reload() }
+                    if !compact {
+                        Door(
+                            icon: tab.loading ? "xmark" : "arrow.clockwise",
+                            help: tab.loading ? "Stop   ⌘." : "Reload   ⌘R"
+                        ) {
+                            if tab.loading { tab.stop() } else { browser.reload() }
+                        }
                     }
                 }
                 .padding(.trailing, trailingPadding)
@@ -841,8 +986,8 @@ extension Mark {
     /// Keep a blank tab's title aligned with sites as the first page loads.
     @ViewBuilder
     static func site(_ tab: Tab, size: CGFloat) -> some View {
-        if tab.isBlank {
-            Image(systemName: "doc")
+        if tab.isChat || tab.isBlank {
+            Image(systemName: tab.isChat ? "bubble.left" : "doc")
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(Palette.ink.opacity(0.68))
                 .frame(width: size, height: size)
@@ -941,6 +1086,8 @@ private struct TabPill: View {
         .modifier(OneClick(double: live && pinned) {
             if live && pinned {
                 browser.editLetter(tab)
+            } else if live && tab.isChat {
+                browser.focusAgent()
             } else if live && !pinned {
                 browser.beginTabEdit(tab)
             } else {
@@ -969,7 +1116,7 @@ private struct TabPill: View {
             ZStack {
                 if tab.loading {
                     Ring()
-                } else if showsIcon {
+                } else if showsIcon || tab.isChat {
                     Mark.site(tab, size: 15)
                 } else {
                     Mark(icon: nil, letter: tab.monogram, size: 15, dim: tab.asleep)
@@ -993,7 +1140,7 @@ private struct TabPill: View {
                 TabAddressField(browser: browser)
                     .frame(height: 16)
             } else {
-                if showsIcon {
+                if showsIcon || tab.isChat {
                     Mark.site(tab, size: 15)
                 }
                 if tab.bench {
@@ -1009,10 +1156,13 @@ private struct TabPill: View {
                         .foregroundStyle(colour.opacity(0.7))
                 }
                 Text(tab.label)
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 13, weight: live ? .medium : .regular))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .foregroundStyle(colour)
+                    .accessibilityAddTraits(live ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityAction { browser.select(tab) }
+                    .accessibilityAction(named: "Close Tab", close)
             }
 
             Spacer(minLength: 2)
@@ -1080,7 +1230,7 @@ private struct TabPill: View {
                 // points of grey filling from the left behind a single letter
                 // says nothing about anything — it needs the width of a title
                 // to read as progress at all.
-                if !pinned && !compact && showsReading {
+                if !pinned && !compact && showsReading && !tab.isChat {
                     ReadingFill(meter: tab.meter, width: span)
                 }
             }
@@ -1100,7 +1250,7 @@ private struct TabPill: View {
 
     private var colour: Color {
         if live { return Palette.ink }
-        return hovering ? Palette.ink.opacity(0.7) : Palette.muted
+        return Palette.ink.opacity(hovering ? 0.9 : 0.72)
     }
 }
 
@@ -1179,7 +1329,7 @@ struct Carried: ViewModifier {
                                 dragging: draggingTab.id,
                                 in: rowFrames.currentRects(),
                                 browserID: browserID,
-                                canSplit: !draggingTab.isBlank && draggingTab.pin == nil
+                                canSplit: !draggingTab.isBlank && !draggingTab.isChat && draggingTab.pin == nil
                             )
                             if SplitMergeState.shared.shown != resolved {
                                 SplitMergeState.shared.shown = resolved
@@ -1345,7 +1495,7 @@ struct TabMenu: View {
         return image
     }
 
-    var body: some View {
+    @ViewBuilder private var pageActions: some View {
         if tab.pin == nil {
             Button("Pin") { browser.pin(tab) }
                 .disabled(tab.isBlank)
@@ -1423,10 +1573,10 @@ struct TabMenu: View {
             Button("Leave Split View") { browser.unsplit() }
         } else if tab.id != browser.activeID {
             Button("Open in Split View") { browser.split(with: tab) }
-                .disabled(tab.isBlank && browser.active?.isBlank != false)
+                .disabled(browser.active?.isChat == true || (tab.isBlank && browser.active?.isBlank != false))
         } else {
             Button("Split View") { browser.toggleSplit() }
-                .disabled(browser.tabs.filter { !$0.isBlank }.count < 2)
+                .disabled(browser.tabs.filter { !$0.isBlank && !$0.isChat }.count < 2)
         }
         Divider()
         // graff on this tab alone (Browser.talk).
@@ -1434,6 +1584,15 @@ struct TabMenu: View {
             .disabled(tab.isBlank)
         Button("Fill In the Form with graff") { browser.talk(about: tab, task: Browser.fillTask) }
             .disabled(tab.isBlank)
+    }
+
+    var body: some View {
+        if tab.isChat {
+            NewChatTabItem(browser: browser)
+            Button("Rename Tab") { browser.beginTabRename(tab) }
+        } else {
+            pageActions
+        }
         Divider()
         Button("Close Tab", action: close)
         Button("Close Other Tabs") { browser.closeOthers(but: tab) }

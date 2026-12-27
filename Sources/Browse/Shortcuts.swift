@@ -147,6 +147,7 @@ struct KeyCombo: Codable, Hashable, Equatable {
 enum CommandID: String, CaseIterable, Codable, Identifiable {
     // File
     case newTab
+    case newChatTab
     case newPrivateTab
     case reopenTab
     case openAddress
@@ -244,6 +245,7 @@ struct BrowserCommand: Identifiable {
     static let all: [BrowserCommand] = [
         // File
         BrowserCommand(.newTab, .file, "New Tab", KeyCombo("t", command: true), alwaysOurs: true),
+        BrowserCommand(.newChatTab, .file, "New Chat Tab", KeyCombo("n", command: true), alwaysOurs: true),
         BrowserCommand(.newPrivateTab, .file, "New Private Tab", KeyCombo("n", command: true, shift: true), alwaysOurs: true),
         BrowserCommand(.reopenTab, .file, "Reopen Closed Tab", KeyCombo("t", command: true, shift: true), alwaysOurs: true),
         BrowserCommand(.openAddress, .file, "Open Address…", KeyCombo("l", command: true), alwaysOurs: true),
@@ -703,7 +705,7 @@ struct ShortcutGuide: View {
                         if hunt.trimmingCharacters(in: .whitespaces).isEmpty {
                             group("Always available", [
                                 Shortcut(keys: "⌘1–⌘9", what: "Jump to a tab (9 is the last)"),
-                                Shortcut(keys: "⌃Tab / ⌃⇧Tab", what: "Next / previous tab"),
+                                Shortcut(keys: "⌃Tab / ⌃⇧Tab", what: "Cycle recent tabs · hold Control to preview"),
                                 Shortcut(keys: "⌘← / ⌘→", what: "Back / forward"),
                                 Shortcut(keys: ".", what: "Ask beside the page while reading"),
                             ])
