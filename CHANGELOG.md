@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.19.0 — 27 December 2026
+
 ### Added
 
 - Press ⌘N to start a chat in its own tab. Each chat keeps its own draft and replies. Reopen a closed conversation with ⇧⌘T.

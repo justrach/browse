@@ -1,3 +1,5 @@
+Open a chat in its own tab with ⌘N and switch between conversations without losing your draft. Find chats and pages in the sidebar, dock a conversation beside a page with ⌘;, and reopen a closed chat with ⇧⌘T. Search text, thinking summaries, and model effort controls are easier to see.
+
 Choose Work on a new tab to compare contract renewals, review a budget or shortlist vendors. Group chats into projects, mark them unread and find finished work in the archive. Save prompts and schedule recurring briefs from the Task library. Interactive HTML previews now open right in the conversation.
 
 Open interactive HTML previews from chat, including saved conversations. Earlier previews stay with their replies, grouped citations link to each source, and source pages line up neatly beside your chat. Follow a link inside a preview after checking its address.
