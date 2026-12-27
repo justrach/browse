@@ -30,6 +30,12 @@ pass. Nothing there is signed.
 
 ## Branches
 
+Each X.Y line has a display name, starting with Pacific. A new line uses
+the name in `RELEASE_NAME` unless you supply a third argument, for example
+`./release.sh 1.21.0 "What changed." "Big Sur"`. A patch keeps its line's name.
+Settings › About, GitHub and the update notes show the name. The version,
+tag and update comparisons stay numeric.
+
 | Branch | What goes there |
 |---|---|
 | `main` | Everything, by pull request. What the next X.Y will be. |

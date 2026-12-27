@@ -6,6 +6,16 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Added
+
+- Turn on **Automatic agents** in Settings → Agent. Scout checks sources, Tally works with numbers, Pip drafts, Atlas plans, Echo translates, Muse designs, Sage summarizes and Patch helps with code. Keep asking in the same chat.
+- Browse now has a Pacific icon and a release name alongside its version number in About.
+
+### Improved
+
+- Use the top-left button to move tabs to the sidebar and the top-right button or ⌘; to open a task. The page and its navigation stay together, with a compact page attachment in the reply box.
+- Follow a research checklist above the reply box. Click the progress ring to see which tasks are done, underway or still to come.
+
 ## 1.19.0 — 27 December 2026
 
 ### Added

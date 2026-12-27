@@ -3,12 +3,16 @@ import SwiftUI
 struct AgentPageContext: View {
     @ObservedObject var tab: Tab
     @ObservedObject var agent: Agent
-    /// True when docked directly into the top of the composer card as a single
-    /// slim header strip, avoiding stacked double borders.
+    /// Docked directly into the top of the composer.
     var embedded = false
+    var sidebar = false
 
     @State private var hoverPin = false
     @State private var hoverToggle = false
+    @State private var hoverCard = false
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    private enum CardFocus { case page, remove }
+    @FocusState private var cardFocus: CardFocus?
 
     private var pinned: Bool { agent.pinned === tab }
     private var included: Bool { pinned || agent.withPage }
@@ -16,11 +20,74 @@ struct AgentPageContext: View {
     private var host: String { tab.address?.host()?.replacingOccurrences(of: "www.", with: "") ?? "Local page" }
 
     var body: some View {
-        if embedded {
+        if sidebar {
+            sidebarCard
+        } else if embedded {
             embeddedStrip
         } else {
             standaloneCard
         }
+    }
+
+    private var sidebarCard: some View {
+        let card = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let reveal = hoverCard || cardFocus != nil || voiceOver
+        let action = !included ? "Include page context" : pinned ? "Unpin page context" : "Pin page context"
+        return HStack(spacing: 5) {
+            Button {
+                withAnimation(Motion.snappy) {
+                    if included { togglePin() } else { togglePage() }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Mark(icon: tab.icon, letter: tab.monogram, size: 20, dim: !included)
+                        .frame(width: 32, height: 32)
+                        .background(Color.cyan.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(verbatim: included ? title : "Page excluded")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(included ? Palette.ink : Palette.muted)
+                        Text(verbatim: tab.address?.host() ?? "Local page")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Palette.muted)
+                            .truncationMode(.middle)
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: !included ? "plus" : pinned ? "pin.fill" : "pin")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(pinned ? Palette.accent : Palette.muted)
+                        .opacity(pinned || !included || reveal ? 1 : 0)
+                }
+                .padding(.leading, 6)
+                .padding(.trailing, 9)
+                .frame(maxWidth: 181, minHeight: 45)
+                .background(card.fill(Palette.ground).shadow(color: .black.opacity(0.07), radius: 2, y: 1))
+                .overlay(card.strokeBorder(Palette.ink.opacity(pinned ? 0.24 : 0.1), lineWidth: 0.6))
+                .contentShape(card)
+            }
+            .buttonStyle(TactilePress())
+            .disabled(included && agent.waitingForTab)
+            .focused($cardFocus, equals: .page)
+            .help(action + "\n" + title + "\n" + (tab.address?.absoluteString ?? ""))
+            .accessibilityLabel(action)
+            .accessibilityValue(Text(verbatim: title + ", " + host))
+            if included {
+                actionButton(
+                    icon: "xmark", active: false, hover: $hoverToggle,
+                    help: "Exclude the page from your next message", label: "Exclude page context"
+                ) {
+                    withAnimation(Motion.snappy) { togglePage() }
+                }
+                .focused($cardFocus, equals: .remove)
+                .opacity(reveal ? 1 : 0)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hoverCard = $0 }
+        .animation(Motion.quick, value: reveal)
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
     }
 
     private var embeddedStrip: some View {

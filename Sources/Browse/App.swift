@@ -376,7 +376,7 @@ struct ContentView: View {
     /// subsequent ⌘; toggles animate via a pure GPU offset transform without
     /// destroying and recreating `NanoTextView` and the transcript each time.
     @State private var agentWarm = false
-    /// True only when the window is too narrow to dock Agent beside a 760pt+
+    /// True only when the window is too narrow to dock Agent beside a readable
     /// webpage — stored as a threshold Bool (not raw CGFloat width) so window
     /// resizes never trigger 30× full `ContentView` / `SideBar` re-renders.
     @State private var narrowForAgent = false
@@ -399,14 +399,23 @@ struct ContentView: View {
     @State private var panelSliding = false
 
 
-    /// True when the Arc/Dia-style unified frosted frame wraps the floating
-    /// rounded page card (sidebar mode — open or folded — or macOS Full Screen).
+    /// The tab strip and docked task share the window's backing. Only the
+    /// page, including its navigation controls, sits on a raised surface.
+    private var taskFrame: Bool {
+        consulting && !browser.agentFull && !browser.prefs.sidebar && !browser.fullScreen
+    }
+
+    private var taskToolbar: Bool {
+        taskFrame && topTabBarShown && !floatingAgentDrawer && browser.shownSplit == nil && browser.active?.isBlank == false
+    }
+
     private var arcFrame: Bool {
-        (browser.prefs.sidebar || browser.fullScreen) && browser.active?.immersed != true
+        taskFrame || ((browser.prefs.sidebar || browser.fullScreen) && browser.active?.immersed != true)
     }
 
     private var windowTint: PageTint? {
-        browser.prefs.sideTint ? PageTint(browser.activeHue, over: scheme) : nil
+        let tint = taskFrame ? browser.prefs.tintedTitleBar : browser.prefs.sideTint
+        return tint ? PageTint(browser.activeHue, over: scheme) : nil
     }
 
     private var topTitleTint: PageTint? {
@@ -430,7 +439,7 @@ struct ContentView: View {
             return nil
         }
         return NSEdgeInsets(
-            top: chrome.height + ((asideBarShown || fullScreenTopHidden) ? 0 : Split.gap) + Split.corner,
+            top: chrome.height + ((taskFrame || asideBarShown || fullScreenTopHidden) ? 0 : Split.gap) + Split.corner,
             left: chrome.width + (sidebar ? 0 : Split.gap) + Split.corner,
             bottom: Split.gap + Split.corner,
             right: agentTrailing
@@ -443,6 +452,8 @@ struct ContentView: View {
     private var windowBackdrop: some View {
         if browser.active?.immersed == true || browser.fullScreen {
             Color.black
+        } else if taskFrame && windowTint == nil {
+            TaskBackdrop()
         } else if arcFrame {
             ZStack {
                 WindowChromeGlass(dark: windowTint?.dark, cutout: backdropCutout)
@@ -496,8 +507,8 @@ struct ContentView: View {
             }
 
             if topTabBarShown {
-                TabBar(browser: browser)
-                    .environment(\.colorScheme, topTitleTint.map { $0.dark ? .dark : .light } ?? scheme)
+                TabBar(browser: browser, navigationInPage: taskToolbar)
+                    .environment(\.colorScheme, (taskFrame ? windowTint : topTitleTint).map { $0.dark ? .dark : .light } ?? scheme)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
@@ -630,7 +641,7 @@ struct ContentView: View {
                 }
                 .padding(.leading, arcFrame && !sidebar ? Split.gap : 0)
                 .padding(.trailing, arcFrame ? Split.gap : 0)
-                .padding(.top, arcFrame && !(asideBarShown || fullScreenTopHidden) ? Split.gap : 0)
+                .padding(.top, arcFrame && !(taskFrame || asideBarShown || fullScreenTopHidden) ? Split.gap : 0)
                 .padding(.bottom, arcFrame ? Split.gap : 0)
                 .transition(.opacity.combined(with: .scale(scale: 0.99)))
             } else {
@@ -670,7 +681,13 @@ struct ContentView: View {
                 // StageView rounds its own CALayer natively; avoid SwiftUI
                 // .clipShape/.shadow directly on the NSViewRepresentable so
                 // AppKit never promotes WKWebView above the Omnibox overlay.
-                pane(tab, corner: corner, active: browser.shownSplit == nil)
+                VStack(spacing: 0) {
+                    if taskToolbar {
+                        EmbeddedAddressBar(browser: browser, tint: nil, inPage: true)
+                            .clipShape(UnevenRoundedRectangle(topLeadingRadius: corner, topTrailingRadius: corner))
+                    }
+                    pane(tab, corner: corner, belowToolbar: taskToolbar, active: browser.shownSplit == nil)
+                }
                 if arcFrame && !stackedAddress {
                     RoundedRectangle(cornerRadius: Split.corner, style: .continuous)
                         .strokeBorder(
@@ -690,7 +707,7 @@ struct ContentView: View {
             }
             .padding(.leading, arcFrame ? (sidebar ? 0 : Split.gap) : 0)
             .padding(.trailing, arcFrame ? Split.gap : 0)
-            .padding(.top, arcFrame && !(asideBarShown || fullScreenTopHidden) ? Split.gap : 0)
+            .padding(.top, arcFrame && !(taskFrame || asideBarShown || fullScreenTopHidden) ? Split.gap : 0)
             .padding(.bottom, arcFrame ? Split.gap : 0)
         } else {
             Palette.ground
@@ -699,8 +716,8 @@ struct ContentView: View {
 
     /// A tab's page, with what goes over the page in front: the link under
     /// the pointer, Find, the offer to fill a form, saved sign-ins.
-    private func pane(_ tab: Tab, corner: CGFloat = 0, active: Bool = true) -> some View {
-        Page(tab: tab, corners: .init(radius: corner), active: active)
+    private func pane(_ tab: Tab, corner: CGFloat = 0, belowToolbar: Bool = false, active: Bool = true) -> some View {
+        Page(tab: tab, corners: .init(radius: corner, belowToolbar: belowToolbar), active: active)
             .overlay { paneOverlays(tab, includePageOverlays: false) }
     }
 
@@ -1207,9 +1224,7 @@ struct ContentView: View {
         browser.consulting && browser.prefs.usesAgent && browser.active?.immersed != true
     }
 
-    /// True when docking the Agent sidebar would squeeze the webpage below a
-    /// desktop width (< 760pt) into a mobile layout — floats the sidebar as an
-    /// elevated trailing drawer instead of crushing `WKWebView`.
+    /// Only cover part of the page when the remaining column would be too narrow to read.
     private var floatingAgentDrawer: Bool {
         guard consulting && !browser.agentFull else { return false }
         // Never flip docked ↔ floating mid-drag while pulling the Agent edge.
@@ -1235,12 +1250,11 @@ struct ContentView: View {
     private func updateNarrowThreshold(for width: CGFloat? = nil) {
         guard let w = width ?? window?.frame.width else { return }
         let available = w - chrome.width - browser.prefs.agentWidth
-        let next = available < 760
+        let next = available < 560
         if next != narrowForAgent { narrowForAgent = next }
     }
 
-    /// True when the Agent sidebar sits beside AsideBar or Full Screen at full
-    /// card height with the same corners and gutter as the page.
+    /// The task column begins immediately below the top row.
     private var fullHeightAgent: Bool {
         consulting && !browser.agentFull && arcFrame
     }
@@ -1345,7 +1359,7 @@ struct ContentView: View {
 
     /// True when opt-in always-visible address bar shows beneath the top tab strip.
     private var embeddedAddressBarShown: Bool {
-        topTabBarShown && browser.prefs.alwaysShowAddressBar
+        topTabBarShown && browser.prefs.alwaysShowAddressBar && !taskToolbar
     }
 
     /// True in macOS Full Screen when the top bar (`AsideBar` or `TabBar`) has

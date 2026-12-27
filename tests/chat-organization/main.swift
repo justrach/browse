@@ -12,6 +12,8 @@ enum Agent {
         let kind: Kind
         let text: String
         var output = ""
+        var guideID: String?
+        var guide: BrowseGuide? { guideID.flatMap(BrowseGuide.init(rawValue:)) }
     }
 }
 
@@ -24,6 +26,7 @@ enum Agent {
         try Data(legacy.utf8).write(to: Store.file("chats.json"))
         let chats = Chats()
         var chat = chats.ordered[0]
+        precondition(chat.guide == nil)
         precondition(!chat.isArchived && !chat.isUnread && chat.project == nil)
         let now = chat.updated.addingTimeInterval(10)
         let other = Chat(id: UUID(), title: "Notes", started: now, updated: now, entries: [])
@@ -47,11 +50,19 @@ enum Agent {
         precondition(chats.ordered[0].project == nil && chats.projects == ["Renewal"])
 
         // A late answer can arrive after a chat was moved or archived.
+        chat.entries.append(.init(kind: .you, text: "Plan a trip", guideID: "atlas"))
         chat.entries.append(.init(kind: .reply, text: "A new answer"))
         chats.keep(chat)
         chats.flush()
         let reopened = Chats()
         let saved = reopened.archived[0]
+        precondition(saved.guide == .atlas)
+        var followUp = saved
+        followUp.nanoModel = "local"
+        precondition(followUp.guide == nil)
+        followUp.nanoModel = nil
+        followUp.entries.append(.init(kind: .you, text: "Thanks"))
+        precondition(followUp.guide == nil)
         precondition(saved.isPinned && saved.isUnread && saved.project == "Renewal")
         precondition(saved.mentions("renew") && saved.mentions("answer") && saved.gist == "A new answer")
         var filter = ChatFilter(scope: .archived, project: "Renewal")

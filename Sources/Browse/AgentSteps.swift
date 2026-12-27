@@ -115,6 +115,8 @@ struct StepDiff: Codable, Equatable {
 struct TodoItem: Codable, Equatable {
     var text: String
     var done: Bool
+    // Older conversations only recorded the completion bit.
+    var inProgress: Bool?
 }
 
 enum Steps {
@@ -184,6 +186,9 @@ enum Steps {
         }
         let meta = update["_meta"] as? [String: Any]
         let graffTool = meta?["graff/toolName"] as? String
+        if (graffTool ?? title) == "todo_write" {
+            return Step(kind: .todo, detail: "", name: "todo_write")
+        }
 
         // The browser's own tools, called through graff's MCP.
         if let tool = browserTool(graffTool ?? "") ?? browserTool(title) {
@@ -292,11 +297,22 @@ enum Steps {
         ][tool] ?? "Using the browser"
     }
 
-    /// graff's plan, as Harness keeps it: each entry's words and whether
-    /// it's done.
+    /// graff sends the whole checklist as input to each todo_write.
+    static func todoWrite(_ update: [String: Any]) -> [TodoItem]? {
+        guard let input = update["rawInput"] as? [String: Any],
+              let items = input["todos"] as? [Any] else { return nil }
+        return plan(["entries": items])
+    }
+
+    /// Count only real steps. A partial or empty plan can replace a prior one.
     static func plan(_ update: [String: Any]) -> [TodoItem] {
-        (update["entries"] as? [[String: Any]] ?? []).map {
-            TodoItem(text: $0["content"] as? String ?? "", done: $0["status"] as? String == "completed")
+        (update["entries"] as? [Any] ?? []).compactMap { raw in
+            guard let item = raw as? [String: Any],
+                  let text = (item["content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty else { return nil }
+            let status = item["status"] as? String
+            guard status != "cancelled", status != "dropped" else { return nil }
+            return TodoItem(text: text, done: status == "completed", inProgress: status == "in_progress" ? true : nil)
         }
     }
 

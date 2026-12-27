@@ -43,6 +43,7 @@ struct AgentColumn: View {
     @State private var visualExpanded = false
     @State private var showingMCP = false
     @State private var menuHover = false
+    @State private var showingHistory = false
     @State private var scrolledUp = false
     @State private var jumpToQuestion: UUID?
     @State private var revealVisual: UUID?
@@ -66,10 +67,8 @@ struct AgentColumn: View {
     var body: some View {
         let card = RoundedRectangle(cornerRadius: Split.corner, style: .continuous)
         let darkRim = darkCanvas || scheme == .dark
-        // When docked beside the framed page card, the page already owns the
-        // 6pt center gutter (`Split.gap`), so leadingGap is 0 — keeping the
-        // gap between both cards identically 6.0pt on every frame of slide/drag.
-        let leadingGap: CGFloat = full || fullHeight ? 0 : Split.gap
+        let docked = !full && !overlayDrawer && !stacked
+        let leadingGap: CGFloat = full || docked ? 0 : Split.gap
         let trailingGap: CGFloat = full ? 0 : Split.gap
         let cardWidth: CGFloat? = full || stacked ? nil : max(200, prefs.agentWidth - leadingGap - trailingGap)
         VStack(spacing: 0) {
@@ -121,12 +120,13 @@ struct AgentColumn: View {
         .animation(Motion.quick, value: agent.writeMode)
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         .frame(width: cardWidth)
-        .background(Palette.ground)
-        .clipShape(RoundedRectangle(cornerRadius: full && !fullHeight ? 0 : Split.corner, style: .continuous))
+        .background(full || stacked ? Palette.ground : Color.clear)
+        .environment(\.colorScheme, docked && fullHeight ? (darkCanvas ? .dark : .light) : scheme)
+        .clipShape(RoundedRectangle(cornerRadius: stacked || (full && fullHeight) ? Split.corner : 0, style: .continuous))
         .overlay {
             if full && fullHeight {
                 ChatPaneBorder()
-            } else if !full {
+            } else if stacked {
                 ZStack {
                     card.strokeBorder(
                         darkRim ? Color.white.opacity(0.095) : Color.black.opacity(0.075),
@@ -143,24 +143,30 @@ struct AgentColumn: View {
             }
         }
         .background {
-            if !full {
+            if stacked {
                 // O(1) GPU CALayer.shadowPath + opaque occlusion backing
                 // instead of SwiftUI .shadow(...) offscreen blur over the
                 // entire chat transcript on every 120 Hz slide frame.
                 BackdropShadowView(
                     corner: Split.corner,
                     fill: Palette.NS.ground,
-                    shadowOpacity: overlayDrawer ? (darkRim ? 0.42 : 0.16) : (darkRim ? 0.26 : 0.06),
-                    shadowRadius: overlayDrawer ? 22 : (darkRim ? 8 : 5),
-                    shadowOffset: overlayDrawer ? CGSize(width: -4, height: -6) : CGSize(width: 0, height: -1.5)
+                    shadowOpacity: darkRim ? 0.26 : 0.06,
+                    shadowRadius: darkRim ? 8 : 5,
+                    shadowOffset: CGSize(width: 0, height: -1.5)
                 )
                 .allowsHitTesting(false)
             }
         }
-        .padding(.top, full || fullHeight ? 0 : Split.gap)
+        .padding(.top, stacked ? Split.gap : 0)
         .padding(.trailing, trailingGap)
         .padding(.bottom, full ? 0 : Split.gap)
         .padding(.leading, leadingGap)
+        .background {
+            if overlayDrawer {
+                TaskBackdrop()
+                    .overlay(alignment: .leading) { Palette.hairline.frame(width: 1) }
+            }
+        }
         .frame(width: full || stacked ? nil : prefs.agentWidth)
         .frame(minWidth: stacked ? Metrics.agentMin : nil, maxWidth: full || stacked ? .infinity : nil, maxHeight: .infinity)
         .overlay(alignment: .leading) {
@@ -259,7 +265,7 @@ struct AgentColumn: View {
                 VStack(spacing: 0) {
                     AgentTaskStateView(
                         agent: agent,
-                        showFinished: !full,
+                        showFinished: false,
                         focus: browser.focusAgent,
                         onOpenSettings: {
                             Store.settings.set("agent", forKey: "settings.page")
@@ -418,72 +424,53 @@ struct AgentColumn: View {
                         PulseDot(color: light, size: 5, active: true)
                             .accessibilityLabel(status)
                     }
+                } else if full {
+                    agentHeading
                 } else {
-                    agentHeading(compact: compact)
+                    taskMenu
                 }
 
                 Spacer(minLength: 4)
-
                 HStack(spacing: 2) {
                     if chatPage {
                         QuestionMenu(entries: agent.entries) { jumpToQuestion = $0 }
                         if available >= AgentPageWorkspaceLayout.minimumWidth { AgentPageToggle(pinned: $pinAgentPages) }
-                    } else {
+                    } else if full {
                         AgentHistoryButton(browser: browser, agent: agent, focus: browser.focusAgent)
                             .disabled(agent.waitingForTab)
                     }
-                    Door(icon: "square.and.pencil", help: "New chat tab") { browser.newChatTab() }
-                    Menu {
-                        Button {
-                            withAnimation(Motion.gentle) {
-                                if full { browser.talkToColumn() } else { browser.takeStage() }
-                            }
-                        } label: {
-                            Text((full ? "Beside the page" : "Expand full view") + (expandKey.map { "   \($0)" } ?? ""))
-                        }
-                        if prefs.agentTasks {
-                            Button("Task library…") { taskSheet = TaskSheet() }
-                        }
-                        if prefs.agentFrontends, agent.frontend == nil {
-                            Button("Build a frontend") { browser.showFrontend() }
-                                .disabled(agent.waitingForTab || agent.asking != nil || agent.composer.editingQueueID != nil || agent.comparison != nil)
-                        }
-                        Button("Compare tabs…") { agent.choosingComparison = true }
-                            .disabled(agent.waitingForTab || agent.asking != nil || agent.composer.editingQueueID != nil)
-                        if AgentTools.harnessAvailable {
-                            Divider()
-                            Text("CodeGraff app detected")
-                        }
-                        Divider()
-                        Button("MCP tools…") { showingMCP = true }
-                        Button("Continue in browser…") { showingBrowserChat = true }
-                        Button("How to use graff…") { showingGuide = true }
-                        Button("Report an agent problem…") { browser.reportAgentProblem() }
-                        Divider()
-                        Button("Reconnect…") { confirmingReconnect = true }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(menuHover ? Palette.ink : Palette.muted)
-                            .frame(width: 28, height: 28)
-                            .background(menuHover ? Palette.hover : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .contentShape(Rectangle())
+                    Door(icon: "square.and.pencil", help: full ? "New chat tab" : "New task beside this page") {
+                        browser.newChatTab()
+                        if !full, browser.active?.isChat == true { browser.talkToColumn() }
                     }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-                    .onHover { menuHover = $0 }
-                    .animation(Motion.quick, value: menuHover)
-                    .help("More options")
-                    .accessibilityLabel("Conversation options")
-                    .popover(isPresented: $showingGuide, arrowEdge: .bottom) { AgentGuide() }
-
                     if full {
+                        Menu {
+                            conversationOptions
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(menuHover ? Palette.ink : Palette.muted)
+                                .frame(width: 28, height: 28)
+                                .background(menuHover ? Palette.hover : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .contentShape(Rectangle())
+                        }
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
+                        .onHover { menuHover = $0 }
+                        .animation(Motion.quick, value: menuHover)
+                        .help("More options")
+                        .accessibilityLabel("Conversation options")
+                        .popover(isPresented: $showingGuide, arrowEdge: .bottom) { AgentGuide() }
                         Door(
                             icon: "sidebar.right",
                             help: "Beside the page" + (expandKey.map { "   \($0)" } ?? "")
                         ) {
                             withAnimation(Motion.gentle) { browser.talkToColumn() }
+                        }
+                    } else if !agent.entries.isEmpty {
+                        Door(icon: "arrow.up.right", help: "Expand full view" + (expandKey.map { "   \($0)" } ?? "")) {
+                            withAnimation(Motion.gentle) { browser.takeStage() }
                         }
                     }
 
@@ -497,74 +484,107 @@ struct AgentColumn: View {
                 }
                 .fixedSize()
             }
-            .padding(.horizontal, chatPage ? Metrics.chatHeaderInset : full ? 20 : (compact ? 9 : 14))
+            .padding(.horizontal, chatPage ? Metrics.chatHeaderInset : full ? 20 : 8)
         }
-        .frame(height: chatPage ? Metrics.chatHeader : full ? 52 : 42)
-        .overlay(alignment: .bottom) {
-            if !full {
-                Rectangle()
-                    .fill(Palette.hairline)
-                    .frame(height: 1)
-                    .padding(.horizontal, 14)
-            }
-        }
+        .frame(height: chatPage ? Metrics.chatHeader : full ? 52 : Metrics.taskHeader)
     }
 
-    private func agentHeading(compact: Bool) -> some View {
+    private var taskMenu: some View {
+        let title = agent.entries.isEmpty ? "New task" : agent.title
+        return Menu {
+            if let owner = browser.conversationOwner, owner.isChat {
+                Button("Return to chat tab") { browser.select(owner) }
+            } else {
+                Menu("Conversation mode") {
+                    Picker("Conversations", selection: $prefs.agentTabChats) {
+                        Text("Shared across tabs").tag(false)
+                        Text("Separate per tab").tag(true)
+                    }
+                    .pickerStyle(.inline)
+                }
+            }
+            Button("Recent conversations…") { showingHistory = true }
+                .disabled(agent.waitingForTab)
+            Button("New chat tab") { browser.newChatTab() }
+            Divider()
+            conversationOptions
+        } label: {
+            HStack(spacing: 6) {
+                Text(verbatim: title.isEmpty ? "New task" : title)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                if agent.phase == .working || agent.phase == .starting {
+                    PulseDot(color: light, size: 5, active: true)
+                        .accessibilityLabel(status)
+                }
+            }
+            .foregroundStyle(menuHover ? Palette.ink : Palette.ink.opacity(0.64))
+            .frame(height: 28)
+            .padding(.horizontal, 5)
+            .background(menuHover ? Palette.hover : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .onHover { menuHover = $0 }
+        .help("Task options and recent conversations")
+        .popover(isPresented: $showingHistory, arrowEdge: .bottom) {
+            ChatHistory(agent: agent, chats: agent.chats) { chat in
+                showingHistory = false
+                browser.openChat(chat)
+            }
+            .frame(width: 340, height: 420)
+        }
+        .popover(isPresented: $showingGuide, arrowEdge: .bottom) { AgentGuide() }
+    }
+
+    @ViewBuilder private var conversationOptions: some View {
+        let expandKey = shortcuts.key(for: .expandAgent)?.display
+        Button {
+            withAnimation(Motion.gentle) {
+                if full { browser.talkToColumn() } else { browser.takeStage() }
+            }
+        } label: {
+            Text((full ? "Beside the page" : "Expand full view") + (expandKey.map { "   \($0)" } ?? ""))
+        }
+        if prefs.agentTasks {
+            Button("Task library…") { taskSheet = TaskSheet() }
+        }
+        if prefs.agentFrontends, agent.frontend == nil {
+            Button("Build a frontend") { browser.showFrontend() }
+                .disabled(agent.waitingForTab || agent.asking != nil || agent.composer.editingQueueID != nil || agent.comparison != nil)
+        }
+        Button("Compare tabs…") { agent.choosingComparison = true }
+            .disabled(agent.waitingForTab || agent.asking != nil || agent.composer.editingQueueID != nil)
+        if AgentTools.harnessAvailable {
+            Divider()
+            Text("CodeGraff app detected")
+        }
+        Divider()
+        Button("MCP tools…") { showingMCP = true }
+        Button("Continue in browser…") { showingBrowserChat = true }
+        Button("How to use graff…") { showingGuide = true }
+        Button("Report an agent problem…") { browser.reportAgentProblem() }
+        Divider()
+        Button("Reconnect…") { confirmingReconnect = true }
+    }
+
+    private var agentHeading: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: compact ? 4 : 6) {
+            HStack(spacing: 6) {
                 GraffMark(size: 17, color: Palette.ink.opacity(0.92))
                 Text("graff")
                     .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(Palette.ink)
                     .lineLimit(1)
                     .fixedSize()
-                if !full {
-                    PulseDot(color: light, size: 5.5, active: agent.phase == .starting || agent.phase == .working)
-                        .accessibilityLabel(status)
-                    if let owner = browser.conversationOwner, owner.isChat {
-                        Button { browser.select(owner) } label: {
-                            Text(owner.label)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(Palette.ink.opacity(0.74))
-                                .lineLimit(1)
-                                .frame(height: 26)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Return to chat tab")
-                    } else {
-                        Menu {
-                            Picker("Conversations", selection: $prefs.agentTabChats) {
-                                Text("Shared across tabs").tag(false)
-                                Text("Separate per tab").tag(true)
-                            }
-                            .pickerStyle(.inline)
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text(prefs.agentTabChats ? "Per tab" : "Shared")
-                                    .fixedSize()
-                                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
-                            }
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Palette.ink.opacity(0.68))
-                            .frame(height: 26)
-                            .contentShape(Rectangle())
-                        }
-                        .menuStyle(.button)
-                        .menuIndicator(.hidden)
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Conversation mode")
-                        .accessibilityValue(prefs.agentTabChats ? "Per tab" : "Shared")
-                        .help("Keep a separate conversation and draft per tab, or share one conversation as you browse")
-                    }
-                }
             }
-            if agent.taskState.signIn == nil && (full || agent.asking != nil || !agent.phase.words.isEmpty) {
+            if agent.taskState.signIn == nil {
                 HStack(spacing: 5) {
-                    if full {
-                        PulseDot(color: light, size: 5, active: agent.phase == .starting || agent.phase == .working)
-                    }
+                    PulseDot(color: light, size: 5, active: agent.phase == .starting || agent.phase == .working)
                     Text(status)
                         .font(.system(size: 10.5))
                         .foregroundStyle(Palette.muted)
@@ -615,9 +635,7 @@ struct AgentColumn: View {
                     ScrollView {
                         measure(empty)
                             .padding(.horizontal, full ? 20 : 14)
-                            .padding(.top, 20)
-                            .padding(.bottom, 4)
-                            .frame(minHeight: geo.size.height, alignment: .bottom)
+                            .frame(minHeight: geo.size.height, alignment: .center)
                     }
                     .scrollIndicators(.never)
                 }
@@ -648,6 +666,7 @@ struct AgentColumn: View {
                                         let isLive = turn.id == activeTurnID
                                         TurnView(
                                             turn: turn,
+                                            guide: prefs.agentGuides ? turn.you?.guide : nil,
                                             // Working on it — or asked before graff was up,
                                             // and waiting for it to be.
                                             live: isLive,
@@ -731,7 +750,7 @@ struct AgentColumn: View {
                         // entire ScrollView, avoiding an offscreen compositing pass on
                         // every 120 Hz scroll frame.
                         .overlay(alignment: .top) {
-                            if !full {
+                            if stacked {
                                 LinearGradient(
                                     colors: [Palette.ground, Palette.ground.opacity(0)],
                                     startPoint: .top,
@@ -777,32 +796,35 @@ struct AgentColumn: View {
         return date.formatted(.dateTime.month(.abbreviated).day()) + " " + time
     }
 
-    /// What there is before anything has been said: calm greeting and sleek
-    /// full-width starter actions anchored right above the composer.
+    private static let sun: NSImage? = {
+        let url = Bundle.main.url(forResource: "Sun", withExtension: "png")
+            ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Icon/Sun.png")
+        return NSImage(contentsOf: url)
+    }()
+
     @ViewBuilder
     private var empty: some View {
-        let page = agent.pinned ?? (agent.withPage ? browser.active : nil)
-        VStack(alignment: .leading, spacing: 12) {
-            switch agent.phase {
-            case .missing, .signedOut, .broken:
-                AgentNotice(browser: browser, agent: agent)
-            default:
-                if agent.frontend != nil {
-                    Text("Describe the layout, content and interactions you want. You can attach a reference image.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Palette.muted)
-                        .padding(.horizontal, 8)
-                } else if !agent.hasDraft {
-                    Text(page?.isBlank == false ? "Ask about this page" : "How can I help?")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Palette.ink)
-                        .padding(.horizontal, 9)
-                        .accessibilityAddTraits(.isHeader)
-                    AgentStarters(browser: browser, agent: agent, page: page, compact: true)
-                }
+        switch agent.phase {
+        case .missing, .signedOut, .broken:
+            AgentNotice(browser: browser, agent: agent)
+        default:
+            if agent.frontend != nil {
+                Text("Describe the layout, content and interactions you want. You can attach a reference image.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.muted)
+                    .padding(.horizontal, 8)
+            } else if !full, let sun = Self.sun {
+                Image(nsImage: sun)
+                    .renderingMode(.template)
+                    .resizable()
+                    .frame(width: 48, height: 48)
+                    .foregroundStyle(Palette.ink.opacity(0.12))
+                    .shadow(color: Palette.ground.opacity(0.85), radius: 0, y: 1)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Everything the talk draws is held to one measure and centred on the
@@ -1872,6 +1894,7 @@ extension AgentColumn {
 /// visible; completed work folds away so the answer has room to be read.
 private struct TurnView: View, Equatable {
     let turn: Turn
+    let guide: BrowseGuide?
     let live: Bool
     let full: Bool
     var busy: Bool = false
@@ -1896,7 +1919,7 @@ private struct TurnView: View, Equatable {
     let feedback: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.turn == rhs.turn
+        lhs.turn == rhs.turn && lhs.guide == rhs.guide
             && lhs.live == rhs.live
             && lhs.full == rhs.full
             && lhs.busy == rhs.busy
@@ -1924,8 +1947,11 @@ private struct TurnView: View, Equatable {
                 AgentActivity(entries: turn.work, started: turn.started, ended: turn.ended,
                               lastUpdate: lastUpdate, chatSeed: chatSeed,
                               live: live, responding: turn.responding, full: full, visit: visit,
-                              design: page || turn.answer.contains { $0.frontend == true }, waiting: live ? waiting : nil,
+                              guide: guide, design: page || turn.answer.contains { $0.frontend == true },
+                              waiting: live ? waiting : nil,
                               onReconnect: onReconnect, onReportProblem: onReportProblem)
+            } else if let guide, !turn.answer.isEmpty {
+                GuideLabel(guide: guide, full: full)
             }
             ForEach(turn.answer) { entry in
                 if inline && entry.id == visualID {
@@ -2173,7 +2199,7 @@ struct EntryRow: View, Equatable {
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.leading, full ? 80 : 28)
         case .reply:
-            ReplyText(text: entry.text, size: full ? 14.5 : 13)
+            ReplyText(text: entry.text, size: full ? 14.5 : 14)
         case .thought:
             if let summary = entry.thinkingSummary {
                 VStack(alignment: .leading, spacing: 5) {
@@ -2353,6 +2379,10 @@ struct AgentPage: View {
             Rule()
             Line("Ask about selected text", "Right-click a passage and choose Ask graff about Selection. Review the excerpt and its source before sending") {
                 Switch(on: $prefs.agentSelection)
+            }
+            Rule()
+            Line("Automatic agents", "As you work, Browse shows who’s helping with each task. All eight agents use the same graff chat and your selected model.") {
+                Switch(on: $prefs.agentGuides)
             }
             Rule()
             Line("Task library", "Save instructions on this Mac. Add them to a draft from chat or the text selection toolbar, then review before sending") {

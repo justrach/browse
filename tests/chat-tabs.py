@@ -178,6 +178,24 @@ def check(scratch):
         ask("select", id=reference)
         assert active()["url"] == page.as_uri() and not ask("probe")["talkOnStage"]
         print("PASS ⌘W and ⇧⌘T restore the sent chat while preserving the page and the other draft")
+
+        # The task button belongs to the trailing toolbar, including when
+        # opening the sidebar widens the window.
+        ask("ui", sidebar=False)
+        ask("resize", width=1180.0, height=740.0, steps=1)
+        def toggle_task(expected):
+            window = ask("picture", path=str(scratch / "toolbar.png"), page=False)
+            width = window["points"][0]
+            ask("hit", x=width - 28.0, y=26.0, click=True)
+            until(lambda: state()["shown"] is expected, "The right sidebar button did not toggle the task")
+            assert not state()["full"] and active()["id"] == reference
+
+        toggle_task(True)
+        ask("agent-context", draft="Unsent on the page")
+        toggle_task(False)
+        toggle_task(True)
+        assert state()["draft"] == "Unsent on the page" and len(prompts()) == 4
+        print("PASS The top-right task button opens beside the page and keeps an unsent draft")
     finally:
         log.with_suffix(".release").touch()
         if reference and sock.exists():

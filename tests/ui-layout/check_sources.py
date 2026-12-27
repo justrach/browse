@@ -81,7 +81,7 @@ check(
 
 # 5. Keep both chat titles on one line without a wrapping 'harness' pill.
 chat_heading = read("Sources/Browse/ChatHeading.swift")
-agent_heading = re.search(r"private func agentHeading\(.*?\n    \}", agent_col, re.S)
+agent_heading = re.search(r"private var taskMenu: some View.*?\n    \}", agent_col, re.S)
 check(
     agent_heading is not None and ".lineLimit(1)" in agent_heading.group(0)
     and ".lineLimit(1)" in chat_heading
@@ -99,7 +99,7 @@ check(
 # 7. CHANGELOG.md structure check: has Unreleased + valid dated version headers + no duplicates.
 changelog = read("CHANGELOG.md")
 check("## Unreleased" in changelog, "CHANGELOG.md contains ## Unreleased section")
-versions = re.findall(r"^## (\d+\.\d+\.\d+) — \d{1,2} [A-Z][a-z]+ \d{4}$", changelog, re.M)
+versions = re.findall(r"^## (\d+\.\d+\.\d+)(?: \([^)\n]+\))? — \d{1,2} [A-Z][a-z]+ \d{4}$", changelog, re.M)
 check(len(versions) >= 5, f"CHANGELOG.md lists dated release sections (found {len(versions)})")
 check(len(versions) == len(set(versions)), "CHANGELOG.md has no duplicate release version headings")
 

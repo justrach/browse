@@ -104,6 +104,7 @@ final class NanoDictation: ObservableObject {
 struct DictationButton: View {
     @ObservedObject var voice: NanoDictation
     @ObservedObject var prefs: Preferences
+    var prominent = false
     @State private var hovering = false
 
     var body: some View {
@@ -142,8 +143,8 @@ struct DictationButton: View {
                 .accessibilityLabel(label)
             }
             .buttonStyle(TactilePress())
-            .foregroundStyle(hovering || voice.active ? Palette.ink : Palette.muted)
-            .background(hovering || voice.active ? Palette.wash : .clear, in: Capsule())
+            .foregroundStyle(prominent && !voice.active ? Palette.onAccent : hovering || voice.active ? Palette.ink : Palette.muted)
+            .background(prominent && !voice.active ? Palette.accent : hovering || voice.active ? Palette.wash : .clear, in: Capsule())
             .onHover { hovering = $0 }
             .animation(Motion.quick, value: hovering)
             .animation(Motion.reduced ? nil : Motion.settle, value: voice.active)

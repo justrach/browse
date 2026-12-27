@@ -2,7 +2,7 @@
 
 ## Use tools in Browse
 
-Open the agent sidebar and choose **… › MCP tools › Browser tools**. Browse
+Open the task title menu in the sidebar and choose **MCP tools › Browser tools**. Browse
 checks its local server and lists the available tools by task. Expand a
 group or press **⌘F** to search by action, description or tool name. You can
 select the exact name to copy it. **Check again** refreshes the list without

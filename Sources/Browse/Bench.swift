@@ -637,6 +637,7 @@ final class Bench {
                     "selectedElement": browser.agent.frontend?.target?.selector ?? "",
                     "phase": browser.agent.phase.words,
                     "taskState": browser.agent.taskState.words,
+                    "guide": browser.agent.activeGuide?.rawValue ?? "",
                     "signInTarget": browser.agent.taskState.signIn?.rawValue ?? "",
                     "signingIn": browser.agent.chatGPTLogin != nil,
                     "loginFailed": browser.agent.loginFailed,
@@ -1060,6 +1061,7 @@ final class Bench {
 
         case "agent-context":
             guard Store.testing else { answer(["error": "agent-context only works on a --test run"]); return }
+            if let on = request["guides"] as? Bool { browser.prefs.agentGuides = on }
             if let on = request["frontends"] as? Bool { browser.prefs.agentFrontends = on }
             if let on = request["nanoEnabled"] as? Bool { browser.prefs.agentNanoAttention = on }
             switch request["action"] as? String {

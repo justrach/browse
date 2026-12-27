@@ -921,12 +921,18 @@ struct SettingsPanel: View {
 
     // MARK: - about
 
+    private var releaseTitle: String {
+        guard let name = Bundle.main.object(forInfoDictionaryKey: "BrowseReleaseName") as? String,
+              !name.isEmpty else { return "browse" }
+        return "browse " + name
+    }
+
     private var about: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 14) {
                 BrandMark().frame(width: 34, height: 34)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("browse")
+                    Text(verbatim: releaseTitle)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Palette.ink)
                     Text("By Standard Harness · WebKit on macOS")

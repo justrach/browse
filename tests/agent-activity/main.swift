@@ -3,15 +3,70 @@ import Foundation
 // Match just the recorded fields the summary and step labels read.
 enum Agent {
     struct Entry {
-        enum Kind { case tool, page, plan, reply, thought }
+        enum Kind { case you, tool, page, plan, reply, thought }
+        var id = UUID()
         let kind: Kind
         var text = ""
         var key = ""
         var status = ""
         var act = ""
         var step: Step?
+        var todo: [TodoItem]?
     }
 }
+
+let list = Steps.plan(["entries": [
+    ["content": " Check sources ", "status": "completed"],
+    ["content": "Verify dates", "status": "in_progress"],
+    ["content": "Compare options", "status": "pending"],
+    ["content": "  ", "status": "completed"],
+    ["status": "completed"]
+]])
+precondition(list.count == 3 && list.first?.text == "Check sources")
+precondition(list.map(\.done) == [true, false, false])
+precondition(list.filter { $0.inProgress == true }.map(\.text) == ["Verify dates"])
+let old = try JSONDecoder().decode(TodoItem.self, from: Data(#"{"text":"Check sources","done":true}"#.utf8))
+precondition(old == list.first)
+var turn = [Agent.Entry(kind: .you), Agent.Entry(kind: .plan, todo: list), Agent.Entry(kind: .tool)]
+let progress = AgentPlanProgress(turn, live: true)
+precondition(progress?.completed == 1 && progress?.fraction == CGFloat(1) / 3)
+precondition(progress?.id == turn[0].id)
+precondition(AgentPlanProgress(turn, live: false) == nil)
+turn[1].todo = Steps.plan(["entries": [["content": "Done", "status": "completed"]]])
+precondition(AgentPlanProgress(turn, live: true)?.fraction == 1)
+turn.append(.init(kind: .you))
+precondition(AgentPlanProgress(turn, live: true) == nil)
+turn.append(.init(kind: .plan, todo: [TodoItem(text: "Next", done: false)]))
+precondition(AgentPlanProgress(turn, live: true)?.fraction == 0)
+turn.append(.init(kind: .plan, todo: []))
+precondition(AgentPlanProgress(turn, live: true) == nil)
+print("PASS task progress counts only completed steps in the latest live plan and reads saved lists")
+
+let write: [String: Any] = [
+    "_meta": ["graff/toolName": "todo_write"],
+    "rawInput": ["todos": [
+        ["content": "Check sources", "status": "completed"],
+        ["content": "Verify dates", "status": "in_progress"],
+        ["content": "Compare options", "status": "pending"],
+        ["content": "Cancelled", "status": "cancelled"]
+    ]]
+]
+let call = Agent.Entry(kind: .tool, status: "in_progress", step: Steps.typed(write), todo: Steps.todoWrite(write))
+precondition(call.step?.kind == .todo && call.todo == list)
+precondition(Steps.todoWrite(["rawInput": [:]]) == nil)
+var toolTurn = [Agent.Entry(kind: .you), call]
+precondition(AgentPlanProgress(toolTurn, live: true) == nil)
+toolTurn[1].status = "completed"
+let firstPlan = AgentPlanProgress(toolTurn, live: true)
+precondition(firstPlan?.items == list)
+toolTurn.append(.init(kind: .tool, status: "failed", todo: [TodoItem(text: "Next", done: true)]))
+precondition(AgentPlanProgress(toolTurn, live: true)?.items == list)
+toolTurn[2].status = "completed"
+let revised = AgentPlanProgress(toolTurn, live: true)
+precondition(revised?.id == firstPlan?.id && revised?.fraction == 1)
+toolTurn.append(.init(kind: .tool, status: "completed", todo: []))
+precondition(AgentPlanProgress(toolTurn, live: true) == nil)
+print("PASS only accepted todo_write updates change the active checklist")
 
 let first = "https://docs.example.test/item?ref=first#heading"
 let second = "https://docs.example.test/item?ref=second#heading"

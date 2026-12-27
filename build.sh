@@ -164,10 +164,13 @@ for POINTS in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 sips -s format png -z 256 256 "$SOURCE_ICON" --out "$APP/Contents/Resources/BrandMark.png" >/dev/null
+cp Icon/Sun.png "$APP/Contents/Resources/Sun.png"
 mkdir -p "$APP/Contents/Resources/PreviewFavicons"
 cp Assets/PreviewFavicons/*.png "$APP/Contents/Resources/PreviewFavicons/"
 mkdir -p "$APP/Contents/Resources/ProviderMarks"
 cp Assets/ProviderMarks/*.png Assets/ProviderMarks/LICENSE "$APP/Contents/Resources/ProviderMarks/"
+mkdir -p "$APP/Contents/Resources/Guides"
+cp Resources/Guides/*.json "$APP/Contents/Resources/Guides/"
 # The ad blocker's lists, as ./shield-lists last made them.
 mkdir -p "$APP/Contents/Resources/Shield"
 cp Assets/Shield/*.json.xz Assets/Shield/version Assets/Shield/NOTICE "$APP/Contents/Resources/Shield/"
@@ -244,6 +247,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+plutil -insert BrowseReleaseName -string "$(cat RELEASE_NAME)" "$APP/Contents/Info.plist"
 fi
 
 # Signing. A Developer ID certificate, when there is one, with the hardened

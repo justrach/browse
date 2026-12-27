@@ -2,19 +2,21 @@
 
 ## Beside a page
 
-With graff enabled, press **.** while reading a page to open and focus its side conversation. Periods in forms, page editors, the address field and the composer remain punctuation. You can also choose the **Ask** tab, then **Beside the page** in the conversation header. The context row identifies the page by title and domain. **×** excludes it from the next message; **+** includes it again. **Pin** keeps that page attached as you change tabs; **Unpin** follows the page in front again.
+Press **⌘;** to open chat beside a page. With tabs across the top, the left sidebar button moves your tabs and the right one opens or closes chat. Press **.** while reading to focus the chat. Periods in forms and text fields still work as punctuation.
+
+The card in the reply box shows the page title and domain. Click it to pin that page while switching tabs. Click the pinned card again to follow the current tab. Hover over the card and click **×** to exclude the page. Click **Page excluded** to include it again.
 
 Turn on **Settings › Agent › Ask about selected text** to add **Ask graff about Selection** to the page's context menu. It prepares a draft with a removable selected-text preview and source link. Review or expand the preview, change the question, then send. Existing draft words are preserved. Password selections are excluded. Excerpts keep their original text and source when you switch tabs, navigate the source or queue a follow-up. Exclude the page context to send only the excerpt.
 
-Start with “Summarize this page”, “Check a claim”, or “Find related sources”. A starter fills an editable draft. For a useful comparison, name the criteria: “Compare these proposals on cost, evidence, and implementation effort.”
+Choose **+ › Suggested tasks** to start with an editable draft. When comparing tabs, name the criteria you care about. Try “Compare these proposals on cost, evidence, and implementation effort.”
 
-Read the answer and open its source cards as tabs. **Activity** shows recent reported actions while the agent works, retaining every running tool and opening its task list. Choose **Details** for all actions; choose a tool's **Result** for output or a diff. Checkmarks mean completed actions, spinners mean running actions, and red marks mean failures. Before any action is reported, the view says it is preparing the next step; it does not invent progress. The input folds down while the page has the keyboard, leaving more room for reading. Click it to reveal the model and reasoning controls again.
+Read the answer and open its source cards as tabs. **Activity** shows recent reported actions while the agent works, retaining every running tool and opening its task list. Choose **Details** for all actions; choose a tool's **Result** for output or a diff. Checkmarks mean completed actions, spinners mean running actions, and red marks mean failures. Before any action is reported, the view says it is preparing the next step; it does not invent progress.
 
 ## Across sources
 
-Choose **Expand conversation** for a longer conversation. The expanded composer sends your words without automatically attaching the current page. Choose **Attach current page** to pin it; a pinned page stays attached in either layout. Selected-text attachments also stay with the draft. Use **Recent conversations** to resume a chat; the draft stays with the agent when switching between layouts.
+Open the task title menu and choose **Expand full view** for a longer conversation. The expanded composer sends your words without automatically attaching the current page. Choose **Attach current page** to pin it; a pinned page stays attached in either layout. Selected-text attachments also stay with the draft. Choose **Recent conversations** from the task title menu to resume a chat. Switching layouts keeps your draft.
 
-The status row distinguishes **Working**, **Needs your answer**, **Needs your approval**, **Interrupted**, **Ready to continue**, and **Finished**. **Answer** focuses the input; permission buttons remain in the request below. **Continue** prepares a follow-up without sending it. **Follow up** focuses the input after a finished turn. A failed turn offers **Reconnect** rather than silently repeating actions.
+When graff needs your input, **Answer** focuses the reply box. Approval buttons stay with the request. **Continue** prepares a follow-up without sending it. A failed turn offers **Reconnect**. After a completed answer, type directly in the reply box.
 
 Expand **Agent pages** to see pages graff currently has open. Choose a row to open a copy in your tabs, with the browser's sign-ins. Updates to this list never switch tabs or take keyboard focus. Sources that were only read and immediately closed remain in the activity and source links instead. Starting or switching conversations clears the previous conversation's open agent pages; reconnecting preserves them.
 

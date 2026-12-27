@@ -15,6 +15,8 @@ struct Agent {
         let kind: Kind
         let text: String
         var output = ""
+        var guideID: String?
+        var guide: BrowseGuide? { guideID.flatMap(BrowseGuide.init(rawValue:)) }
         var at = Date()
         var until = Date()
     }

@@ -1,5 +1,29 @@
 import Foundation
 
+/// An ACP plan belongs to one question. Stop at the latest question so a
+/// follow-up never inherits a previous turn's checklist, even briefly.
+struct AgentPlanProgress: Identifiable {
+    let id: UUID
+    let items: [TodoItem]
+    let completed: Int
+    var fraction: CGFloat { CGFloat(completed) / CGFloat(items.count) }
+
+    /// A tool call includes its proposed list before graff accepts the write.
+    static func latest(in entries: ArraySlice<Agent.Entry>) -> [TodoItem]? {
+        entries.last {
+            $0.kind == .plan || ($0.kind == .tool && $0.todo != nil && $0.status == "completed")
+        }?.todo
+    }
+
+    init?(_ entries: [Agent.Entry], live: Bool) {
+        guard live, let question = entries.lastIndex(where: { $0.kind == .you }),
+              let items = Self.latest(in: entries[question...]), !items.isEmpty else { return nil }
+        id = entries[question].id
+        self.items = items
+        completed = items.lazy.filter(\.done).count
+    }
+}
+
 /// A turn's recorded pages outlive the agent's open windows. Keep their
 /// first-seen order and exact destinations, even on the same site.
 struct AgentActivitySummary {

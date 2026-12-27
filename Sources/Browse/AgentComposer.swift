@@ -289,23 +289,15 @@ struct AgentComposer: View {
             agent.prepareDraft(key)
             localFocusToken &+= 1
         } label: {
-            HStack(spacing: 5) {
-                ShortcutBadge(keys: key)
-                Text(label)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Palette.ink.opacity(0.68))
-            }
-            .frame(height: 28)
-            .contentShape(Rectangle())
+            Text("\(label)   \(key)")
         }
-        .buttonStyle(TactilePress())
         .accessibilityLabel("Show \(label.lowercased())")
         .help("Show \(label.lowercased())   \(key)")
     }
 
     private var foot: some View {
         let radius: CGFloat = full ? 22 : 16
-        let minH: CGFloat = full ? 36 : 30
+        let minH: CGFloat = full ? 36 : 33
         let maxH: CGFloat = full ? 210 : 156
         let dark = scheme == .dark
         let activeSlashMatches = slashMatches
@@ -319,14 +311,6 @@ struct AgentComposer: View {
         let isAnyCompletionOpen = isSlashOpen || isMentionOpen
 
         return VStack(alignment: .leading, spacing: 8) {
-            if !full, agent.entries.isEmpty, !agent.hasDraft, agent.asking == nil,
-               agent.phase == .ready, agent.passage == nil, composer.editingQueueID == nil {
-                HStack(spacing: 18) {
-                    pickerShortcut("$", "Instructions")
-                    pickerShortcut("/", "Commands")
-                }
-                .padding(.horizontal, 9)
-            }
             if full, agent.entries.isEmpty, agent.pinned == nil, let tab = browser.active, !tab.isChat, !tab.isBlank, agent.asking == nil {
                 Button { agent.pin(tab) } label: {
                     Label("Attach current page", systemImage: "plus")
@@ -359,12 +343,14 @@ struct AgentComposer: View {
                 QueuePanel(agent: agent, full: full)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            // One unified composer card: optional slim page-context header strip
-            // + Dia-style @-mentioned tab pills docked cleanly above the native
-            // 120 FPS text editor, model picker, context ring, and send button.
+            if let progress = AgentPlanProgress(agent.entries, live: agent.phase == .working && !agent.waitingForTab) {
+                TaskProgressButton(progress: progress)
+                    .id(progress.id)
+                    .padding(.leading, 6)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 if let tab = contextTab {
-                    AgentPageContext(tab: tab, agent: agent, embedded: true)
+                    AgentPageContext(tab: tab, agent: agent, embedded: true, sidebar: !full)
                 }
                 if agent.frontend != nil, agent.asking == nil, composer.editingQueueID == nil {
                     FrontendTargetBar(agent: agent)
@@ -447,7 +433,7 @@ struct AgentComposer: View {
                     let narrow = !full && browser.prefs.agentWidth < 340
                     let toolSide: CGFloat = narrow ? 20 : 24
                     HStack(spacing: narrow ? 1 : 4) {
-                        if replyBox, agent.asking == nil, composer.editingQueueID == nil {
+                        if (!full || replyBox), agent.asking == nil, composer.editingQueueID == nil {
                             attachmentMenu
                         }
                         if let preview = agent.frontend, preview.inline {
@@ -474,12 +460,12 @@ struct AgentComposer: View {
                             .accessibilityAddTraits(preview.designNext ? .isSelected : [])
                         }
                         choices
-                            .frame(maxWidth: .infinity, alignment: full ? .trailing : .leading)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
                             .layoutPriority(1)
                         if let ctx = agent.context, ctx.window > 0 {
                             ContextUsageRing(used: ctx.used, window: ctx.window, compact: narrow)
                         }
-                        if agent.asking?.isQuestion != true, composer.editingQueueID == nil {
+                        if full, agent.asking?.isQuestion != true, composer.editingQueueID == nil {
                             if !replyBox {
                                 Button(action: pickImageFiles) {
                                     Image(systemName: "photo.badge.plus")
@@ -533,14 +519,18 @@ struct AgentComposer: View {
                             .help("Expand editor   ⌘⇧E")
                             .accessibilityLabel("Expand editor")
                         }
-                        DictationButton(voice: dictation, prefs: browser.prefs)
-                        actions.disabled(dictation.active && agent.phase != .working)
+                        let voiceFirst = !full && browser.prefs.agentDictation && browser.prefs.usesAgent
+                            && agent.phase != .working && composer.editingQueueID == nil && !canSubmit
+                        DictationButton(voice: dictation, prefs: browser.prefs, prominent: voiceFirst)
+                        if !voiceFirst {
+                            actions.disabled(dictation.active && agent.phase != .working)
+                        }
                     }
                 }
-                .padding(.leading, full ? 14 : 11)
-                .padding(.trailing, full ? 10 : 8)
-                .padding(.top, full ? 12 : 10)
-                .padding(.bottom, 8)
+                .padding(.leading, full ? 14 : 12)
+                .padding(.trailing, 10)
+                .padding(.top, full ? 12 : 15)
+                .padding(.bottom, full ? 8 : 10)
             }
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .background {
@@ -555,7 +545,7 @@ struct AgentComposer: View {
                         imageDropTargeted
                             ? Palette.accent.opacity(0.85)
                             : (editorFocused
-                                ? Palette.accent.opacity(dark ? 0.55 : 0.45)
+                                ? Palette.accent.opacity(full ? (dark ? 0.55 : 0.45) : 0.23)
                                 : Palette.ink.opacity(0.15)),
                         lineWidth: imageDropTargeted ? 1.5 : 0.75
                     )
@@ -569,9 +559,9 @@ struct AgentComposer: View {
         .animation(Motion.quick, value: agent.mentionedTabs.map(\.id))
         .animation(Motion.quick, value: agent.pendingImages.map(\.id))
         .animation(Motion.settle, value: agent.queue.map(\.id))
-        .padding(.horizontal, replyBox ? 20 : full ? 12 : 14)
+        .padding(.horizontal, replyBox ? 20 : full ? 12 : 4)
         .padding(.top, full ? 4 : 6)
-        .padding(.bottom, full ? 12 : 14)
+        .padding(.bottom, full ? 12 : 4)
     }
 
     /// Keep the editor and send button in view in short windows. Only the
@@ -791,6 +781,18 @@ struct AgentComposer: View {
         Menu {
             Button(action: pickImageFiles) { Label("Attach images…", systemImage: "photo") }
             Button(action: insertAtMention) { Label("Mention tabs or history", systemImage: "at") }
+            if !full {
+                Button(action: openWriteMode) { Label("Expand editor", systemImage: "arrow.up.left.and.arrow.down.right") }
+                if composer.text.isEmpty, agent.phase == .ready, agent.passage == nil {
+                    Divider()
+                    pickerShortcut("$", "Instructions")
+                    pickerShortcut("/", "Commands")
+                    Menu("Suggested tasks") {
+                        AgentStarters(browser: browser, agent: agent,
+                                      page: agent.pinned ?? (agent.withPage ? browser.active : nil), inMenu: true)
+                    }
+                }
+            }
             if agent.pinned == nil, let tab = browser.active, !tab.isChat, !tab.isBlank {
                 Button { agent.pin(tab) } label: {
                     Label("Attach current page", systemImage: "pin")
@@ -1025,7 +1027,7 @@ struct AgentComposer: View {
             return agent.frontend?.html == nil ? "Describe a web page…" : "What would you change?"
         }
         if replyBox { return "Reply, or type @ to add context" }
-        return !full && agent.withPage && browser.active?.isBlank == false ? "Ask about this page, or @ a tab…" : "Ask anything, or @ a tab…"
+        return full ? "Ask anything, or @ a tab…" : "Give Browse a task or ask anything…"
     }
 
     private func round(icon: String, help: String, live: Bool, act: @escaping () -> Void) -> some View {
