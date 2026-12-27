@@ -80,6 +80,14 @@ final class Agent: ObservableObject {
         var id = UUID()
         let kind: Kind
         var text: String
+        /// Older chats stored unclassified thought chunks. Only show text
+        /// identified as a provider summary when it arrived.
+        var isThinkingSummary: Bool?
+        var thinkingSummary: String? {
+            guard kind == .thought, isThinkingSummary == true else { return nil }
+            let summary = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return summary.isEmpty ? nil : summary
+        }
         /// A tool's own id, which its updates arrive under.
         var key = ""
         /// A tool's progress: pending, in_progress, completed, failed.
@@ -524,7 +532,8 @@ final class Agent: ObservableObject {
 
         /// Whether this model uses a binary Off/On reasoning switch.
         var binaryEffort: Bool {
-            effortLevels.count == 2 && effortLevels.contains("none") && effortLevels.contains("high")
+            effortLevels.count == 2 && effortLevels.contains("high")
+                && (effortLevels.contains("none") || effortLevels.contains("off"))
         }
 
         /// Human-readable reasoning range ("Low – Ultra") from the catalog.
@@ -748,6 +757,19 @@ final class Agent: ObservableObject {
     private var nanoCancelled = false
     var pickerModel: Model? { nanoModel.map(NanoAttention.model) ?? model }
     var pickerModels: [Model] { nanoModels.map(NanoAttention.model) + models }
+    var pickerEffortLevels: [String] {
+        guard nanoModel == nil else { return [] }
+        // The open session decides which values it can actually accept.
+        if session == nil, let model, !model.effortLevels.isEmpty { return model.effortLevels }
+        return effort?.levels.map(\.value) ?? []
+    }
+    var pickerEffort: String? {
+        let levels = pickerEffortLevels
+        guard levels.count > 1 else { return nil }
+        if session == nil, levels.contains(preferredEffort) { return preferredEffort }
+        if let value = effort?.current, levels.contains(value) { return value }
+        return nil
+    }
     var nanoPreferences: Preferences { prefs }
     @Published private(set) var effort: Effort?
     /// Active Codex / ChatGPT service tier (Standard / Fast / Ultra Fast).
@@ -821,6 +843,8 @@ final class Agent: ObservableObject {
     // last for this window, and use the existing chat store for completed turns.
     private var separatesChats = false
     private var tabChats: [UUID: UUID] = [:]
+    private var sharedChatID: UUID?
+    private weak var conversationTab: Tab?
     private(set) var chatTab: UUID?
     @Published private(set) var waitingForTab = false
     private var readingPrompts = 0
@@ -1057,11 +1081,12 @@ final class Agent: ObservableObject {
         if let tab {
             guard !waitingForTab else { return }
             if pinned !== tab { pinned = nil }
-            moveDraft(to: tab)
+            let owner = AgentTools.shared.browser?.conversationOwner
+            moveDraft(to: owner?.isChat == true ? owner : tab)
             guard !waitingForTab else { return }
         }
         pinned = tab
-        if tab == nil { moveDraft(to: AgentTools.shared.browser?.active) }
+        if tab == nil { moveDraft(to: AgentTools.shared.browser?.conversationOwner) }
     }
 
     /// Starters and saved tasks leave any words already typed intact.
@@ -1072,6 +1097,12 @@ final class Agent: ObservableObject {
 
     func configureTabs(drafts: Bool, chats: Bool, page: Tab?) {
         let owner = (pinned ?? page)?.id
+        if page?.isChat == true {
+            separatesDrafts = drafts || chats
+            separatesChats = chats
+            moveDraft(to: page)
+            return
+        }
         if separatesChats != chats {
             separatesChats = chats
             chatTab = chats ? owner : nil
@@ -1090,6 +1121,8 @@ final class Agent: ObservableObject {
                     restoreDraft(saved)
                 }
                 draftTab = owner
+            } else {
+                draftTab = nil
             }
         }
     }
@@ -1130,13 +1163,17 @@ final class Agent: ObservableObject {
     }
 
     func moveDraft(to tab: Tab?) {
-        guard separatesDrafts, pinned == nil else { return }
-        if separatesChats { followChat(to: tab?.id) }
+        guard pinned == nil else { return }
+        let independent = tab?.isChat == true
+        let switchingChat = independent || conversationTab != nil
+        if separatesChats || switchingChat || waitingForTab { followChat(to: tab) }
         // An answer belongs to the conversation. A shared chat keeps its
         // answer field across tabs, while separate chats restore it on return.
-        guard separatesChats || asking?.isQuestion != true, composer.editingQueueID == nil, draftTab != tab?.id else { return }
+        let target = separatesDrafts || independent ? tab?.id : nil
+        guard separatesChats || switchingChat || asking?.isQuestion != true,
+              composer.editingQueueID == nil, draftTab != target else { return }
         if let draftTab { drafts[draftTab] = currentDraft } else { generalDraft = currentDraft }
-        draftTab = tab?.id
+        draftTab = target
         if let draftTab {
             restoreDraft(drafts.removeValue(forKey: draftTab) ?? Draft())
         } else {
@@ -1152,6 +1189,10 @@ final class Agent: ObservableObject {
 
     /// Changing sessions tears down the live connection, including pending turns.
     var canSwitchChat: Bool { phase != .starting && betweenTurns }
+    var canLeaveChatTab: Bool { betweenTurns }
+    var ownsChatTab: Bool { conversationTab != nil }
+
+    var canSendInNewChatTab: Bool { betweenTurns && !waitingForTab }
 
     var canStartNewTabChat: Bool {
         // Search may already be warming a fresh session. Its first question
@@ -1160,26 +1201,45 @@ final class Agent: ObservableObject {
             && currentDraft.isEmpty && comparison == nil && pinned == nil
     }
 
-    private func followChat(to target: UUID?) {
+    private func followChat(to tab: Tab?) {
+        let destination = tab?.isChat == true ? tab : nil
+        let target = separatesChats || destination != nil ? tab?.id : nil
         guard target != chatTab else {
             if waitingForTab { waitingForTab = false }
             return
         }
         // Never tear down a pending turn, an interactive request, a queue
         // or a shared browser chat. Recheck the latest tab once it settles.
-        guard canSwitchChat else {
+        guard canSwitchChat || (betweenTurns && (destination != nil || conversationTab != nil)) else {
             if !waitingForTab { waitingForTab = true }
             return
         }
         if waitingForTab { waitingForTab = false }
-        if let chatTab { tabChats[chatTab] = chatID }
-        chatTab = target
-        let next = target.flatMap { tabChats.removeValue(forKey: $0) }
-        guard chatID != next || !entries.isEmpty else { return }
+        if conversationTab == nil {
+            if let chatTab { tabChats[chatTab] = chatID }
+            else { sharedChatID = chatID }
+        }
+        let next: UUID?
+        if let destination {
+            next = destination.chatID
+            if let next {
+                if sharedChatID == next { sharedChatID = nil }
+                tabChats = tabChats.filter { $0.value != next }
+            }
+        }
+        else if let target { next = tabChats.removeValue(forKey: target) }
+        else { next = sharedChatID; sharedChatID = nil }
         // A tab switch can happen many times in a second. Show the transcript
         // locally and let the next send wake the session, as after idle sleep.
-        let chat = next.flatMap { id in chats.all.first { $0.id == id } }
-        loadConversation(chat)
+        if chatID != next || (next == nil && !entries.isEmpty) {
+            let chat = next.flatMap { id in chats.all.first { $0.id == id } }
+            let selectedLocalModel = nanoModel
+            loadConversation(chat)
+            if destination != nil && next == nil { nanoModel = selectedLocalModel }
+        }
+        chatTab = target
+        conversationTab = destination
+        if let next, destination != nil { chats.markUnread(next, false) }
     }
 
     func retryTabSwitch() {
@@ -1187,13 +1247,13 @@ final class Agent: ObservableObject {
         // Wait until the rest of the ACP callback (including sendQueued) ran.
         Task { @MainActor [weak self] in
             guard let self, self.waitingForTab, let browser = AgentTools.shared.browser else { return }
-            self.moveDraft(to: browser.active)
+            self.moveDraft(to: browser.conversationOwner)
         }
     }
 
     func forgetDraft(_ id: UUID) {
         if pinned?.id == id { pin(nil) }
-        if chatTab == id { chatTab = nil }
+        if chatTab == id, conversationTab == nil { chatTab = nil }
         tabChats[id] = nil
         if draftTab == id {
             draftTab = nil
@@ -1201,7 +1261,7 @@ final class Agent: ObservableObject {
                 savedDraftBeforeQueueEdit = nil
                 composer.editingQueueID = nil
                 restoreDraft(Draft())
-                moveDraft(to: AgentTools.shared.browser?.active)
+                moveDraft(to: AgentTools.shared.browser?.conversationOwner)
             }
         }
         // A closed comparison page invalidates the selection until reviewed.
@@ -1274,7 +1334,11 @@ final class Agent: ObservableObject {
         }
         self.models = list
         self.model = chosen
-        self.effort = cached.effort
+        self.effort = chosen == cached.current ? cached.effort : nil
+        if let tier = ServiceTier(rawValue: prefs.agentServiceTier),
+           chosen?.supportedServiceTiers.contains(tier) == true {
+            self.serviceTier = tier
+        }
         self.modelConfigID = cached.modelConfigID
     }
 
@@ -1431,7 +1495,7 @@ final class Agent: ObservableObject {
         self.modelConfigID = worker.modelConfigID
         if !worker.models.isEmpty { self.models = worker.models }
         if let m = worker.model { self.model = m }
-        if let e = worker.effort { self.effort = e }
+        self.effort = worker.effort
         self.phase = .ready
         self.lastActive = Date()
         self.introduced = false
@@ -1447,20 +1511,30 @@ final class Agent: ObservableObject {
             self.ended(status: status, said: said)
         }
 
-        // Apply remembered model/effort if they drifted while parked.
+        // Apply only options advertised by this session, even if the picker
+        // already has a catalog from disk.
         let savedModel = prefs.agentModel(for: backend.rawValue)
-        if !savedModel.isEmpty,
-           let match = models.first(where: { $0.id == savedModel || $0.acpValue == savedModel }),
-           match != self.model {
-            choose(match)
-        }
         let wantedEffort = prefs.agentEffort
-        if let effort, !wantedEffort.isEmpty, wantedEffort != effort.current,
-           effort.levels.contains(where: { $0.value == wantedEffort }) {
-            choose(effort: wantedEffort)
-        }
-        if backend == .graff && models.isEmpty {
-            listModels()
+        if !savedModel.isEmpty,
+           let match = worker.models.first(where: { $0.id == savedModel || $0.acpValue == savedModel }),
+           match != self.model {
+            // A model switch refreshes its own catalog and speed settings.
+            choose(match, effort: match.effortLevels.contains(wantedEffort) ? wantedEffort : nil)
+        } else {
+            if let effort, !wantedEffort.isEmpty, wantedEffort != effort.current,
+               effort.levels.contains(where: { $0.value == wantedEffort }) {
+                choose(effort: wantedEffort)
+            }
+            if backend == .graff {
+                if let id = worker.catalogRequestID {
+                    // The same pipe now delivers the outstanding reply here.
+                    waiting[id] = { [weak self] result in self?.receiveModels(result) }
+                } else if worker.models.isEmpty || worker.model == nil {
+                    listModels()
+                } else {
+                    restoreServiceTier()
+                }
+            }
         }
         if let blocks = held {
             held = nil
@@ -1686,7 +1760,7 @@ final class Agent: ObservableObject {
         } else {
             restart()
         }
-        moveDraft(to: AgentTools.shared.browser?.active)
+        moveDraft(to: AgentTools.shared.browser?.conversationOwner)
     }
 
     /// A conversation from before, back on screen, and graff picking it up
@@ -1697,10 +1771,14 @@ final class Agent: ObservableObject {
         if chat.isUnread { chats.markUnread(chat.id, false) }
         guard chat.id != chatID else { return }
         pinned = nil
-        moveDraft(to: AgentTools.shared.browser?.active)
+        moveDraft(to: AgentTools.shared.browser?.conversationOwner)
         passage = nil
         tabChats = tabChats.filter { $0.value != chat.id }
         loadConversation(chat)
+        if let conversationTab {
+            conversationTab.showChat(chat.id, title: chat.title)
+            AgentTools.shared.browser?.writeSession()
+        }
         start()
     }
 
@@ -1770,6 +1848,11 @@ final class Agent: ObservableObject {
     /// The conversation on screen, saved with the others.
     func keep() {
         guard let chatID, entries.contains(where: { $0.kind == .you }) else { return }
+        if let conversationTab {
+            let firstSave = conversationTab.chatID != chatID
+            conversationTab.showChat(chatID, title: title)
+            if firstSave { AgentTools.shared.browser?.writeSession() }
+        }
         let before = chats.all.first { $0.id == chatID }
         // Until the first follow-up sends the transcript, the new session
         // knows nothing about it. A reopened branch still needs that text.
@@ -1805,6 +1888,10 @@ final class Agent: ObservableObject {
     /// One taken off the list; the one on screen goes back to a clean slate.
     func forget(_ chat: Chat) {
         chats.remove(chat.id)
+        if let browser = AgentTools.shared.browser {
+            for tab in browser.tabs where tab.chatID == chat.id { tab.showChat(nil, title: "") }
+            browser.writeSession()
+        }
         if chat.id == chatID {
             chatID = nil
             startOver()
@@ -2087,6 +2174,8 @@ final class Agent: ObservableObject {
         lastActive = Date()
         watchIdle()
         introduced = false
+        // Discard cached session options even when this reply has no configOptions.
+        effort = nil
         adopt(reply)
         // The level last chosen, where this model offers it.
         let wanted = prefs.agentEffort
@@ -2161,32 +2250,40 @@ final class Agent: ObservableObject {
     /// What graff can reach with the keys it has, for the picker, and which
     /// one it is on — graff's own `graff/models`, the catalog its `/models`
     /// prints.
-    private func listModels() {
+    private func listModels(restoreSpeed: Bool = true) {
         call("graff/models", [:]) { [weak self] result in
-            guard let self, case .success(let value) = result, let reply = value as? [String: Any] else { return }
-            let parsed = Agent.parseGraffModels(reply)
-            if let now = parsed.current {
-                self.model = now
-                self.serviceTier = parsed.serviceTier
-                // Apply remembered service tier preference if supported by this model.
-                let wantedRaw = self.prefs.agentServiceTier
-                if !wantedRaw.isEmpty,
-                   let wanted = ServiceTier(rawValue: wantedRaw),
-                   now.supportedServiceTiers.contains(wanted),
-                   wanted != self.serviceTier {
-                    self.choose(serviceTier: wanted)
-                }
+            self?.receiveModels(result, restoreSpeed: restoreSpeed)
+        }
+    }
+
+    private func receiveModels(_ result: Result<Any, Failure>, restoreSpeed: Bool = true) {
+        guard case .success(let value) = result, let reply = value as? [String: Any] else { return }
+        let parsed = Agent.parseGraffModels(reply)
+        if let now = parsed.current {
+            model = now
+            if !applyingServiceTier {
+                serviceTier = parsed.serviceTier
+                if restoreSpeed { restoreServiceTier() }
             }
-            if !parsed.models.isEmpty {
-                self.models = parsed.models
-                AgentEngine.shared.saveCatalog(
-                    for: .graff,
-                    models: parsed.models,
-                    current: parsed.current ?? self.model,
-                    effort: self.effort,
-                    modelConfigID: nil
-                )
-            }
+        }
+        if !parsed.models.isEmpty {
+            models = parsed.models
+            AgentEngine.shared.saveCatalog(
+                for: .graff,
+                models: parsed.models,
+                current: parsed.current ?? model,
+                effort: effort,
+                modelConfigID: nil
+            )
+        }
+    }
+
+    private func restoreServiceTier() {
+        pendingServiceTier = nil
+        if let wanted = ServiceTier(rawValue: prefs.agentServiceTier),
+           model?.supportedServiceTiers.contains(wanted) == true,
+           wanted != serviceTier {
+            choose(serviceTier: wanted)
         }
     }
 
@@ -2200,7 +2297,7 @@ final class Agent: ObservableObject {
         prefs.agentServiceTier = tier.rawValue
         guard tier != serviceTier || pendingServiceTier != nil else { return }
         serviceTier = tier
-        if session == nil || prompting || phase == .working {
+        if session == nil || prompting || phase == .working || applyingServiceTier {
             pendingServiceTier = tier
             return
         }
@@ -2217,9 +2314,11 @@ final class Agent: ObservableObject {
         call("session/prompt", ["sessionId": session, "prompt": [["type": "text", "text": tier.slashCommand]]]) { [weak self] _ in
             guard let self else { return }
             self.applyingServiceTier = false
-            self.listModels()
             if let next = self.pendingServiceTier {
                 self.applyServiceTierNow(next)
+            } else {
+                // Confirm the actual tier without retrying a rejected selection.
+                self.listModels(restoreSpeed: false)
             }
         }
     }
@@ -2227,6 +2326,11 @@ final class Agent: ObservableObject {
     /// A reasoning level, for the session graff has now. The model decides
     /// which there are; the choice is remembered for the next session.
     func choose(effort value: String) {
+        if session == nil, pickerEffortLevels.contains(value) {
+            objectWillChange.send()
+            prefs.agentEffort = value
+            return
+        }
         guard let session, let effort, effort.levels.contains(where: { $0.value == value }) else { return }
         prefs.agentEffort = value
         guard value != effort.current else { return }
@@ -3018,7 +3122,7 @@ final class Agent: ObservableObject {
         composer.editingQueueID = nil
         draft = savedDraftBeforeQueueEdit ?? ""
         savedDraftBeforeQueueEdit = nil
-        moveDraft(to: AgentTools.shared.browser?.active)
+        moveDraft(to: AgentTools.shared.browser?.conversationOwner)
     }
 
     func cancelQueueEdit() {
@@ -3026,7 +3130,7 @@ final class Agent: ObservableObject {
         composer.editingQueueID = nil
         draft = savedDraftBeforeQueueEdit ?? ""
         savedDraftBeforeQueueEdit = nil
-        moveDraft(to: AgentTools.shared.browser?.active)
+        moveDraft(to: AgentTools.shared.browser?.conversationOwner)
     }
 
     func unqueue(_ id: Queued.ID) {
@@ -3090,7 +3194,7 @@ final class Agent: ObservableObject {
     /// or graff's turn waits for ever.
     private func respond(_ ask: Ask, text: String?, preserveDraft: Bool = false) {
         asking = nil
-        if !preserveDraft { moveDraft(to: AgentTools.shared.browser?.active) }
+        if !preserveDraft { moveDraft(to: AgentTools.shared.browser?.conversationOwner) }
         guard let session else { return }
         notify("session/answer", ["sessionId": session, "text": text ?? "", "cancelled": text == nil])
     }
@@ -3137,7 +3241,16 @@ final class Agent: ObservableObject {
         case "agent_message_chunk":
             flow(.reply, Agent.text(update["content"]))
         case "agent_thought_chunk":
-            flow(.thought, Agent.text(update["content"]))
+            // These graff routes forward Responses reasoning_summary_text.
+            // Other ACP backends use the same event for different content.
+            guard backend == .graff, nanoModel == nil,
+                  model?.provider == "codex" || model?.provider == "chatgpt-new",
+                  let block = update["content"] as? [String: Any], block["type"] as? String == "text",
+                  let text = block["text"] as? String else {
+                if Date().timeIntervalSince(lastStreamAt) >= 0.25 { lastStreamAt = Date() }
+                return
+            }
+            flow(.thought, text)
         case "tool_call":
             flushFlow()
             let key = update["toolCallId"] as? String ?? ""
@@ -3173,7 +3286,14 @@ final class Agent: ObservableObject {
                 var merged = update
                 if merged["kind"] == nil, !entries[index].act.isEmpty { merged["kind"] = entries[index].act }
                 if merged["title"] == nil { merged["title"] = entries[index].text }
-                entries[index].step = Steps.typed(merged)
+                let revised = Steps.typed(merged)
+                // A title-only completion has no query or progress of its own.
+                if let prior = entries[index].step, prior.isWebSearch || prior.progress != nil,
+                   update["rawInput"] == nil, update["kind"] == nil || revised.name == prior.name {
+                    entries[index].step = prior
+                } else {
+                    entries[index].step = revised
+                }
             }
             took(update, into: index)
         case "plan":
@@ -3268,13 +3388,14 @@ final class Agent: ObservableObject {
         guard let pending = pendingFlow else { return }
         pendingFlow = nil
         let now = Date()
-        if let last = entries.indices.last, entries[last].kind == pending.kind {
+        let summary: Bool? = pending.kind == .thought ? true : nil
+        if let last = entries.indices.last, entries[last].kind == pending.kind, entries[last].isThinkingSummary == summary {
             var entry = entries[last]
             entry.text += pending.text
             entry.until = now
             entries[last] = entry
         } else {
-            entries.append(Entry(kind: pending.kind, text: pending.text))
+            entries.append(Entry(kind: pending.kind, text: pending.text, isThinkingSummary: summary))
         }
         if now.timeIntervalSince(lastStreamAt) >= 0.25 {
             lastStreamAt = now
@@ -3312,6 +3433,7 @@ final class Agent: ObservableObject {
     /// Back to what it was before: ready, or no graff at all.
     func rehearsed() {
         guard Store.testing, let was = before else { return }
+        flushFlow()
         before = nil
         if phase == .working, !prompting { phase = was }
         outcome = .finished

@@ -345,7 +345,7 @@ struct AgentStarters: View {
     @ObservedObject var agent: Agent
     var page: Tab? = nil
     var compact = false
-    private var canCompare: Bool { browser.tabs.count > 1 }
+    private var canCompare: Bool { browser.tabs.lazy.filter { AgentMention.eligible($0) }.prefix(2).count > 1 }
 
     private var hasPage: Bool { page?.isBlank == false }
     private var prompts: [(String, String, String)] {
@@ -446,6 +446,7 @@ private struct CompactStarterRow: View {
 
 /// Chats stay reachable without leaving the page or widening the column.
 struct AgentHistoryButton: View {
+    let browser: Browser
     let agent: Agent
     let focus: () -> Void
     @State private var open = false
@@ -455,7 +456,7 @@ struct AgentHistoryButton: View {
             .accessibilityLabel("Recent conversations")
             .popover(isPresented: $open, arrowEdge: .bottom) {
                 ChatHistory(agent: agent, chats: agent.chats) { chat in
-                    agent.resume(chat)
+                    browser.openChat(chat)
                     open = false
                     focus()
                 }

@@ -73,7 +73,7 @@ private struct OmniboxFieldHost: View {
             AddressField(
                 browser: browser,
                 completed: browser.completed,
-                typedCount: omnibox.typed.count,
+                typedCount: omnibox.typed.utf16.count,
                 focusRequest: omnibox.focusRequest,
                 openingNewTab: browser.openingNewTab,
                 compact: width < 300
@@ -160,7 +160,7 @@ struct OmniboxList: View {
                                 .scrollBounceBehavior(.basedOnSize)
                                 .onChange(of: omnibox.picked) { _, index in proxy.scrollTo(index ?? 0) }
                         }
-                        .frame(height: min(availableHeight, CGFloat(omnibox.offers.count) * 35))
+                        .frame(height: min(availableHeight, CGFloat(omnibox.offers.count) * OmniboxRow.height))
                     } else {
                         rows
                     }
@@ -183,6 +183,7 @@ struct OmniboxList: View {
 }
 
 private struct OmniboxRow: View {
+        static let height: CGFloat = 35
         let offer: Suggestion
         /// What's in the field, for what a suggestion adds to it.
         let typed: String
@@ -190,8 +191,14 @@ private struct OmniboxRow: View {
         /// quieter mark, and changes nothing but the look of the row.
         let picked: Bool
 
-        /// A suggested search reads as what it adds: the words already typed
-        /// plain, the rest in bold, as a search engine shows it.
+        private var weight: Font.Weight {
+            switch offer.kind {
+            case .search, .google, .searched, .ask: return .semibold
+            default: return .regular
+            }
+        }
+
+        /// Keep the typed prefix at full contrast and emphasize the completion.
         private var words: Text {
             let start = typed.trimmingCharacters(in: .whitespaces)
             let key = offer.key
@@ -200,8 +207,7 @@ private struct OmniboxRow: View {
                   key.lowercased().hasPrefix(start.lowercased())
             else { return Text(key) }
             let split = key.index(key.startIndex, offsetBy: start.count)
-            return Text(key[..<split]).foregroundStyle(Palette.ink.opacity(0.72))
-                + Text(key[split...]).fontWeight(.semibold)
+            return Text(key[..<split]) + Text(key[split...]).fontWeight(.bold)
         }
 
         @State private var hovering = false
@@ -269,14 +275,14 @@ private struct OmniboxRow: View {
                         .foregroundStyle(Palette.muted)
                 }
                 words
-                    .font(.system(size: 13))
+                    .font(.system(size: 14, weight: weight))
                     .foregroundStyle(Palette.ink)
                     .lineLimit(1)
 
                 if !offer.title.isEmpty {
                     Text(offer.title)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Palette.muted)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Palette.ink.opacity(0.72))
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -288,20 +294,20 @@ private struct OmniboxRow: View {
                 }
                 if offer.tab != nil && offer.kind != .open {
                     Text("Open tab")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(Palette.muted)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Palette.ink.opacity(0.72))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(Palette.ink.opacity(0.06)))
                 }
                 if offer.kind == .ask {
                     Text("⌘↩")
-                        .font(.system(size: 11, design: .rounded))
-                        .foregroundStyle(Palette.muted.opacity(0.8))
+                        .font(.system(size: 12, design: .rounded))
+                        .foregroundStyle(Palette.ink.opacity(0.72))
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            .frame(height: Self.height)
             .background {
                 if picked {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -339,6 +345,7 @@ private final class FocusableAddressField: NSTextField {
 struct AddressField: NSViewRepresentable {
     let browser: Browser
     let completed: String
+    /// NSTextView selection ranges count UTF-16 code units.
     let typedCount: Int
     let focusRequest: Int
     let openingNewTab: Bool
@@ -447,9 +454,11 @@ struct AddressField: NSViewRepresentable {
             guard let window = field.window else { return }
             let selectNow: @MainActor () -> Void = { [weak self, weak field, weak window] in
                 guard let self, let field, let window else { return }
+                // The outgoing field can still be attached during the sidebar
+                // animation. Only the field that will remain may take focus.
                 guard self.pendingFocusRequest == targetRequest, field.window === window,
                       self.browser.fieldShowing, !self.browser.talkOnStage,
-                      self.switchToAsk == nil || self.browser.newTabHomeShowing else { return }
+                      (self.switchToAsk != nil) == self.browser.newTabHomeShowing else { return }
                 let want = self.browser.completed
                 if field.stringValue != want {
                     field.stringValue = want
@@ -475,6 +484,8 @@ struct AddressField: NSViewRepresentable {
                 editor.isAutomaticDashSubstitutionEnabled = false
                 editor.isAutomaticTextReplacementEnabled = false
                 editor.isAutomaticLinkDetectionEnabled = false
+                editor.insertionPointColor = Palette.NS.ink
+                editor.typingAttributes[.foregroundColor] = Palette.NS.ink
                 editor.selectedTextAttributes = [
                     .backgroundColor: NSColor(Palette.accent.opacity(0.22)),
                     .foregroundColor: Palette.NS.ink,
@@ -510,7 +521,7 @@ struct AddressField: NSViewRepresentable {
 
             field.stringValue = text + ending
             synced = field.stringValue
-            select(from: text.count, in: field)
+            select(from: text.utf16.count, in: field)
         }
 
         /// The part after the caret, shown as selected, so the next keystroke
@@ -521,9 +532,11 @@ struct AddressField: NSViewRepresentable {
                 .backgroundColor: NSColor(Palette.ink.opacity(0.12)),
                 .foregroundColor: Palette.NS.ink,
             ]
-            let length = field.stringValue.count
+            let length = field.stringValue.utf16.count
             guard start <= length else { return }
-            editor.selectedRange = NSRange(location: start, length: length - start)
+            let suffix = NSRange(location: start, length: length - start)
+            guard Range(suffix, in: field.stringValue) != nil else { return }
+            editor.selectedRange = suffix
         }
 
         func control(

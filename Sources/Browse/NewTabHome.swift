@@ -95,7 +95,7 @@ private struct NewTabEntry: View {
                     editor.transition(.identity)
                 } else {
                     AddressField(browser: browser, completed: browser.completed,
-                                 typedCount: omnibox.typed.count, focusRequest: omnibox.focusRequest,
+                                 typedCount: omnibox.typed.utf16.count, focusRequest: omnibox.focusRequest,
                                  openingNewTab: browser.openingNewTab, compact: width < 410,
                                  switchToAsk: { choose(true) })
                         .frame(maxWidth: .infinity, minHeight: 22)
@@ -230,7 +230,7 @@ private struct NewTabEntry: View {
 
     private func review() {
         guard !dictation.active else { return }
-        let openDesign = design && browser.prefs.agentFrontends && browser.agent.canStartNewTabChat
+        let openDesign = design && browser.prefs.agentFrontends && browser.agent.canSendInNewChatTab
         browser.openNewTabDraft(question)
         if openDesign { browser.showFrontend() }
     }
@@ -262,7 +262,7 @@ private struct NewTabActions: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Open draft in graff")
             .help("Edit your draft or attach a tab before sending")
-            if canDesign && agent.canStartNewTabChat {
+            if canDesign && agent.canSendInNewChatTab {
                 Button {
                     withAnimation(Motion.quick) { design.toggle() }
                 } label: {
@@ -290,7 +290,7 @@ private struct NewTabActions: View {
             ModelPicker(agent: agent, current: current, onPresentationChange: modelPresentationChanged, fromNewTab: true)
                 .disabled(agent.phase == .working)
                 .help("Switch agent, model, or reasoning effort")
-            if agent.canStartNewTabChat {
+            if agent.canSendInNewChatTab {
                 Button(action: submit) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 13, weight: .semibold))
@@ -313,41 +313,25 @@ extension Browser {
     func askFromAddress(_ question: String, design: Bool = false) {
         guard newTabHomeShowing else { ask(question); return }
         let words = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty, agent.canStartNewTabChat else {
-            openNewTabDraft(words)
-            return
-        }
-        if agent.chatID != nil { agent.startOver() }
+        guard !words.isEmpty else { return }
+        newChatTab()
+        guard active?.isChat == true else { return }
         agent.prepareDraft(words)
-        takeStage()
+        guard !agent.waitingForTab else { return }
         if design && prefs.agentFrontends { showFrontend(inline: true) }
         if agent.canSend { agent.send(page: nil, frontend: design && prefs.agentFrontends) }
     }
 
     func openNewTabDraft(_ words: String) {
-        guard !agent.waitingForTab, agent.asking == nil, agent.composer.editingQueueID == nil else {
-            announce("Finish the current request before adding a draft")
-            return
-        }
+        newChatTab()
+        guard active?.isChat == true else { return }
         if !words.isEmpty { agent.prepareDraft(words) }
-        takeStage()
     }
 
     /// History on a new tab and inside a chat share the same switching rules.
     @discardableResult
     func openChat(_ chat: Chat) -> Bool {
-        if chat.id != agent.chatID {
-            guard !agent.waitingForTab, agent.canSwitchChat else {
-                announce("Finish the current chat before switching")
-                return false
-            }
-            guard agent.passage == nil, agent.comparison == nil else {
-                announce("Send or remove the attached context before switching chats")
-                return false
-            }
-        }
-        agent.resume(chat)
-        if talkOnStage { focusAgent() } else { takeStage() }
+        openConversationTab(chat)
         return true
     }
 }

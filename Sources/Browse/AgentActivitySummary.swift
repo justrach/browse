@@ -20,11 +20,20 @@ struct AgentActivitySummary {
     private(set) var running = 0
     private(set) var pending = 0
     private(set) var completed = 0
+    private(set) var latestThinking: Agent.Entry?
+    private(set) var search: Agent.Entry?
 
     init(_ entries: [Agent.Entry]) {
         var seen = Set<String>()
         for entry in entries {
-            if entry.kind == .tool {
+            if entry.kind == .thought {
+                latestThinking = entry
+            } else if entry.kind == .tool {
+                // A parallel read should not displace an active search.
+                if entry.step?.isWebSearch == true,
+                   entry.status == "in_progress" || (entry.status == "completed" && search?.status != "in_progress") {
+                    search = entry
+                }
                 switch entry.status {
                 case "in_progress": running += 1
                 case "pending": pending += 1

@@ -21,9 +21,22 @@ struct StepCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { if opens { open.toggle() } } label: { head }
-                .buttonStyle(.plain)
-                .help(opens ? (open ? "Hide result" : "Show result") : "\(step.label) \(step.shown) · \(entry.status)")
+            Button { if opens { open.toggle() } } label: {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let progress = step.progress {
+                        Text(verbatim: progress)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Palette.ink)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 9)
+                            .padding(.top, 8)
+                    }
+                    head
+                }
+            }
+            .buttonStyle(.plain)
+            .help(opens ? (open ? "Hide result" : "Show result") : "\(step.label) \(step.shown) · \(entry.status)")
             if open {
                 Rectangle().fill(Palette.hairline).frame(height: 1)
                 Group {
@@ -65,10 +78,11 @@ struct StepCard: View {
             Text(step.label)
                 .font(.system(size: 12))
                 .foregroundStyle(Palette.muted)
-            Text(step.shown)
+            Text(verbatim: step.browserStatus(completed: entry.status == "completed") ?? step.shown)
                 .font(.system(size: 12, design: step.kind == .exec ? .monospaced : .default))
                 .foregroundStyle(Palette.ink)
-                .lineLimit(1)
+                .lineLimit(step.isWebSearch ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
                 .truncationMode(.middle)
             Spacer(minLength: 4)
             if let url = URL(string: step.shown), url.scheme?.hasPrefix("http") == true {
@@ -93,7 +107,8 @@ struct StepCard: View {
             }
         }
         .padding(.horizontal, 7)
-        .frame(height: 30)
+        .padding(.vertical, step.isWebSearch ? 6 : 0)
+        .frame(minHeight: 30)
         .contentShape(Rectangle())
     }
 

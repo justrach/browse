@@ -73,7 +73,9 @@ struct AgentColumn: View {
         let trailingGap: CGFloat = full ? 0 : Split.gap
         let cardWidth: CGFloat? = full || stacked ? nil : max(200, prefs.agentWidth - leadingGap - trailingGap)
         VStack(spacing: 0) {
-            if agent.writeMode {
+            if agent.waitingForTab && (agent.ownsChatTab || browser.conversationOwner?.isChat == true) {
+                waitingConversation
+            } else if agent.writeMode {
                 if full || !fullHeight { head() }
                 NanoWritePage(browser: browser, agent: agent, full: full) {
                     withAnimation(Motion.quick) { agent.writeMode = false }
@@ -320,6 +322,82 @@ struct AgentColumn: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// Only the running turn owns the live agent. Show the selected tab's
+    /// saved messages and let the user keep drafting until the turn ends.
+    private var waitingConversation: some View {
+        let tab = browser.conversationOwner
+        let chat = tab?.chatID.flatMap { id in browser.chats.all.first { $0.id == id } }
+        let owner = browser.tabs.first { $0.id == agent.chatTab }
+        let page = browser.tabs.filter { !$0.isChat }.max { $0.touched < $1.touched }
+        return VStack(spacing: 14) {
+            HStack {
+                Label(tab?.isChat == true ? (tab?.label ?? "New Chat") : "Chat", systemImage: "bubble.left")
+                    .font(.headline).lineLimit(1)
+                Spacer()
+                Button {
+                    if full, let tab, tab.isChat { browser.close(tab) } else { browser.toggleAgent() }
+                } label: { Image(systemName: "xmark").frame(width: 24, height: 24) }
+                .buttonStyle(.plain).help("Close")
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    ForEach(Turn.split(chat?.entries ?? [])) { turn in
+                        if let question = turn.you {
+                            Text(verbatim: question.text)
+                                .padding(.horizontal, 14).padding(.vertical, 9)
+                                .background(Palette.wash, in: RoundedRectangle(cornerRadius: 18))
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                        }
+                        ForEach(turn.answer) { reply in
+                            if reply.kind == .reply {
+                                Text(verbatim: reply.previewHTML == nil ? reply.text : "Design preview")
+                                    .textSelection(.enabled).lineSpacing(4)
+                            }
+                        }
+                    }
+                }
+                .font(.system(size: 15))
+            }
+            .defaultScrollAnchor(.bottom)
+            HStack(spacing: 10) {
+                Image(systemName: "bubble.left.and.bubble.right")
+                Text("Another chat is still active. You can send when it finishes.")
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if let source = owner ?? (agent.chatTab == nil ? page : nil) {
+                    Button("Return to chat") {
+                        browser.select(source)
+                        if !source.isChat { browser.takeStage() }
+                    }
+                    .help(source.label)
+                }
+            }
+            .font(.callout).foregroundStyle(Palette.muted)
+            if agent.composer.editingQueueID == nil, agent.draftTab == (tab?.isChat == true ? tab?.id : nil) {
+                WaitingDraft(agent: agent, composer: agent.composer)
+                    .id(tab?.id)
+            }
+        }
+        .frame(maxWidth: 828)
+        .padding(full ? 22 : 14)
+    }
+
+    private struct WaitingDraft: View {
+        let agent: Agent
+        @ObservedObject var composer: ComposerBuffer
+
+        var body: some View {
+            TextField("Draft for this tab…", text: Binding(
+                get: { composer.text }, set: { agent.syncDraftFromEditor($0) }
+            ), axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(.system(size: 15))
+            .lineLimit(3...8)
+            .padding(14)
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Palette.muted.opacity(0.45)))
+        }
+    }
+
     // MARK: - the head
 
     private func head(available: CGFloat = 0) -> some View {
@@ -351,13 +429,10 @@ struct AgentColumn: View {
                         QuestionMenu(entries: agent.entries) { jumpToQuestion = $0 }
                         if available >= AgentPageWorkspaceLayout.minimumWidth { AgentPageToggle(pinned: $pinAgentPages) }
                     } else {
-                        AgentHistoryButton(agent: agent, focus: browser.focusAgent)
+                        AgentHistoryButton(browser: browser, agent: agent, focus: browser.focusAgent)
                             .disabled(agent.waitingForTab)
                     }
-                    Door(icon: "square.and.pencil", help: "New conversation") { agent.startOver(); browser.focusAgent() }
-                        .disabled(!agent.canSwitchChat || agent.waitingForTab || agent.entries.isEmpty
-                                  || agent.passage != nil || agent.comparison != nil || !agent.pendingImages.isEmpty
-                                  || !agent.mentionedTabs.isEmpty || !agent.mentionedHistory.isEmpty)
+                    Door(icon: "square.and.pencil", help: "New chat tab") { browser.newChatTab() }
                     Menu {
                         Button {
                             withAnimation(Motion.gentle) {
@@ -414,8 +489,11 @@ struct AgentColumn: View {
 
                     Door(
                         icon: "xmark",
-                        help: "Close" + (toggleKey.map { "   \($0)" } ?? "")
-                    ) { browser.toggleAgent() }
+                        help: full && browser.active?.isChat == true ? "Close chat tab   ⌘W" : "Close" + (toggleKey.map { "   \($0)" } ?? "")
+                    ) {
+                        if full && browser.active?.isChat == true { browser.closeCurrentTab() }
+                        else { browser.toggleAgent() }
+                    }
                 }
                 .fixedSize()
             }
@@ -444,29 +522,42 @@ struct AgentColumn: View {
                 if !full {
                     PulseDot(color: light, size: 5.5, active: agent.phase == .starting || agent.phase == .working)
                         .accessibilityLabel(status)
-                    Menu {
-                        Picker("Conversations", selection: $prefs.agentTabChats) {
-                            Text("Shared across tabs").tag(false)
-                            Text("Separate per tab").tag(true)
+                    if let owner = browser.conversationOwner, owner.isChat {
+                        Button { browser.select(owner) } label: {
+                            Text(owner.label)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Palette.ink.opacity(0.74))
+                                .lineLimit(1)
+                                .frame(height: 26)
+                                .contentShape(Rectangle())
                         }
-                        .pickerStyle(.inline)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(prefs.agentTabChats ? "Per tab" : "Shared")
-                                .fixedSize()
-                            Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                        .buttonStyle(.plain)
+                        .help("Return to chat tab")
+                    } else {
+                        Menu {
+                            Picker("Conversations", selection: $prefs.agentTabChats) {
+                                Text("Shared across tabs").tag(false)
+                                Text("Separate per tab").tag(true)
+                            }
+                            .pickerStyle(.inline)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(prefs.agentTabChats ? "Per tab" : "Shared")
+                                    .fixedSize()
+                                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                            }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Palette.ink.opacity(0.68))
+                            .frame(height: 26)
+                            .contentShape(Rectangle())
                         }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(Palette.ink.opacity(0.68))
-                        .frame(height: 26)
-                        .contentShape(Rectangle())
+                        .menuStyle(.button)
+                        .menuIndicator(.hidden)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Conversation mode")
+                        .accessibilityValue(prefs.agentTabChats ? "Per tab" : "Shared")
+                        .help("Keep a separate conversation and draft per tab, or share one conversation as you browse")
                     }
-                    .menuStyle(.button)
-                    .menuIndicator(.hidden)
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Conversation mode")
-                    .accessibilityValue(prefs.agentTabChats ? "Per tab" : "Shared")
-                    .help("Keep a separate conversation and draft per tab, or share one conversation as you browse")
                 }
             }
             if agent.taskState.signIn == nil && (full || agent.asking != nil || !agent.phase.words.isEmpty) {
@@ -810,9 +901,8 @@ struct ModelPicker: View {
     @State private var hovering = false
 
     private var effortLabel: String? {
-        guard agent.nanoModel == nil else { return nil }
-        guard let effort = agent.effort, !effort.current.isEmpty else { return nil }
-        return Agent.Model.reasoningLabel(effort.current, binary: current.binaryEffort)
+        guard let value = agent.pickerEffort else { return nil }
+        return Agent.Model.reasoningLabel(value, binary: current.binaryEffort)
     }
 
     var body: some View {
@@ -826,6 +916,12 @@ struct ModelPicker: View {
                     .truncationMode(.tail)
                     .layoutPriority(1)
                     .contentTransition(.numericText())
+                if let effortLabel {
+                    Text(effortLabel)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Palette.muted)
+                        .fixedSize()
+                }
                 if agent.serviceTier != .standard, current.supportedServiceTiers.contains(agent.serviceTier) {
                     let isUltra = agent.serviceTier == .ultrafast
                     HStack(spacing: 2) {
@@ -858,6 +954,7 @@ struct ModelPicker: View {
         .accessibilityLabel(
             "Model: \(current.label)"
                 + (effortLabel.map { ", reasoning \($0)" } ?? "")
+                + (current.supportedServiceTiers.contains(agent.serviceTier) ? ", \(agent.serviceTier.label) speed" : "")
                 + ", via \(Agent.Model.said(current.provider))"
         )
         .popover(isPresented: $open, arrowEdge: fromNewTab ? .bottom : .top) {
@@ -900,12 +997,6 @@ private struct NanoModelPopover: View {
     @FocusState private var searchFocused: Bool
 
     private var dark: Bool { scheme == .dark }
-
-    private var currentLevels: [String] {
-        if current.provider == NanoAttention.provider { return [] }
-        if !current.effortLevels.isEmpty { return current.effortLevels }
-        return agent.effort?.levels.map(\.value) ?? []
-    }
 
     var body: some View {
         Group {
@@ -1002,26 +1093,36 @@ private struct NanoModelPopover: View {
                     }, localSetup: (agent.nanoPreferences.agentNanoAttention && agent.nanoModels.isEmpty)
                         || agent.nanoModel != nil || (!trimmedQuery.isEmpty && "nanoattention".hasPrefix(trimmedQuery.lowercased()))
                         ? { localSetup = true } : nil, dismiss: done
-                )
+                ) {
+                    modelControls
+                }
             }
         }
         .background(Palette.ground)
     }
 
-    /// Compact inline reasoning effort bar pinned right under the search box
-    /// so users can adjust effort or pick a new model in one popover without
-    /// extra step clicks or popover resize jumps.
+    @ViewBuilder private var modelControls: some View {
+        if agent.pickerEffortLevels.count > 1 {
+            reasoningBar
+            Divider()
+        }
+        if !current.supportedServiceTiers.isEmpty {
+            serviceTierBar
+            Divider()
+        }
+    }
+
     private var reasoningBar: some View {
-        let levels = currentLevels
+        let levels = agent.pickerEffortLevels
         let binary = current.binaryEffort
         let accent = ProviderMark.brandAccent(for: current.makerKey, dark: dark)
-        let activeValue = agent.effort?.current ?? levels.first ?? ""
+        let activeValue = agent.pickerEffort ?? levels.first ?? ""
         let activeIndex = levels.firstIndex(of: activeValue) ?? 0
         let levelText = Agent.Model.reasoningLabel(activeValue, binary: binary)
 
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(binary ? "THINKING" : "REASONING")
+                Text(binary ? "THINKING" : "REASONING EFFORT")
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundStyle(Palette.muted)
                 Text(levelText)
@@ -1052,17 +1153,24 @@ private struct NanoModelPopover: View {
                 guard levels.indices.contains(next) else { return }
                 agent.choose(effort: levels[next])
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(binary ? "Thinking" : "Reasoning effort")
+            .accessibilityValue(levelText)
+            .accessibilityAdjustableAction { direction in
+                let next = activeIndex + (direction == .increment ? 1 : -1)
+                if levels.indices.contains(next) { agent.choose(effort: levels[next]) }
+            }
 
             HStack {
-                Text(binary ? "Off" : "Faster")
+                Text(Agent.Model.reasoningLabel(levels.first ?? "", binary: binary))
                 Spacer()
-                Text(binary ? "On" : "Deeper")
+                Text(Agent.Model.reasoningLabel(levels.last ?? "", binary: binary))
             }
             .font(.system(size: 10, weight: .medium))
             .foregroundStyle(Palette.muted)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, 6)
     }
 
     /// NanoHarness-style Speed selector (`Standard` | `Fast` | `Ultra Fast`) for
@@ -1111,11 +1219,13 @@ private struct NanoModelPopover: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                    .help(tier.hint)
                 }
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 6)
     }
 
     // MARK: - Searchable model catalog (352pt)
@@ -1132,7 +1242,10 @@ private struct NanoModelPopover: View {
            catalogCache.favorites == favs,
            catalogCache.models.count == models.count,
            zip(catalogCache.models, models).allSatisfy({ a, b in
-               a.id == b.id && a.billing == b.billing && a.context == b.context && a.displayName == b.displayName
+               a == b && a.billing == b.billing && a.context == b.context && a.displayName == b.displayName
+                   && a.acpValue == b.acpValue && a.rawMaker == b.rawMaker && a.effortLevels == b.effortLevels
+                   && a.fastSupported == b.fastSupported && a.ultrafastSupported == b.ultrafastSupported
+                   && a.serviceTiers == b.serviceTiers
            }) {
             return catalogCache.result
         }
@@ -1265,11 +1378,6 @@ private struct NanoModelPopover: View {
         let highlighted = flat.first { $0.id == highlightedID } ?? flat.first
 
         return VStack(spacing: 0) {
-            if agent.availableBackends.count > 1 {
-                backendBar
-                Rectangle().fill(Palette.hairline).frame(height: 1)
-            }
-
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11, weight: .medium))
@@ -1326,18 +1434,14 @@ private struct NanoModelPopover: View {
 
             Rectangle().fill(Palette.hairline).frame(height: 1)
 
-            if currentLevels.count > 1 && trimmedQuery.isEmpty {
-                reasoningBar
-                Rectangle().fill(Palette.hairline).frame(height: 1)
-            }
-            if !current.supportedServiceTiers.isEmpty && trimmedQuery.isEmpty {
-                serviceTierBar
-                Rectangle().fill(Palette.hairline).frame(height: 1)
-            }
-
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        if agent.availableBackends.count > 1 {
+                            backendBar
+                            Divider()
+                        }
+                        if trimmedQuery.isEmpty { modelControls }
                         if data.sections.isEmpty {
                             ForEach(flat, id: \.id) { model in
                                 modelRow(model, lit: model.id == highlighted?.id, showRoute: true, starred: favs.contains(model.id))
@@ -1393,7 +1497,7 @@ private struct NanoModelPopover: View {
                     if let now { reader.scrollTo(now) }
                 }
             }
-            .frame(height: 320)
+            .frame(height: 245)
 
             if let info = highlighted {
                 Rectangle().fill(Palette.hairline).frame(height: 1)
@@ -1695,21 +1799,22 @@ private struct Turn: Identifiable, Equatable {
     var you: Agent.Entry?
     var work: [Agent.Entry] = []
     var answer: [Agent.Entry] = []
+    var responding = false
 
-    /// Page titles, plans and thoughts can arrive after the answer. Keep
-    /// them in the activity list without folding away the reply. A saved
-    /// preview may also follow the text that introduces it.
+    /// A tool can start between two visible messages. It changes the live
+    /// status, but must never move a message into the collapsed work list.
     static func split(_ entries: [Agent.Entry]) -> [Turn] {
         var turns: [Turn] = []
         var said: [Agent.Entry] = []
         var asked: Agent.Entry?
         func close() {
             guard asked != nil || !said.isEmpty else { return }
-            let boundary = said.lastIndex { $0.kind == .tool && $0.artifact == nil } ?? -1
+            let boundary = said.lastIndex { $0.kind == .thought || ($0.kind == .tool && $0.artifact == nil) } ?? -1
             var turn = Turn(id: asked?.id ?? said.first?.id ?? UUID(), you: asked)
             for (index, entry) in said.enumerated() {
-                if index > boundary && (entry.kind == .reply || entry.kind == .note) {
+                if entry.kind == .reply || (index > boundary && entry.kind == .note) {
                     turn.answer.append(entry)
+                    if entry.kind == .reply && index > boundary { turn.responding = true }
                 } else {
                     turn.work.append(entry)
                 }
@@ -1721,7 +1826,7 @@ private struct Turn: Identifiable, Equatable {
                 close()
                 asked = entry
                 said = []
-            } else {
+            } else if entry.kind != .thought || entry.thinkingSummary != nil {
                 said.append(entry)
             }
         }
@@ -1755,6 +1860,11 @@ private struct Turn: Identifiable, Equatable {
 extension AgentColumn {
     static func visibleReplies(in entries: [Agent.Entry]) -> [String] {
         Turn.split(entries).flatMap { $0.answer.compactMap { $0.kind == .reply ? $0.text : nil } }
+    }
+
+    static func thinkingSummaryLength(in entries: [Agent.Entry]) -> Int {
+        guard let turn = Turn.split(entries).last else { return 0 }
+        return AgentActivitySummary(turn.work).latestThinking?.thinkingSummary?.count ?? 0
     }
 }
 
@@ -1810,10 +1920,10 @@ private struct TurnView: View, Equatable {
                          onEditPrompt: onEditPrompt, onSavePrompt: onSavePrompt)
                     .equatable()
             }
-            if turn.work.contains(where: { $0.kind != .thought }) || live {
+            if !turn.work.isEmpty || live {
                 AgentActivity(entries: turn.work, started: turn.started, ended: turn.ended,
                               lastUpdate: lastUpdate, chatSeed: chatSeed,
-                              live: live, responding: !turn.answer.isEmpty, full: full, visit: visit,
+                              live: live, responding: turn.responding, full: full, visit: visit,
                               design: page || turn.answer.contains { $0.frontend == true }, waiting: live ? waiting : nil,
                               onReconnect: onReconnect, onReportProblem: onReportProblem)
             }
@@ -2065,7 +2175,21 @@ struct EntryRow: View, Equatable {
         case .reply:
             ReplyText(text: entry.text, size: full ? 14.5 : 13)
         case .thought:
-            EmptyView()
+            if let summary = entry.thinkingSummary {
+                VStack(alignment: .leading, spacing: 5) {
+                    Label("Thinking", systemImage: "ellipsis")
+                        .font(.system(size: full ? 13 : 12, weight: .medium))
+                        .foregroundStyle(Palette.ink.opacity(0.72))
+                    Text(Agent.rich(summary))
+                        .font(.system(size: full ? 14.5 : 13))
+                        .foregroundStyle(Palette.ink)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 4)
+            }
         case .tool:
             // A card of its own, as Harness draws a step (AgentCards.swift).
             StepCard(entry: entry, visit: visit)

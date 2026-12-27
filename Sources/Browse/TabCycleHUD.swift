@@ -28,6 +28,7 @@ struct TabCycleHUD: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { proxy in
@@ -46,26 +47,26 @@ struct TabCycleHUD: View {
         let hiddenAfter = tabs.count - shown.upperBound
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
-        return VStack(spacing: 10) {
+        return VStack(spacing: 12) {
+            if let chosen {
+                CycleDestination(tab: chosen, position: selectedIndex + 1, count: tabs.count)
+            }
             HStack(spacing: CycleMetrics.spacing) {
                 ForEach(tabs[shown]) { tab in
                     card(for: tab, active: tab.id == chosen?.id, dark: dark)
                 }
             }
-            // Keep overflow counts out of the strip so the previews stay put
-            // when a count appears or changes digit width.
-            if let chosen {
-                footer(for: chosen)
-                    .padding(.horizontal, shown.count < tabs.count ? 56 : 0)
-                    .frame(width: CGFloat(shown.count) * CycleMetrics.stride - CycleMetrics.spacing)
-                    .overlay(alignment: .leading) {
-                        if hiddenBefore > 0 { overflowBadge("‹ \(hiddenBefore)") }
-                    }
-                    .overlay(alignment: .trailing) {
-                        if hiddenAfter > 0 { overflowBadge("\(hiddenAfter) ›") }
-                    }
+            // The window moves through the list without displacing a card
+            // when more previews become available on either side.
+            .overlay(alignment: .leading) {
+                if hiddenBefore > 0 { continuation("chevron.left").offset(x: -CycleMetrics.inset) }
             }
+            .overlay(alignment: .trailing) {
+                if hiddenAfter > 0 { continuation("chevron.right").offset(x: CycleMetrics.inset) }
+            }
+            hints
         }
+        .frame(width: CGFloat(max(1, shown.count)) * CycleMetrics.stride - CycleMetrics.spacing)
         .padding(.horizontal, CycleMetrics.inset)
         .padding(.vertical, 14)
         .background(Palette.ground, in: shape)
@@ -73,88 +74,136 @@ struct TabCycleHUD: View {
         .shadow(color: .black.opacity(dark ? 0.50 : 0.18), radius: 28, y: 12)
     }
 
-    private func overflowBadge(_ label: String) -> some View {
-        Text(label)
-            .font(.system(size: 11, weight: .semibold, design: .rounded))
-            .monospacedDigit()
+    private func continuation(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(Palette.muted)
-            .padding(.horizontal, 4)
+            .frame(width: CycleMetrics.inset)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+    }
+
+    private var hints: some View {
+        HStack(spacing: 10) {
+            Text("Release Control to switch")
+                .foregroundStyle(Palette.ink.opacity(0.8))
+                .fixedSize()
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    hint("Tab", "Next")
+                    hint("⇧Tab", "Previous")
+                    hint("Esc", "Cancel")
+                }
+                HStack(spacing: 10) {
+                    hint("Tab", "Next")
+                    hint("Esc", "Cancel")
+                }
+                hint("Esc", "Cancel")
+            }
+        }
+        .font(.system(size: 11.5))
+    }
+
+    private func hint(_ keys: String, _ action: String) -> some View {
+        HStack(spacing: 4) {
+            ShortcutBadge(keys: keys)
+            Text(action).foregroundStyle(Palette.muted)
+        }
+        .fixedSize()
     }
 
     private func card(for tab: Tab, active: Bool, dark: Bool) -> some View {
-        let cardFill: Color = active ? Palette.accent.opacity(dark ? 0.16 : 0.10) : .clear
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
         return Button { onSelect(tab) } label: {
             VStack(alignment: .leading, spacing: 6) {
-                TabCycleThumbnail(
-                    tab: tab,
-                    slot: TabPreviewCache.shared.slot(for: tab),
-                    active: active
-                )
+                TabCycleThumbnail(tab: tab, slot: TabPreviewCache.shared.slot(for: tab))
                 titleRow(for: tab, active: active)
             }
             .padding(CycleMetrics.cardPadding)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(cardFill)
-            )
+            .contentShape(shape)
+            .background {
+                // Keep the images and their hit targets fixed while cycling.
+                shape.fill(Palette.accent.opacity(dark ? 0.14 : 0.07))
+                    .overlay(shape.strokeBorder(Palette.accent, lineWidth: contrast == .increased ? 2.5 : 1.5))
+                    .opacity(active ? 1 : 0)
+                    .animation(reduceMotion ? nil : Motion.curve(duration: 0.11), value: active)
+            }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: [tab.label, tab.address?.host(), tab.asleep ? "Asleep" : nil]
+        .accessibilityLabel(Text(verbatim: [tab.label, tab.isChat ? "Chat" : tab.address?.host(), tab.asleep ? "Asleep" : nil]
             .compactMap { $0 }.joined(separator: ", ")))
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func titleRow(for tab: Tab, active: Bool) -> some View {
         HStack(spacing: 5) {
-            Mark(icon: tab.icon, letter: tab.monogram, size: 12, dim: tab.asleep)
+            SwitcherTabIcon(tab: tab, size: 12)
             Text(tab.label)
-                .font(.system(size: 11, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? Palette.ink : Palette.muted)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(active ? Palette.ink : Palette.ink.opacity(0.74))
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-        .frame(width: CycleMetrics.thumbnail, alignment: .leading)
+        .frame(width: CycleMetrics.thumbnail, height: 17, alignment: .leading)
+    }
+}
+
+private struct CycleDestination: View {
+    @ObservedObject var tab: Tab
+    let position: Int
+    let count: Int
+
+    private var site: String? {
+        if tab.isChat { return "Chat" }
+        if tab.address?.isFileURL == true { return "Local file" }
+        guard let host = tab.address?.host(), !host.isEmpty else { return nil }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
 
-    private func footer(for chosen: Tab) -> some View {
-        HStack(spacing: 6) {
-            Mark(icon: chosen.icon, letter: chosen.monogram, size: 13, dim: chosen.asleep)
-            Text(chosen.label)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Palette.ink)
-                .lineLimit(1)
-            if let host = chosen.address?.host()?.replacingOccurrences(of: "www.", with: "") {
-                Text("· \(host)")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Palette.muted)
-                    .lineLimit(1)
+    var body: some View {
+        HStack(spacing: 10) {
+            SwitcherTabIcon(tab: tab, size: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: tab.label)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(Palette.ink)
+                if let site {
+                    Text(verbatim: site)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.ink.opacity(0.7))
+                        .truncationMode(.middle)
+                }
             }
-            if chosen.asleep {
-                Text("· Asleep")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Palette.muted)
-                    .fixedSize()
-            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            Text("\(position) of \(count)")
+                .font(.system(size: 12, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(Palette.muted)
+                .fixedSize()
         }
-        .padding(.top, 2)
+        .frame(height: 36)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Release Control to switch to this tab")
     }
 }
 
 private struct TabCycleThumbnail: View {
     @ObservedObject var tab: Tab
     @ObservedObject var slot: TabPreviewCache.Slot
-    let active: Bool
 
     var body: some View {
-        let strokeColor = active ? Palette.accent : Palette.hairline
         let _ = slot.revision
         let preview = TabPreviewCache.shared.displayImage(for: tab, slot: slot)
 
         ZStack {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Palette.wash)
-            if let pic = preview {
+            if tab.isChat {
+                ChatTabPreview(tab: tab, compact: true)
+            } else if let pic = preview {
                 Image(nsImage: pic)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
@@ -171,7 +220,7 @@ private struct TabCycleThumbnail: View {
         }
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(strokeColor, lineWidth: active ? 2 : 0.75)
+                .strokeBorder(Palette.hairline, lineWidth: 0.75)
         )
     }
 

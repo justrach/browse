@@ -57,8 +57,8 @@ extension Browser {
     /// The pair on screen: both still open, and one of them in front.
     var shownSplit: (left: Tab, right: Tab)? {
         guard let split, split.has(activeID), !talkOnStage,
-              let left = tab(withID: split.left),
-              let right = tab(withID: split.right) else { return nil }
+              let left = tab(withID: split.left), !left.isChat,
+              let right = tab(withID: split.right), !right.isChat else { return nil }
         return (left, right)
     }
 
@@ -73,6 +73,7 @@ extension Browser {
     /// `tab` is put in front either way.
     func open(_ tab: Tab, on side: Split.Side = .right) {
         guard let active else { return }
+        guard !active.isChat, !tab.isChat else { select(tab); return }
         if talkOnStage { leaveStage() }
         var pair: Split
         if let shown = shownSplit {
@@ -102,7 +103,8 @@ extension Browser {
     /// The tab in front beside the tab looked at before it — the other way
     /// round from `open`, since what you were reading stays in front.
     func split(with tab: Tab) {
-        guard let active, active.id != tab.id, !active.isBlank, !tab.isBlank else { return }
+        guard let active, active.id != tab.id, !active.isBlank, !tab.isBlank,
+              !active.isChat, !tab.isChat else { return }
         if talkOnStage { leaveStage() }
         let pair = Split(left: active.id, right: tab.id)
         withAnimation(Motion.glide) {
@@ -120,7 +122,8 @@ extension Browser {
     func toggleSplit() {
         if shownSplit != nil { unsplit(); return }
         guard let active else { NSSound.beep(); return }
-        let others = tabs.filter { $0.id != active.id && !$0.isBlank && !$0.shy }
+        guard !active.isChat else { announce("Split View needs a web page"); return }
+        let others = tabs.filter { $0.id != active.id && !$0.isBlank && !$0.shy && !$0.isChat }
         let last = others.max(by: { $0.touched < $1.touched })
         if !active.isBlank, let last {
             split(with: last)
@@ -232,6 +235,10 @@ extension Browser {
     /// Where a tab being carried out of the sidebar is, in the window;
     /// nil while it's still among the others.
     func dragOut(_ tab: Tab, at point: CGPoint?) {
+        guard !tab.isChat, active?.isChat != true else {
+            if splitDrag != nil { splitDrag = nil }
+            return
+        }
         guard splitDrag != point else { return }
         splitDrag = point
     }
@@ -1346,7 +1353,7 @@ struct MergeHint: View {
     @ObservedObject private var merge = SplitMergeState.shared
 
     private var shown: SplitMergeState.Shown? {
-        guard let shown = merge.shown, shown.targetID == tab.id,
+        guard !tab.isChat, let shown = merge.shown, shown.targetID == tab.id,
               shown.browserID == ObjectIdentifier(browser)
         else { return nil }
         return shown
@@ -1354,7 +1361,7 @@ struct MergeHint: View {
 
     var body: some View {
         Group {
-            if let shown, let source = browser.tabs.first(where: { $0.id == shown.sourceID }) {
+            if let shown, let source = browser.tab(withID: shown.sourceID), !source.isChat {
                 GeometryReader { geo in
                     let halfW = max(1, geo.size.width / 2)
                     let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)

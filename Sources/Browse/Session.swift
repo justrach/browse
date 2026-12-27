@@ -15,6 +15,8 @@ enum Session {
         var agentGroup: String? = nil
         /// Optional user-created Tab Group ID; absent in older sessions.
         var groupID: UUID? = nil
+        /// References the local chat store. Drafts stay in memory.
+        var chatID: UUID? = nil
     }
 
     struct Shape: Codable {

@@ -6,6 +6,19 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Added
+
+- Press ⌘N to start a chat in its own tab. Each chat keeps its own draft and replies. Reopen a closed conversation with ⇧⌘T.
+- Start a chat, find an open tab, or move the sidebar from its top row. Press ⌘; to read a chat beside a page and ⇧⌘; to bring it back to full width.
+
+### Fixed
+
+- ⌘W dismisses an unfinished New Tab or closes the selected chat tab, leaving other tabs in place. Tap Control-Tab to switch back to the last tab you viewed, or hold Control to preview tabs.
+- ChatGPT’s Thinking summaries appear as they arrive. Open **Worked for** to read them again. Web searches keep earlier replies, search terms and the page being read in view.
+- Search suggestions are easier to read, and autocomplete keeps emoji and accented characters intact.
+- See the current reasoning effort beside the model name again. Adjust effort and speed directly in the model picker on a new tab or in chat, including when CodeGraff starts in the background.
+- In the tab switcher, ⌘Delete only closes a highlighted tab. Highlighting a search, bookmark or history result leaves your tabs open.
+
 ## 1.18.0 — 26 December 2026
 
 ### Added

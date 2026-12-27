@@ -19,6 +19,8 @@ APP = ROOT / "build/browse.app"
 
 def mock_agent():
     log = Path(os.environ["BROWSE_AGENT_TEST_LOG"])
+    picker = log.with_suffix(".picker")
+    tier = "default"
     question = None
     session = None
     for line in sys.stdin:
@@ -27,6 +29,11 @@ def mock_agent():
             output.write(json.dumps(request) + "\n")
         method = request.get("method")
         result = {}
+        if picker.exists() and picker.read_text() == method:
+            deadline = time.monotonic() + 10
+            while not log.with_suffix(".resume").exists():
+                assert time.monotonic() < deadline, "Picker test did not resume"
+                time.sleep(0.02)
 
         def update(value):
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
@@ -47,11 +54,19 @@ def mock_agent():
             result = {"sessionId": session, "configOptions": [{
                 "id": "thought_level", "category": "thought_level", "type": "select",
                 "currentValue": "medium", "options": [{"value": "medium", "name": "Medium"}]}]}
+            if picker.exists():
+                result["configOptions"][0]["options"].append({"value": "high", "name": "High"})
         elif method == "graff/models":
-            result = {"models": [{"provider": "test", "name": "research", "authenticated": True}],
-                      "current": {"provider": "test", "model": "research"}}
+            provider = "codex" if log.with_suffix(".summaries").exists() else "test"
+            result = {"models": [{"provider": provider, "name": "research", "authenticated": True}],
+                      "current": {"provider": provider, "model": "research"}}
+            if picker.exists():
+                result["models"][0].update(effortLevels=["medium", "high"], fastSupported=True, ultrafastSupported=True)
+                result["current"]["serviceTier"] = tier
         elif method == "session/prompt":
             words = request["params"]["prompt"][-1].get("text", "")
+            if picker.exists() and words == "/fast ultrafast":
+                tier = "ultrafast"
             if words == "QUESTION":
                 question = request["id"]
                 update({"sessionUpdate": "gui_ask_user", "question": "Which source should I use?", "input": {"options": ["First", "Second"]}})
@@ -786,6 +801,7 @@ def run_checks():
         views = scratch / "views"
         views.mkdir()
         log = scratch / "acp.jsonl"
+        log.with_suffix(".summaries").touch()
         program = scratch / "graff"
         program.write_text(f"#!{sys.executable}\n" + Path(__file__).read_text())
         program.chmod(0o700)
@@ -854,7 +870,26 @@ def run_checks():
                                 "content": {"type": "text", "text": "A streamed answer"}})
             time.sleep(0.2)
             assert ask("probe")["keys"] == tab[:8].lower(), "Streaming stole page focus"
+            ask("acp", update={"sessionUpdate": "agent_thought_chunk",
+                               "content": {"type": "resource", "text": "Ignored"}})
+            summary = "Checking the museum’s opening times."
+            for part in [summary[:12], summary[12:]]:
+                ask("acp", update={"sessionUpdate": "agent_thought_chunk",
+                                   "content": {"type": "text", "text": part}})
+            until(lambda: ask("probe")["agent"]["thinkingSummaryLength"] == len(summary))
+            ask("acp", update={"sessionUpdate": "tool_call", "toolCallId": "search-1", "status": "in_progress",
+                               "title": "mcp__browse__search", "rawInput": {"query": "Museum opening hours"}})
+            assert ask("probe")["agent"]["visibleReplies"] == ["A streamed answer"]
+            assert ask("probe")["agent"]["thinkingSummaryLength"] == len(summary)
+            ask("acp", update={"sessionUpdate": "tool_call_update", "toolCallId": "search-1", "status": "completed"})
+            ask("acp", update={"sessionUpdate": "agent_message_chunk",
+                               "content": {"type": "text", "text": "The follow-up."}})
             ask("acp", done=True)
+            assert ask("probe")["agent"]["visibleReplies"] == ["A streamed answer", "The follow-up."]
+            assert ask("probe")["agent"]["thinkingSummaryLength"] == len(summary)
+            log.with_suffix(".summaries").unlink()
+            checks.append("Thinking summaries stream into activity, survive searches and stay separate from answers")
+            checks.append("Web searches keep earlier replies visible while running and after completion")
             checks.append("Agent appearance and streaming preserve page keyboard focus")
 
             # Launch with a saved preference. Never toggle it before this check.

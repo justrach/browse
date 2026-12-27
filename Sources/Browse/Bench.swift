@@ -574,6 +574,9 @@ final class Bench {
             if let window = Links.window { out["lights"] = Bench.lights(of: window) }
             if Store.testing {
                 out["newTabHome"] = browser.newTabHomeShowing
+                out["tabCycleVisible"] = browser.tabCycleVisible
+                out["tabCycleTarget"] = browser.tabCycleSelectedID?.uuidString ?? ""
+                out["switcherTarget"] = browser.tabSwitcherState.selectedID?.uuidString ?? ""
                 out["chatHistoryShown"] = browser.chatHistoryShown || browser.omnibox.showingChats
                 out["newTabAsking"] = browser.newTabHomeShowing && Links.window?.firstResponder is NanoTextView
                 out["addressText"] = browser.typed
@@ -619,11 +622,15 @@ final class Bench {
                     "artifacts": browser.agent.entries.compactMap { $0.artifact?.id },
                     "inlineArtifact": browser.agent.inlineArtifact(full: browser.agentFull)?.artifact?.id ?? "",
                     "visibleReplies": AgentColumn.visibleReplies(in: browser.agent.entries),
+                    "thinkingSummaryLength": AgentColumn.thinkingSummaryLength(in: browser.agent.entries),
                     "requestsPage": browser.agent.requestsPage,
                     "streamingPage": browser.agent.streamingPage,
                     "nanoModels": browser.agent.nanoModels,
                     "nanoModel": browser.agent.nanoModel ?? "",
                     "nanoStatus": browser.agent.nanoStatus,
+                    "pickerEffort": browser.agent.pickerEffort ?? "",
+                    "pickerSpeeds": browser.agent.pickerModel?.supportedServiceTiers.map(\.rawValue) ?? [],
+                    "serviceTier": browser.agent.serviceTier.rawValue,
                     "frontendHTML": browser.agent.frontend?.html ?? "",
                     "frontendMissing": browser.agent.frontend?.missingDocument ?? false,
                     "pickingElement": browser.agent.frontend?.picking ?? false,
@@ -718,13 +725,17 @@ final class Bench {
             let window = LittleWindow.owning(NSApp.keyWindow) != nil ? NSApp.keyWindow : Links.window
             // "repeat": the press a key held down sends again and again.
             let repeats = (request["mods"] as? [String] ?? []).contains("repeat")
-            for type in [NSEvent.EventType.keyDown, .keyUp] {
+            // Model a physical Control release independently of the Tab key.
+            var events: [NSEvent.EventType] = request["flagsChanged"] as? Bool == true ? [.flagsChanged] : [.keyDown, .keyUp]
+            if request["releaseControl"] as? Bool == true { events.append(.flagsChanged) }
+            for type in events {
+                let release = type == .flagsChanged
                 guard let event = NSEvent.keyEvent(
-                    with: type, location: .zero, modifierFlags: flags,
+                    with: type, location: .zero, modifierFlags: release ? flags.subtracting(.control) : flags,
                     timestamp: ProcessInfo.processInfo.systemUptime,
                     windowNumber: window?.windowNumber ?? 0, context: nil,
                     characters: chars, charactersIgnoringModifiers: chars,
-                    isARepeat: repeats && type == .keyDown, keyCode: UInt16(code)
+                    isARepeat: repeats && type == .keyDown, keyCode: release ? 59 : UInt16(code)
                 ) else { continue }
                 NSApp.postEvent(event, atStart: false)
             }
@@ -1052,6 +1063,7 @@ final class Bench {
             if let on = request["frontends"] as? Bool { browser.prefs.agentFrontends = on }
             if let on = request["nanoEnabled"] as? Bool { browser.prefs.agentNanoAttention = on }
             switch request["action"] as? String {
+            case "prewarm": AgentEngine.shared.prewarm(backend: browser.agent.backend, prefs: browser.prefs)
             case "nano-refresh": browser.agent.refreshNanoAttention()
             case "nano-choose": browser.agent.chooseNanoAttention(request["model"] as? String ?? "")
             case "nano-leave": browser.agent.leaveNanoAttention()
@@ -1868,6 +1880,11 @@ final class Bench {
             var taken: [(WKWebView, NSImage)] = []
             var left = shown.count
             func draw() {
+                // Hiding a page for a snapshot resigns its first responder.
+                // Keep a sequence of pictures from swallowing the next key.
+                let focused = (window.firstResponder as? NSView).flatMap { responder in
+                    taken.contains(where: { responder.isDescendant(of: $0.0) }) ? responder : nil
+                }
                 // Each page's picture where the page is, the page itself put
                 // aside for the one drawing.
                 var covers: [NSImageView] = []
@@ -1884,6 +1901,7 @@ final class Bench {
                 defer {
                     covers.forEach { $0.removeFromSuperview() }
                     taken.forEach { $0.0.isHidden = false }
+                    if let focused, focused.window === window { window.makeFirstResponder(focused) }
                 }
                 guard let picture = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else {
                     answer(["error": "nothing drawn"])
@@ -2389,6 +2407,7 @@ final class Bench {
     private func describe(_ tab: Tab) -> [String: Any] {
         [
             "id": Bench.short(tab),
+            "chat": tab.isChat,
             "url": tab.address?.absoluteString ?? "",
             "page": tab.pageAddress?.absoluteString ?? "",
             "title": tab.title,

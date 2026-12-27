@@ -613,12 +613,19 @@ final class AgentTools: ObservableObject {
 
     private static let page: [String: Any] = ["type": "string", "description": "A page's id: one of yours (p1, p2…), a tab id from `tabs`, or \"active\" for the user's frontmost tab. Leave out for your latest page."]
 
+    private static let progress: [String: Any] = [
+        "type": "string",
+        "description": "Tell the user what you are checking in one short phrase in their language, e.g. Checking Friday admission times. Omit URLs and personal details.",
+    ]
+
     private static let tools: [[String: Any]] = [
         tool("search", "Search the web with the user's search engine. Returns the results' text and their links, ready for read_pages.", [
             "query": ["type": "string", "description": "What to search for."],
+            "progress": progress,
         ], required: ["query"]),
         tool("read_pages", "Load several pages at once, in parallel, and return the words on each. The fast way to go through many sources.", [
             "urls": ["type": "array", "items": ["type": "string"], "description": "Addresses to read, up to 12."],
+            "progress": progress,
             "limit": ["type": "integer", "description": "Most characters from each page. 8000 unless asked."],
         ], required: ["urls"]),
         tool("open", "Open an address in a page of your own and wait for it to load, to read or act on it. Returns its id.", [
@@ -743,7 +750,7 @@ final class AgentTools: ObservableObject {
             "target": ["type": "string", "enum": ["page", "window"], "description": "\"page\" (default) captures the web page; \"window\" captures the entire browse window including tabs and sidebar."],
             "save_to": ["type": "string", "description": "Optional absolute file path to also save the screenshot image (PNG if ending in .png, else JPEG)."],
         ]),
-        tool("tabs", "Your pages and the user's own tabs: id, title, address, and which tab they have in front."),
+        tool("tabs", "Your pages and the user's open web tabs, with id, title, address, and which web tab is in front. Chat tabs are omitted."),
         tool("open_tab", "Open a URL directly as a visible tab in the user's browser window.", [
             "url": ["type": "string", "description": "An address or search query."],
             "foreground": ["type": "boolean", "description": "Whether to bring the new tab to the front (default true)."],
@@ -1072,6 +1079,9 @@ final class AgentTools: ObservableObject {
             let wantPNG = saveTo?.lowercased().hasSuffix(".png") == true
             if targetKind == "window" {
                 if let refused = await refusedTabs(caller) { return refused }
+                guard browser.active?.isChat != true else {
+                    return AgentTools.failed("A chat is in front. Capture a web page by its tab id instead.")
+                }
                 guard let window = Links.window ?? NSApp.keyWindow ?? NSApp.windows.first(where: { $0.contentView != nil && !($0 is NSPanel) }),
                       let (data, mime, rawPNG) = await AgentTools.windowPicture(window, wantPNG: wantPNG)
                 else { return AgentTools.failed("No browse window available to capture") }
@@ -1111,7 +1121,7 @@ final class AgentTools: ObservableObject {
             }
 
         case "tabs":
-            let theirs = browser.tabs.filter { !$0.bench }.map { tab -> [String: Any] in
+            let theirs = browser.tabs.filter { !$0.bench && !$0.isChat }.map { tab -> [String: Any] in
                 [
                     "id": AgentTools.short(tab),
                     "title": tab.label,
@@ -1192,7 +1202,7 @@ final class AgentTools: ObservableObject {
         guard let browser else { return }
         let url = pages.last(where: { ($0.owner == clientID || $0.owner.hasPrefix(clientID + "/")) && $0.web.url != nil })?.web.url ?? fallbackURL
         guard let url else { return }
-        if browser.agentFull { browser.agentFull = false }
+        if browser.agentFull && browser.active?.isChat != true { browser.agentFull = false }
         if let existing = browser.tabs.first(where: { $0.address == url }) {
             browser.select(existing)
         } else {
@@ -1359,7 +1369,7 @@ final class AgentTools: ObservableObject {
     /// Metadata updates never select a tab or move keyboard focus.
     func inspectPage(_ id: String) {
         guard let browser, let page = openPages.first(where: { $0.id == id }) else { return }
-        browser.agentFull = false
+        if browser.active?.isChat != true { browser.agentFull = false }
         if let tab = browser.tabs.first(where: { $0.address == page.url }) {
             browser.select(tab)
         } else {
@@ -1396,12 +1406,14 @@ final class AgentTools: ObservableObject {
                 return AgentTools.failed("The user switched tabs. Use the original tab id for this task.")
             }
             guard let active = browser.active else { return AgentTools.failed("No active tab") }
+            guard !active.isChat else { return AgentTools.failed("A chat is in front. Use a web tab id from `tabs`.") }
             if let refused = await refusedTabs(caller) { return refused }
             return await act(TabTarget(tab: active))
         }
         // Codegraff pinned to a tab (Agent.pinned): named by neither, it's
         // that tab — graff's own, never a connected app's.
-        if ref.isEmpty, caller == nil, let pinned = browser.agent.pinned, browser.tabs.contains(where: { $0 === pinned }) {
+        if ref.isEmpty, caller == nil, let pinned = browser.agent.pinned, !pinned.isChat,
+           browser.tabs.contains(where: { $0 === pinned }) {
             return await act(TabTarget(tab: pinned))
         }
         if let sheet = ref.isEmpty ? mine.last : mine.first(where: { $0.id == ref }) {
@@ -1429,7 +1441,7 @@ final class AgentTools: ObservableObject {
 
     private func tab(_ ref: String, _ browser: Browser) -> Tab? {
         guard !ref.isEmpty else { return nil }
-        return browser.tabs.first { $0.id.uuidString.lowercased().hasPrefix(ref) }
+        return browser.tabs.first { !$0.isChat && $0.id.uuidString.lowercased().hasPrefix(ref) }
     }
 
     private func address(_ value: Any?, _ browser: Browser) -> URL? {

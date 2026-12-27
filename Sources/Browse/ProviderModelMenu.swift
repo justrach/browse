@@ -10,7 +10,7 @@ struct ModelProviderGroup: Identifiable {
     let models: [Agent.Model]
 }
 
-struct ProviderModelMenu: View {
+struct ProviderModelMenu<Controls: View>: View {
     let current: Agent.Model
     let providers: [ModelProviderGroup]
     let matches: [Agent.Model]
@@ -20,6 +20,7 @@ struct ProviderModelMenu: View {
     let manage: () -> Void
     let localSetup: (() -> Void)?
     let dismiss: () -> Void
+    @ViewBuilder let controls: () -> Controls
 
     @State private var providerID: String?
     @State private var highlighted: String?
@@ -29,6 +30,9 @@ struct ProviderModelMenu: View {
     private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var rowIDs: [String] { filtering ? matches.map(\.id) : providers.map(\.id) }
     private var selection: String? { highlighted ?? (filtering ? matches.first?.id : current.provider) }
+    private var listHeight: CGFloat {
+        filtering ? CGFloat(min(9, matches.count)) * 46 : CGFloat(min(9, providers.count)) * 32
+    }
 
     var body: some View {
         VStack(spacing: 3) {
@@ -58,6 +62,9 @@ struct ProviderModelMenu: View {
             }
             .padding(.horizontal, 9)
             .frame(height: 34)
+            if !filtering {
+                controls()
+            }
             if matches.isEmpty {
                 Text(emptyMessage)
                     .foregroundStyle(Palette.muted)
@@ -81,7 +88,7 @@ struct ProviderModelMenu: View {
                         }
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: CGFloat(min(9, filtering ? matches.count : providers.count)) * (filtering ? 46 : 32))
+                    .frame(idealHeight: listHeight, maxHeight: listHeight)
                     .onChange(of: highlighted) { _, id in
                         if let id { reader.scrollTo(id) }
                     }
@@ -123,7 +130,8 @@ struct ProviderModelMenu: View {
         .foregroundStyle(Palette.ink)
         .buttonStyle(.plain)
         .padding(6)
-        .frame(width: 246)
+        .frame(width: 292)
+        .frame(maxHeight: 380)
         .animation(.easeOut(duration: 0.12), value: highlighted)
         .onAppear { searching = true }
         .onChange(of: query) { _, _ in

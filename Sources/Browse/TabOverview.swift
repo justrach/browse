@@ -45,6 +45,7 @@ final class TabPreviewCache: ObservableObject {
     }
 
     func displayImage(for tab: Tab, slot: Slot) -> NSImage? {
+        guard !tab.isChat else { return nil }
         if slot.url == tab.address, let img = slot.image {
             return img
         }
@@ -52,6 +53,7 @@ final class TabPreviewCache: ObservableObject {
     }
 
     func image(for tab: Tab) -> NSImage? {
+        guard !tab.isChat else { return nil }
         let key = tab.id as NSUUID
         if let entry = cache.object(forKey: key) ?? slots.object(forKey: key),
            entry.url == tab.address,
@@ -62,7 +64,7 @@ final class TabPreviewCache: ObservableObject {
     }
 
     func request(_ tab: Tab, width: CGFloat = 560) {
-        guard !tab.isBlank else { return }
+        guard !tab.isBlank, !tab.isChat else { return }
         let key = tab.id as NSUUID
         if let entry = cache.object(forKey: key) ?? slots.object(forKey: key),
            entry.url == tab.address,
@@ -75,7 +77,7 @@ final class TabPreviewCache: ObservableObject {
     }
 
     func refresh(_ tab: Tab, width: CGFloat = 640) {
-        guard !tab.isBlank else { return }
+        guard !tab.isBlank, !tab.isChat else { return }
         enqueueCapture(tab, width: width)
     }
 
@@ -128,7 +130,7 @@ final class TabPreviewCache: ObservableObject {
     private func drainPending() {
         while inFlight.count < Self.maxConcurrentCaptures, !pending.isEmpty {
             let next = pending.removeFirst()
-            guard !next.tab.isBlank, !inFlight.contains(next.tab.id) else { continue }
+            guard !next.tab.isBlank, !next.tab.isChat, !inFlight.contains(next.tab.id) else { continue }
             startCapture(next.tab, width: next.width)
         }
     }
@@ -283,7 +285,7 @@ private struct TabPaletteView: View {
                 }
 
                 Divider().overlay(Palette.hairline)
-                footerBar(dark: dark, itemsEmpty: items.isEmpty, selectedAction: selectedAction)
+                footerBar(dark: dark, itemsEmpty: items.isEmpty, selectedItem: selectedItem, selectedAction: selectedAction)
             }
             .frame(width: 780, height: 472)
             .background {
@@ -510,7 +512,7 @@ private struct TabPaletteView: View {
         if let item = selectedItem {
             let tab = item.tab
             let isActive = item.space == nil && tab.id == browser.activeID
-            let prettyURL = tab.address.map { Address.pretty($0) } ?? "New Tab"
+            let prettyURL = tab.switcherSubtitle
 
             VStack(alignment: .leading, spacing: 12) {
                 // Visual 16:10 sneak-peek browser card (bounded height so header
@@ -537,7 +539,7 @@ private struct TabPaletteView: View {
                 // Metadata & quick actions.
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 7) {
-                        Mark(icon: tab.icon, letter: tab.monogram, size: 16)
+                        SwitcherTabIcon(tab: tab, size: 16)
                         Text(tab.label)
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(Palette.ink)
@@ -595,7 +597,7 @@ private struct TabPaletteView: View {
                     }
                     .buttonStyle(TactilePress())
 
-                    if item.space == nil && !isActive && !tab.isBlank {
+                    if item.space == nil && !isActive && !tab.isBlank && !tab.isChat && browser.active?.isChat != true {
                         Button {
                             browser.splitSelectedTabFromSwitcher()
                         } label: {
@@ -630,7 +632,7 @@ private struct TabPaletteView: View {
                             .background(Circle().fill(Palette.ink.opacity(dark ? 0.07 : 0.05)))
                     }
                     .buttonStyle(TactilePress())
-                    .help("Close tab (⌘⌫)")
+                    .help("Close tab (\(ShortcutStore.shared.key(for: .closeTab)?.display ?? "⌘⌫"))")
                 }
             }
             .padding(16)
@@ -726,7 +728,7 @@ private struct TabPaletteView: View {
                 }
                 .buttonStyle(TactilePress())
 
-                if action.kind != .ask {
+                if action.kind != .ask && browser.active?.isChat != true {
                     Button {
                         browser.openActionFromSwitcher(action, split: true)
                     } label: {
@@ -815,7 +817,7 @@ private struct TabPaletteView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func footerBar(dark: Bool, itemsEmpty: Bool, selectedAction: SwitcherAction?) -> some View {
+    private func footerBar(dark: Bool, itemsEmpty: Bool, selectedItem: SwitcherItem?, selectedAction: SwitcherAction?) -> some View {
         let onAction = selectedAction != nil
         let actionVerb: String = switch selectedAction?.kind {
         case .ask: "Ask"
@@ -826,11 +828,11 @@ private struct TabPaletteView: View {
         return HStack(spacing: 14) {
             KeyHint(keys: "↑↓", label: itemsEmpty ? "Select" : "Preview")
             KeyHint(keys: "↩", label: onAction ? actionVerb : "Switch")
-            if selectedAction?.kind != .ask {
+            if selectedAction?.kind != .ask, selectedItem?.tab.isChat != true, browser.active?.isChat != true {
                 KeyHint(keys: "⌘D", label: "Split")
             }
-            if !onAction {
-                KeyHint(keys: "⌘⌫", label: "Close")
+            if !onAction, !itemsEmpty {
+                KeyHint(keys: ShortcutStore.shared.key(for: .closeTab)?.display ?? "⌘⌫", label: "Close")
             }
             Spacer(minLength: 0)
             KeyHint(keys: "⇧⌘\\", label: "Overview Grid")
@@ -956,9 +958,9 @@ private struct TabPaletteRow: View {
     @State private var hovering = false
 
     var body: some View {
-        let host = tab.address.map { Address.pretty($0) } ?? "New Tab"
+        let host = tab.switcherSubtitle
         HStack(spacing: 10) {
-            Mark(icon: tab.icon, letter: tab.monogram, size: 16)
+            SwitcherTabIcon(tab: tab, size: 16)
 
             VStack(alignment: .leading, spacing: 1.5) {
                 HStack(spacing: 5) {
@@ -1115,6 +1117,7 @@ private struct TabOverviewGridView: View {
                                         selected: item.id == selectedID,
                                         active: item.space == nil && tab.id == browser.activeID,
                                         inSplit: item.space == nil && browser.split?.has(tab.id) == true,
+                                        canSplit: browser.active?.isChat != true && !tab.isChat,
                                         dark: dark,
                                         onSelect: {
                                             browser.selectFromSwitcher(item)
@@ -1312,6 +1315,7 @@ private struct TabOverviewCard: View {
     let selected: Bool
     let active: Bool
     let inSplit: Bool
+    let canSplit: Bool
     let dark: Bool
     let onSelect: () -> Void
     let onSplit: () -> Void
@@ -1320,13 +1324,13 @@ private struct TabOverviewCard: View {
     @State private var hovering = false
 
     var body: some View {
-        let host = tab.address.map { Address.pretty($0) } ?? "New Tab"
+        let host = tab.switcherSubtitle
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
         VStack(spacing: 0) {
             // Card chrome header.
             HStack(spacing: 7) {
-                Mark(icon: tab.icon, letter: tab.monogram, size: 15)
+                SwitcherTabIcon(tab: tab, size: 15)
                 Text(tab.label)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(Palette.ink)
@@ -1349,7 +1353,7 @@ private struct TabOverviewCard: View {
                 Spacer(minLength: 4)
                 ZStack(alignment: .trailing) {
                     HStack(spacing: 4) {
-                        if space == nil && !active && !tab.isBlank {
+                        if canSplit && space == nil && !active && !tab.isBlank {
                             Button(action: onSplit) {
                                 Image(systemName: "rectangle.split.2x1")
                                     .font(.system(size: 9.5, weight: .medium))
@@ -1472,7 +1476,9 @@ private struct TabPreviewSurface: View {
         let preview = TabPreviewCache.shared.displayImage(for: tab, slot: slot)
 
         ZStack(alignment: .top) {
-            if let preview {
+            if tab.isChat {
+                ChatTabPreview(tab: tab)
+            } else if let preview {
                 Image(nsImage: preview)
                     .resizable()
                     .interpolation(.high)
@@ -1487,6 +1493,55 @@ private struct TabPreviewSurface: View {
 }
 
 // MARK: - Shared Helpers
+
+private extension Tab {
+    var switcherSubtitle: String {
+        if isChat { return "Chat" }
+        return address.map { Address.pretty($0) } ?? "New Tab"
+    }
+}
+
+struct SwitcherTabIcon: View {
+    @ObservedObject var tab: Tab
+    let size: CGFloat
+
+    var body: some View {
+        if tab.isChat {
+            Image(systemName: "bubble.left")
+                .font(.system(size: size * 0.85, weight: .medium))
+                .foregroundStyle(Palette.ink.opacity(0.82))
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        } else {
+            Mark(icon: tab.icon, letter: tab.monogram, size: size, dim: tab.asleep)
+        }
+    }
+}
+
+/// A conversation can be recognized by its title without capturing the
+/// transcript, the composer, or a source that happened to be open.
+struct ChatTabPreview: View {
+    @ObservedObject var tab: Tab
+    var compact = false
+
+    var body: some View {
+        VStack(spacing: compact ? 6 : 12) {
+            Image(systemName: "bubble.left.and.bubble.right.fill")
+                .font(.system(size: compact ? 22 : 32))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(Palette.accent)
+            Text(verbatim: compact ? "Chat" : tab.label)
+                .font(.system(size: compact ? 10.5 : 15, weight: .medium))
+                .foregroundStyle(Palette.ink.opacity(0.82))
+                .multilineTextAlignment(.center)
+                .lineLimit(compact ? 1 : 3)
+        }
+        .padding(.horizontal, compact ? 6 : 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Palette.accent.opacity(0.04))
+        .accessibilityHidden(true)
+    }
+}
 
 private struct TabPlaceholderSurface: View {
     @ObservedObject var tab: Tab

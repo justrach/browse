@@ -33,11 +33,10 @@ struct AgentActivity: View {
     }
 
     var body: some View {
-        let activity = entries.filter { $0.kind != .thought }
-        let overview = AgentActivitySummary(activity)
+        let overview = AgentActivitySummary(entries)
         // Decide from this turn's activity. An open page can outlive a turn
         // and mustn't turn an unrelated follow-up into a browsing task.
-        let browsing = design || activity.contains { entry in
+        let compact = design || overview.latestThinking != nil || entries.contains { entry in
             if entry.kind == .page { return true }
             guard entry.kind == .tool else { return false }
             switch (entry.step ?? Steps.fallback(entry)).kind {
@@ -45,18 +44,25 @@ struct AgentActivity: View {
             default: return false
             }
         }
-        let shown = browsing && !expanded ? [] : visible(activity)
+        let shown = compact && !expanded ? [] : visible(entries)
         VStack(alignment: .leading, spacing: 8) {
-            if browsing {
+            if compact {
                 if live {
-                    workingTrailer(overview, browsing: true)
+                    workingTrailer(overview, compact: true)
                 } else {
                     let time = Self.span(from: started, to: ended ?? started ?? .now)
-                    browserHeading("Worked for \(time)", overview)
+                    let layout = full ? AnyLayout(HStackLayout(spacing: 10))
+                                      : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                    layout {
+                        browserHeading("Worked for \(time)", overview)
+                        if !expanded, let summary = overview.latestThinking?.thinkingSummary {
+                            thinkingPreview(summary)
+                        }
+                    }
                 }
-            } else if !activity.isEmpty || !live {
+            } else if !entries.isEmpty || !live {
                 HStack(spacing: 8) {
-                    disclosure(overview, activity: activity)
+                    disclosure(overview, activity: entries)
                     if !overview.sources.isEmpty { sourcesMenu(overview.sources) }
                 }
             }
@@ -74,36 +80,41 @@ struct AgentActivity: View {
                 }
                 .animation(Motion.snappy, value: shown.map { $0.first?.id })
             }
-            if live && !browsing {
-                workingTrailer(overview, browsing: false)
+            if live && !compact {
+                workingTrailer(overview, compact: false)
             }
         }
         .animation(Motion.snappy, value: expanded)
         .onChange(of: live) { _, active in
-            if !active && browsing { expanded = false }
+            if !active && compact { expanded = false }
         }
     }
 
     /// The short live line opens into the same recorded steps a finished
     /// answer keeps. Even when collapsed, errors and sources stay within reach.
     private func browserHeading(_ title: String, _ overview: AgentActivitySummary) -> some View {
-        HStack(spacing: 10) {
+        let canExpand = !live || entries.count != 1 || overview.latestThinking == nil
+        return HStack(spacing: 10) {
             Button { expanded.toggle() } label: {
                 HStack(spacing: 6) {
                     Text(title)
                         .font(.system(size: full ? 14 : 12))
                         .monospacedDigit()
                         .contentTransition(.numericText())
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: full ? 10 : 9, weight: .medium))
-                        .rotationEffect(.degrees(expanded ? (live ? -90 : 90) : (live ? 90 : 0)))
+                    if canExpand {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: full ? 10 : 9, weight: .medium))
+                            .rotationEffect(.degrees(expanded ? (live ? -90 : 90) : (live ? 90 : 0)))
+                    }
                 }
                 .frame(minHeight: 24)
+                .fixedSize()
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(!canExpand)
             .help(design ? (expanded ? "Hide design steps" : "Show design steps")
-                         : (expanded ? "Hide browsing steps" : "Show browsing steps"))
+                         : (expanded ? "Hide activity" : "Show all activity"))
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             if entries.contains(where: { $0.kind == .tool && $0.status == "failed" }) {
                 Image(systemName: "exclamationmark.triangle")
@@ -116,12 +127,31 @@ struct AgentActivity: View {
         .foregroundStyle(Palette.muted)
     }
 
+    /// A provider may deliver its summary and answer in the same batch.
+    /// Keep the first line in reach even if there was no live frame.
+    private func thinkingPreview(_ summary: String) -> some View {
+        let first = summary.prefix { !$0.isNewline }
+        let title = String(Agent.rich(String(first)).characters)
+        return Button { expanded = true } label: {
+            Text(verbatim: title)
+                .font(.system(size: full ? 13 : 12.5))
+                .foregroundStyle(Palette.ink.opacity(0.75))
+                .lineLimit(full ? 1 : 2)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 24)
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel("Show thinking summary: \(title)")
+    }
+
     /// Live status trailer anchored to real tool/plan activity and quiet recovery.
     @ViewBuilder
-    private func workingTrailer(_ overview: AgentActivitySummary, browsing: Bool) -> some View {
+    private func workingTrailer(_ overview: AgentActivitySummary, compact: Bool) -> some View {
         if columnVisible {
             let running = entries.last { $0.kind == .tool && $0.status == "in_progress" }
-            let lastTool = browsing ? entries.last { $0.kind == .tool } : nil
+            let lastTool = compact ? entries.last { $0.kind == .tool } : nil
             let plan = entries.last { $0.kind == .plan }?.todo?.first { !$0.done }?.text
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let elapsed = max(0, Int(context.date.timeIntervalSince(started ?? context.date)))
@@ -129,14 +159,24 @@ struct AgentActivity: View {
                 let silent = lastUpdate.map { min(elapsed, max(0, Int(context.date.timeIntervalSince($0)))) } ?? 0
                 let quiet = waiting == nil && silent >= 20
                 VStack(alignment: .leading, spacing: 4) {
-                    if browsing {
+                    if compact {
                         browserHeading("Working for \(Self.elapsedLabel(elapsed))", overview)
+                        if !expanded, let thinking = overview.latestThinking {
+                            EntryRow(entry: thinking, full: full, live: true, visit: visit).equatable()
+                        } else if !expanded, !responding, waiting == nil, let progress = (running ?? lastTool)?.step?.progress {
+                            Text(verbatim: progress)
+                                .font(.system(size: full ? 14.5 : 13))
+                                .foregroundStyle(Palette.ink)
+                                .lineSpacing(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.vertical, 4)
+                        }
                         if (!design && !expanded) || waiting != nil {
                             let recent = lastTool.flatMap { tool in
                                 tool.status == "completed" && context.date.timeIntervalSince(tool.until) < 3 ? tool.step : nil
                             }
-                            BrowserStepLine(running: running, recent: recent, pending: overview.pending > 0, responding: responding,
-                                            plan: plan, waiting: waiting, full: full)
+                            BrowserStepLine(running: running, recent: recent, responding: responding,
+                                            plan: plan, waiting: waiting, full: full, overview: overview)
                         }
                         if quiet {
                             Text("Waiting for the model · \(Self.elapsedLabel(silent))")
@@ -197,8 +237,8 @@ struct AgentActivity: View {
             }
 
             Text(statusHeadline)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Palette.muted)
+                .font(.system(size: full ? 14 : 12.5, weight: .medium))
+                .foregroundStyle(Palette.ink.opacity(0.78))
                 .contentTransition(.numericText())
 
             Text(Self.elapsedLabel(elapsed))
@@ -336,11 +376,11 @@ struct AgentActivity: View {
 private struct BrowserStepLine: View {
     let running: Agent.Entry?
     let recent: Step?
-    let pending: Bool
     let responding: Bool
     let plan: String?
     let waiting: String?
     let full: Bool
+    let overview: AgentActivitySummary
     @ObservedObject private var tools = AgentTools.shared
 
     private func page(for step: Step) -> URL? {
@@ -348,8 +388,11 @@ private struct BrowserStepLine: View {
         return tools.openPages.first { $0.id == "p\(id)" }?.url
     }
 
-    private var action: (symbol: String, text: String) {
+    private var action: (symbol: String, text: String)? {
         if let waiting { return ("pause.circle", waiting) }
+        if let running, let step = running.step, step.isWebSearch {
+            return ("magnifyingglass", step.shown)
+        }
         if let site = tools.readingSites.first { return ("globe", "Reading \(site)") }
         if let running {
             let step = running.step ?? Steps.fallback(running)
@@ -371,27 +414,41 @@ private struct BrowserStepLine: View {
            let site = Steps.browserSite(page.url) {
             return ("globe", "Loading \(site)")
         }
-        if pending { return ("clock", "Waiting for tools…") }
-        if let recent, let text = recent.browserStatus(page: page(for: recent), completed: true) {
+        if overview.pending > 0 { return ("clock", "Waiting for tools…") }
+        if let recent, !recent.isWebSearch, let text = recent.browserStatus(page: page(for: recent), completed: true) {
             return ("checkmark", text)
         }
         if let plan { return ("checklist", plan) }
+        if let source = overview.sources.last, !source.title.hasPrefix("Search: ") {
+            return ("globe", "Read \(source.menuLabel)")
+        }
+        if overview.search != nil || overview.latestThinking != nil { return nil }
         return ("ellipsis", "Thinking…")
     }
 
     var body: some View {
-        let step = action
-        HStack(spacing: 8) {
-            Image(systemName: step.symbol)
+        if let search = overview.search, waiting == nil, running?.step?.isWebSearch != true,
+           let text = search.step?.browserStatus(completed: search.status == "completed") {
+            line("magnifyingglass", text)
+        }
+        if let action { line(action.symbol, action.text) }
+    }
+
+    private func line(_ symbol: String, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: symbol)
                 .font(.system(size: full ? 13 : 11))
                 .foregroundStyle(waiting == nil ? Palette.muted : Palette.accent)
                 .frame(width: 16)
                 .accessibilityHidden(true)
-            Text(verbatim: step.text)
-                .font(.system(size: full ? 14 : 12))
-                .foregroundStyle(Palette.ink.opacity(0.82))
-                .lineLimit(1)
+            Text(verbatim: text)
+                .font(.system(size: full ? 14 : 13))
+                .foregroundStyle(Palette.ink)
+                .lineSpacing(3)
+                .lineLimit(full ? 3 : 4)
+                .fixedSize(horizontal: false, vertical: true)
                 .truncationMode(.tail)
+                .help(text)
         }
         .frame(minHeight: full ? 25 : 20)
     }
