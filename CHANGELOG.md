@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.20.0 (Pacific) — 27 December 2026
+
 ### Added
 
 - Turn on **Automatic agents** in Settings → Agent. Scout checks sources, Tally works with numbers, Pip drafts, Atlas plans, Echo translates, Muse designs, Sage summarizes and Patch helps with code. Keep asking in the same chat.
