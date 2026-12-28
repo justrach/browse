@@ -116,11 +116,9 @@ struct BrowseApp: App {
                     .shortcut(shortcuts.key(for: .readingMode))
                 Button("Float Video") { browser.toggleFloat() }
                     .shortcut(shortcuts.key(for: .floatVideo))
-                // Two tabs side by side (Split.swift): this one and the one
-                // before it.
                 Button(browser.shownSplit != nil ? "Leave Split View" : "Split View") { browser.toggleSplit() }
                     .shortcut(shortcuts.key(for: .toggleSplit))
-                    .disabled(browser.shownSplit == nil && !browser.tabs.contains { !$0.isBlank })
+                    .disabled(browser.active?.isChat != false)
                 if browser.shownSplit != nil {
                     Button("Swap Sides") { browser.swapSplit() }
                         .shortcut(shortcuts.key(for: .swapSplit))
@@ -1082,6 +1080,7 @@ struct ContentView: View {
             BookmarkMenu.shared.start(for: browser)
             // Anonymous stats, if they have been switched on (Stats.swift).
             Stats.shared.start(for: browser)
+            if browser.prefs.sync { CodegraffAccount.shared.refresh() }
             Sync.shared.start(for: browser)
             ScheduledBriefs.shared.start(for: browser)
             ICloudSync.shared.attach(browser: browser)

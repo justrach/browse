@@ -1944,10 +1944,11 @@ final class Browser: NSObject, ObservableObject {
         talkToColumn()
     }
 
-    /// Signed in to Codegraff just now: whatever needs the sign-in picks it
-    /// up — a graff already running starts again with it, and sync goes.
+    /// Never interrupt a running model turn to refresh the browser login.
     func signedIn() {
-        if agentLoaded, agent.started { agent.restart() }
+        if !ModelBilling.shared.hasSelection, agentLoaded, agent.phase == .signedOut(.codeGraff) {
+            agent.reconnect()
+        }
         Sync.shared.nudge(after: 1)
         announce("Signed in to CodeGraff")
     }
@@ -2850,8 +2851,8 @@ final class Browser: NSObject, ObservableObject {
     /// `⌘T` / `+ New Tab`. When a real page is already on screen, raises the
     /// floating Arc-style Command Bar over it and only creates the new tab once
     /// you submit — pressing Escape leaves no orphan blank tab behind. Pass
-    /// `immediate: true` when a blank tab must exist right away (Split View,
-    /// closing the last tab, or bench commands).
+    /// `immediate: true` when a blank tab must exist right away, for example
+    /// when closing the last tab or running bench commands.
     func newTab(immediate: Bool) {
         cancelTabCycle()
         if openingNewTab, !immediate {

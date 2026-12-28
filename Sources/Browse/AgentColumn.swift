@@ -39,6 +39,7 @@ struct AgentColumn: View {
     }
     @State private var taskSheet: TaskSheet?
     @State private var showingBrowserChat = false
+    @State private var showingTelegram = false
     @State private var artifact: ChatArtifact?
     @State private var visualExpanded = false
     @State private var showingMCP = false
@@ -225,6 +226,9 @@ struct AgentColumn: View {
         }
         .sheet(isPresented: $showingMCP) {
             AgentMCPPanel(agent: agent, prefs: prefs)
+        }
+        .sheet(isPresented: $showingTelegram) {
+            TelegramSetup(prefs: prefs)
         }
         .sheet(isPresented: $showingBrowserChat) {
             VStack(alignment: .leading, spacing: 16) {
@@ -566,6 +570,7 @@ struct AgentColumn: View {
         Divider()
         Button("MCP tools…") { showingMCP = true }
         Button("Continue in browser…") { showingBrowserChat = true }
+        Button("Telegram…") { showingTelegram = true }
         Button("How to use graff…") { showingGuide = true }
         Button("Report an agent problem…") { browser.reportAgentProblem() }
         Divider()
@@ -813,6 +818,12 @@ struct AgentColumn: View {
                     .font(.system(size: 13))
                     .foregroundStyle(Palette.muted)
                     .padding(.horizontal, 8)
+            } else if !full, agent.guidesEnabled {
+                GuideStarters(wrapped: true, compact: true) { prompt in
+                    agent.prepareDraft(prompt)
+                    browser.focusAgent()
+                }
+                .padding(.vertical, 10)
             } else if !full, let sun = Self.sun {
                 Image(nsImage: sun)
                     .renderingMode(.template)
@@ -2330,6 +2341,8 @@ struct AgentPage: View {
             }
         }
         if prefs.usesAgent {
+            ModelBillingCard(browser: browser)
+            TelegramCard(prefs: prefs)
             Card { NanoAttentionSettings(prefs: prefs, agent: agent) }
         }
         MCPSettings(agent: agent, prefs: prefs)
@@ -2381,7 +2394,7 @@ struct AgentPage: View {
                 Switch(on: $prefs.agentSelection)
             }
             Rule()
-            Line("Automatic agents", "As you work, Browse shows who’s helping with each task. All eight agents use the same graff chat and your selected model.") {
+            Line("Automatic agents", "See eight agents on new tabs and in empty chats. Click one for an editable example or type your own task. They use your current graff chat and model.") {
                 Switch(on: $prefs.agentGuides)
             }
             Rule()

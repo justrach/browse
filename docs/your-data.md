@@ -17,6 +17,16 @@ From macOS 27, Chrome, Brave and Edge (and Firefox) keep their folders to themse
 
 From Safari, use Safari's File › Export Browsing Data to File… and choose the zip it makes. Its passwords file is unencrypted, so delete the zip afterwards.
 
+## Telegram
+
+Telegram is off until you pair a dedicated bot. Browse contacts the Telegram Bot API directly from your Mac. It skips messages queued before setup and ignores groups, forwarded messages and other senders. After you approve a private chat, Browse sends its text and up to four prior exchanges to the selected Graff provider. Provider-hosted web search depends on your model. Telegram receives status messages and answers. The local test uses Graff without contacting Telegram.
+
+Browse keeps the bot token, pairing and up to eight recent turns in memory. Use `/new` to clear that conversation in Browse. Disconnecting, turning off the agent or quitting Browse also drops the token and pairing. These steps leave the messages in Telegram and any records kept by Graff or the provider. If a token is exposed, revoke it in BotFather.
+
+## Model billing
+
+Browse stores an explicit CodeGraff billing choice in its own access-restricted profile file, separate from sync. When you choose a different payer, Browse retires the previous model credential after any current requests finish. Until you make a choice, Browse uses your personal browser sign-in or, if absent, Graff’s configured sign-in. An interrupted or failed authorization can pause CodeGraff requests until you choose again.
+
 ## CodeGraff updates
 
 **Update CodeGraff with browse** is off by default. When you turn it on, Browse checks GitHub for the latest stable release of the standalone `graff` command it uses in `~/.local/bin` or `~/bin`. It verifies the download checksum, Developer ID and version before replacing the command. Custom paths, links and package manager installs stay under their own update process.

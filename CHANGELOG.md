@@ -6,6 +6,16 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+### Added
+
+- Pair a private Telegram bot in **Settings › Agent › Telegram**. Send a question from your phone, follow up or stop a task. **Try without a bot** uses your Graff model before you connect.
+- Choose Personal or an eligible organization in **Settings › Agent › Model billing** for CodeGraff models. Switch accounts and retry a message in the same chat. Sync stays on your browser account.
+
+### Improved
+
+- With **Automatic agents** enabled, see all eight agents before typing in a new tab, a new chat or the empty task sidebar. Click one to prepare an editable example.
+- Press ⌘D to open a fresh tab on the right and type there immediately. Drag an existing tab over to use it instead.
+
 ## 1.20.0 (Pacific) — 27 December 2026
 
 ### Added

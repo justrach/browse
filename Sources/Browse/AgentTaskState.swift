@@ -100,10 +100,10 @@ struct AgentTaskStateView: View {
                             .foregroundStyle(state == .finished ? Color.green : Palette.muted)
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(state.words).fontWeight(.medium)
+                        Text(agent.billingIssue ? "Model billing" : state.words).fontWeight(.medium)
                         if let detail {
                             Text(detail).font(.system(size: 11)).foregroundStyle(Palette.muted)
-                                .lineLimit(2).help(detail)
+                                .lineLimit(agent.billingIssue ? 5 : 2).help(detail)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -162,6 +162,8 @@ struct AgentTaskStateView: View {
                 }
                 control("Review") { (onReviewApproval ?? focus)() }
             }
+        case .interrupted where agent.billingIssue:
+            AgentBillingActions(agent: agent)
         case .interrupted:
             HStack(spacing: 8) {
                 if let onReportProblem {
@@ -230,5 +232,38 @@ struct AgentTaskStateView: View {
             .foregroundStyle(Palette.accent)
             .fixedSize()
             .padding(.vertical, 5)
+    }
+}
+
+/// Switch from the failed chat without opening another tab or sending
+/// anything until the person explicitly retries the request.
+struct AgentBillingActions: View {
+    @ObservedObject var agent: Agent
+    @State private var showing = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button("Billing…") { showing = true }
+            Button("Retry") { agent.retryBilling() }
+                .disabled(agent.waitingForTab)
+        }
+        .fixedSize()
+        .buttonStyle(.plain)
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(Palette.accent)
+        .sheet(isPresented: $showing, onDismiss: { ModelBilling.shared.cancel() }) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Model billing").font(.headline)
+                    Spacer()
+                    Button("Done") { showing = false }.keyboardShortcut(.cancelAction)
+                }
+                if let browser = AgentTools.shared.browser {
+                    ModelBillingCard(browser: browser, inline: true)
+                }
+            }
+            .frame(width: 540)
+            .padding(18)
+        }
     }
 }

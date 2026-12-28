@@ -1,5 +1,9 @@
 # Research with graff
 
+## Start with an example
+
+Turn on **Settings › Agent › Automatic agents** with a graff model selected. Open a new tab, a new chat or an empty task sidebar to see the eight agents. Hover over one to see what it does. Click to prepare a draft, edit it and press Return when ready. You can also type your own request directly. Browse chooses the agent from the text you send.
+
 ## Beside a page
 
 Press **⌘;** to open chat beside a page. With tabs across the top, the left sidebar button moves your tabs and the right one opens or closes chat. Press **.** while reading to focus the chat. Periods in forms and text fields still work as punctuation.

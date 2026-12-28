@@ -1485,7 +1485,6 @@ struct TabMenu: View {
                 .disabled(browser.active?.isChat == true || (tab.isBlank && browser.active?.isBlank != false))
         } else {
             Button("Split View") { browser.toggleSplit() }
-                .disabled(browser.tabs.filter { !$0.isBlank && !$0.isChat }.count < 2)
         }
         Divider()
         // graff on this tab alone (Browser.talk).

@@ -97,6 +97,56 @@ struct GuideAvatar: View {
     }
 }
 
+/// The same examples work in a wide tab and a narrow task column.
+struct GuideStarters: View {
+    var wrapped = false
+    var compact = false
+    let prepare: (String) -> Void
+    @State private var hovered: BrowseGuide?
+
+    var body: some View {
+        let guides = BrowseGuide.allCases
+        let columns = wrapped ? 4 : guides.count
+        Grid(horizontalSpacing: 0, verticalSpacing: 10) {
+            ForEach(0..<((guides.count + columns - 1) / columns), id: \.self) { row in
+                GridRow {
+                    ForEach(guides.dropFirst(row * columns).prefix(columns), id: \.self) { guide in
+                        starter(guide)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Example tasks")
+    }
+
+    private func starter(_ guide: BrowseGuide) -> some View {
+        let over = hovered == guide
+        return Button { prepare(guide.starter) } label: {
+            VStack(spacing: 2) {
+                GuideAvatar(guide: guide, size: compact ? 39 : 51, active: over)
+                    .offset(y: over && !Motion.reduced ? -2 : 0)
+                Text(guide.name)
+                    .font(.system(size: compact ? 11 : 12, weight: .medium))
+                    .foregroundStyle(over ? Palette.ink : Palette.muted)
+            }
+            .frame(minWidth: 0, maxWidth: wrapped ? 61 : 74)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+            .animation(Motion.quick, value: over)
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if inside { hovered = guide }
+            else if hovered == guide { hovered = nil }
+        }
+        .help("\(guide.detail) · Add an example to your draft")
+        .accessibilityLabel("\(guide.name), \(guide.detail)")
+        .accessibilityHint("Add an example to your draft")
+    }
+}
+
 /// The identity belongs to the same line as the actual progress, including
 /// when an answer switches from a live step to a collapsed summary.
 struct GuideLabel: View {

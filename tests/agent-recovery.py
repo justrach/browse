@@ -19,6 +19,9 @@ APP = ROOT / "build/browse.app"
 
 def mock_agent():
     log = Path(os.environ["BROWSE_AGENT_TEST_LOG"])
+    billing = "BROWSE_AGENT_REQUIRE_LOGIN" in os.environ
+    payer = next((name for name in ("browser", "funded", "personal", "finance", "second")
+                  if os.environ.get("CODEGRAFF_API_KEY") == "cg_sk_offline_" + name), None)
     picker = log.with_suffix(".picker")
     tier = "default"
     question = None
@@ -26,7 +29,7 @@ def mock_agent():
     for line in sys.stdin:
         request = json.loads(line)
         with log.open("a") as output:
-            output.write(json.dumps(request) + "\n")
+            output.write(json.dumps({**request, "payer": payer} if billing else request) + "\n")
         method = request.get("method")
         result = {}
         if picker.exists() and picker.read_text() == method:
@@ -45,8 +48,8 @@ def mock_agent():
                 print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {
                     "code": -32000, "message": "Sign in again (graff login chatgpt-new)"}}), flush=True)
                 continue
-            if login := os.environ.get("BROWSE_AGENT_REQUIRE_LOGIN"):
-                if not Path(login).exists():
+            if billing:
+                if not payer:
                     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {
                         "code": -32001, "message": "Authentication required — graff login"}}), flush=True)
                     continue
@@ -57,7 +60,7 @@ def mock_agent():
             if picker.exists():
                 result["configOptions"][0]["options"].append({"value": "high", "name": "High"})
         elif method == "graff/models":
-            provider = "codex" if log.with_suffix(".summaries").exists() else "test"
+            provider = "codegraff" if billing else "codex" if log.with_suffix(".summaries").exists() else "test"
             result = {"models": [{"provider": provider, "name": "research", "authenticated": True}],
                       "current": {"provider": provider, "model": "research"}}
             if picker.exists():
@@ -65,6 +68,22 @@ def mock_agent():
                 result["current"]["serviceTier"] = tier
         elif method == "session/prompt":
             words = request["params"]["prompt"][-1].get("text", "")
+            if billing:
+                error = None
+                if words == "REPORT" and payer == "personal":
+                    error = {"message": "The current CodeGraff account is out of credits or billing allowance."}
+                elif words == "LIMIT":
+                    error = {"message": "Payment required", "data": {"detail": {
+                        "provider": "codegraff", "code": "key_budget_exceeded", "http_status": 402}}}
+                elif words == "RESTRICTED":
+                    error = {"message": "Access to this model was denied (403)."}
+                elif words == "REVOKED":
+                    error = {"message": "Authentication required", "data": {
+                        "provider": "codegraff", "kind": "api_key_rejected"}}
+                if error:
+                    print(json.dumps({"id": request["id"], "jsonrpc": "2.0",
+                                      "error": dict(error, code=-32603)}), flush=True)
+                    continue
             if picker.exists() and words == "/fast ultrafast":
                 tier = "ultrafast"
             if words == "QUESTION":

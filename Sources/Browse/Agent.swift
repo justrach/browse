@@ -823,7 +823,7 @@ final class Agent: ObservableObject {
     @Published var passage: AgentPassage?
     lazy var tasks = AgentTasks.shared
     lazy var browserChat = AgentBrowserChat(agent: self, prefs: prefs)
-    private var guidesEnabled: Bool {
+    var guidesEnabled: Bool {
         prefs.usesAgent && prefs.agentGuides && backend == .graff && nanoModel == nil
     }
 
@@ -889,8 +889,16 @@ final class Agent: ObservableObject {
     private var pipe: AcpPipe?
     private var launchOptions: AgentEngine.Launch?
     var needsMCPReconnect: Bool {
-        started && launchOptions != AgentEngine.Launch(prefs, backend: backend)
+        started && launchOptions?.sameTools(as: AgentEngine.Launch(prefs, backend: backend)) != true
     }
+    private var needsBillingReload: Bool {
+        backend == .graff && nanoModel == nil && launchOptions?.billingRevision != ModelBilling.shared.revision
+    }
+    private(set) var turnBilling: Jev.Billing?
+    private(set) var billingIssue = false
+    /// Keep the exact reviewed request in memory for one explicit retry,
+    /// including its excerpts and images. Never re-read the active page.
+    private var billingRetry: [[String: Any]]?
     private var program: URL?
     private var session: String?
     /// A session to pick up again when graff comes back — after a change
@@ -1593,10 +1601,15 @@ final class Agent: ObservableObject {
         let code: Int
         let message: String
         var signIn: AgentSignIn? = nil
+        var billing = false
     }
 
     private func failure(code: Int, message: String, data: [String: Any]? = nil) -> Failure {
         let selected = model?.provider ?? prefs.agentModel.split(separator: "/").first.map(String.init)
+        if backend == .graff, let issue = AgentBillingIssue.resolve(code: code, message: message, data: data, provider: selected) {
+            let payer = launchOptions?.payer ?? ModelBilling.shared.payer
+            return Failure(code: code, message: issue.message(payer: payer), billing: true)
+        }
         let target = backend == .graff
             ? AgentSignIn.resolve(message: message, data: data, provider: selected) : nil
         return Failure(code: code, message: message, signIn: target)
@@ -1716,6 +1729,7 @@ final class Agent: ObservableObject {
     /// Turned off in Settings, or about to be started afresh.
     func shutDown() {
         cancelSignIn()
+        turnBilling = nil
         nanoRequest?.cancel()
         nanoRequest = nil
         flushFlow()
@@ -1739,6 +1753,8 @@ final class Agent: ObservableObject {
     /// using cached binary/PATH resolution.
     func startOver() {
         guard !waitingForTab else { return }
+        billingIssue = false
+        billingRetry = nil
         frontend = nil
         keep()
         AgentTools.shared.dropPages()
@@ -1831,6 +1847,8 @@ final class Agent: ObservableObject {
 
     private func loadConversation(_ chat: Chat?) {
         frontend = nil
+        billingIssue = false
+        billingRetry = nil
         keep()
         AgentTools.shared.dropPages()
         shutDown()
@@ -1976,7 +1994,7 @@ final class Agent: ObservableObject {
 
         // Codegraff live in-session `/model` switch (~6 ms vs ~2.2 s cold
         // restart!) when idle and connected. Falls back to restart if busy.
-        if backend == .graff, let session, !prompting, phase == .ready {
+        if backend == .graff, let session, !prompting, phase == .ready, !needsBillingReload {
             let previous = self.model
             self.model = model
             var reordered = self.models
@@ -2108,7 +2126,14 @@ final class Agent: ObservableObject {
         if activeBackend == .graff, !prefs.agentModel.isEmpty {
             arguments += ["--model", prefs.agentModel]
         }
-        let pipe = AcpPipe(program: program, arguments: arguments, environment: Agent.environment(for: program, path: path, lean: !options.imports), folder: Agent.folder)
+        let environment: [String: String]
+        do {
+            environment = try options.environment(for: program, path: path, model: prefs.agentModel)
+        } catch {
+            stumbled(Failure(code: 0, message: error.localizedDescription, billing: true))
+            return
+        }
+        let pipe = AcpPipe(program: program, arguments: arguments, environment: environment, folder: Agent.folder)
         pipe.onMessage = { [weak self, weak pipe] message in
             guard let self, let pipe, self.pipe === pipe else { return }
             self.take(message)
@@ -2154,11 +2179,13 @@ final class Agent: ObservableObject {
                 switch result {
                 case .success(let value): self.opened(carried, value)
                 case .failure(let failure):
-                    if failure.signIn != nil {
+                    if failure.signIn != nil || failure.billing {
                         self.stumbled(failure)
                     } else {
                         // A fresh session, told what was said in the old one.
-                        self.lost = Agent.transcript(self.entries)
+                        var earlier = self.entries
+                        if self.held != nil, earlier.last?.kind == .you { earlier.removeLast() }
+                        self.lost = Agent.transcript(earlier)
                         self.open()
                     }
                 }
@@ -2517,6 +2544,17 @@ final class Agent: ObservableObject {
     }
 
     private func stumbled(_ failure: Failure) {
+        if failure.billing {
+            billingIssue = true
+            billingRetry = held
+            held = nil
+            queueHeld = !queue.isEmpty
+            stumble = failure.message
+            outcome = .interrupted(failure.message)
+            phase = .broken(failure.message)
+            keep()
+            return
+        }
         if let target = failure.signIn {
             phase = .signedOut(target)
             held = nil
@@ -2554,7 +2592,9 @@ final class Agent: ObservableObject {
         switch target {
         case .codeGraff:
             guard let browser = AgentTools.shared.browser else { return }
-            CodegraffAccount.shared.signIn(show: { browser.open($0, foreground: true) }, done: { browser.signedIn() })
+            ModelBilling.shared.signIn(show: { browser.open($0, foreground: true) }, done: { [weak self] in
+                if self?.phase == .signedOut(.codeGraff) { self?.reconnect() }
+            })
         case .chatGPT:
             guard backend == .graff, let program, chatGPTLogin == nil else { return }
             let process = Process()
@@ -2809,6 +2849,16 @@ final class Agent: ObservableObject {
         frontend: Bool = false,
         target: FrontendTarget? = nil
     ) {
+        // Graff's credential commands can replace a running worker's key
+        // independently of the account shown here. Keep keys out of chats.
+        if backend == .graff, nanoModel == nil,
+           text.lowercased().firstMatch(of: #/^\s*\/(key(\s|$)|login\s+(codegraff|graff)(\s|$))/#) != nil {
+            entries.append(Entry(kind: .note, text: "Manage CodeGraff access in Settings › Agent › Model billing. Use Terminal for other provider keys."))
+            queueHeld = !queue.isEmpty
+            return
+        }
+        billingIssue = false
+        billingRetry = nil
         // Classify only the outgoing request, never drafts, attachments or
         // page text. A queued follow-up gets its own choice on dispatch.
         let guide: BrowseGuide? = guidesEnabled ? (frontend ? .muse : BrowseGuide.matching(text)) : nil
@@ -2908,15 +2958,57 @@ final class Agent: ObservableObject {
         }
     }
 
-    private func prompt(_ blocks: [[String: Any]]) {
-        guard session != nil || nanoModel != nil else {
-            held = blocks
+    /// A change of payer affects the next actual dispatch. A queued turn
+    /// takes this path too, after its predecessor and its tools have finished.
+    private func relaunchForBilling(_ blocks: [[String: Any]]) {
+        let carried = lost == nil ? (session ?? chats.all.first(where: { $0.id == chatID })?.session) : nil
+        shutDown()
+        resuming = carried
+        held = blocks
+        start()
+    }
+
+    func retryBilling() {
+        guard billingIssue, !prompting, !waitingForTab, prefs.usesAgent,
+              phase != .starting, phase != .working, nanoModel == nil, backend == .graff else { return }
+        billingIssue = false
+        guard let blocks = billingRetry else { reconnect(); return }
+        billingRetry = nil
+        outcome = nil
+        stumble = nil
+        if needsBillingReload || session == nil { relaunchForBilling(blocks) }
+        else { prompt(blocks) }
+    }
+
+    private func prompt(_ request: [[String: Any]]) {
+        if needsBillingReload {
+            relaunchForBilling(request)
             return
         }
+        guard session != nil || nanoModel != nil else {
+            held = request
+            return
+        }
+        var credentials: [String: String] = [:]
+        if backend == .graff, nanoModel == nil, ModelBilling.shared.hasSelection {
+            do {
+                try ModelBilling.shared.apply(to: &credentials, model: prefs.agentModel)
+            } catch {
+                held = request
+                stumbled(Failure(code: 0, message: error.localizedDescription, billing: true))
+                return
+            }
+            if let key = credentials["CODEGRAFF_API_KEY"], pipe?.usesModelKey(key) != true {
+                relaunchForBilling(request)
+                return
+            }
+        }
+        let lease = ModelBilling.shared.hold(credentials["CODEGRAFF_API_KEY"])
         phase = .working
         prompting = true
+        turnBilling = nanoModel == nil && prefs.agentJev ? Jev.Billing() : nil
         turnTools.removeAll()
-        var blocks = blocks
+        var blocks = request
         if let lost, nanoModel == nil {
             self.lost = nil
             blocks.insert(["type": "text", "text": "Earlier in this conversation, before you were restarted:\n\n" + lost], at: 0)
@@ -2937,9 +3029,11 @@ final class Agent: ObservableObject {
         let firstReply = entries.count
         let building = entries.last(where: { $0.kind == .you })?.frontend == true
         let finish: (Result<Any, Failure>) -> Void = { [weak self] result in
+            defer { _ = lease }
             guard let self else { return }
             self.flushFlow()
             self.prompting = false
+            self.turnBilling = nil
             if self.phase == .working { self.phase = .ready }
             self.asking = nil
             switch result {
@@ -2957,7 +3051,12 @@ final class Agent: ObservableObject {
             case .failure(let failure):
                 self.settle(false)
                 self.queueHeld = !self.queue.isEmpty
-                if let target = failure.signIn {
+                if failure.billing {
+                    self.billingIssue = true
+                    self.billingRetry = request
+                    self.stumble = failure.message
+                    self.outcome = .interrupted(failure.message)
+                } else if let target = failure.signIn {
                     self.phase = .signedOut(target)
                     self.outcome = .signIn(target)
                     self.stumble = target.title

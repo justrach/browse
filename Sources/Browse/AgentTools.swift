@@ -979,7 +979,8 @@ final class AgentTools: ObservableObject {
             let values = (arguments["values"] as? [Any] ?? []).compactMap { $0 as? String ?? ($0 as? NSNumber)?.stringValue }
             let steps = min(max(arguments["steps"] as? Int ?? 25, 1), 60)
             return await on(arguments, browser, owner, caller) { target in
-                let (said, failed) = await Jev.drive(goal: goal, values: values, steps: steps, on: target.web)
+                let billing = caller == nil && browser.agentLoaded ? browser.agent.turnBilling : nil
+                let (said, failed) = await Jev.drive(goal: goal, values: values, steps: steps, on: target.web, billing: billing)
                 self.seen(target)
                 return failed ? AgentTools.failed(said) : AgentTools.text("\(target.id) · " + said)
             }

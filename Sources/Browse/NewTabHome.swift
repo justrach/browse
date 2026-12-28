@@ -38,7 +38,15 @@ struct NewTabHome: View {
         let markSize = min(60, fieldTop * 0.32)
 
         return ZStack(alignment: .top) {
-            if fieldTop >= 88 {
+            if fieldTop >= 88 && browser.prefs.agentGuides && browser.prefs.agentBackend == "graff"
+                && (!browser.agentLoaded || browser.agent.guidesEnabled) {
+                let wrapped = width < 490 && fieldTop >= 152
+                GuideStarters(wrapped: wrapped, compact: wrapped || fieldTop < 120) { prompt in
+                    browser.openNewTabDraft(prompt)
+                }
+                .frame(width: width, height: fieldTop - (wrapped ? 10 : min(24, fieldTop * 0.14)), alignment: .bottom)
+                .allowsHitTesting(!typing && browser.omnibox.typed.isEmpty)
+            } else if fieldTop >= 88 {
                 BrandMark()
                     .frame(width: markSize, height: markSize)
                     .accessibilityHidden(true)

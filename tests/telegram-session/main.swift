@@ -1,0 +1,120 @@
+import Foundation
+
+private func update(_ id: Int64, _ text: String, sender: Int64 = 8, chat: Int64? = nil) -> TelegramUpdate {
+    TelegramUpdate(id: id, message: TelegramMessage(chat: chat ?? sender, sender: sender,
+                                                   name: "@person\(sender)", text: text))
+}
+
+private actor Bot: TelegramTransport {
+    let inbox = AsyncStream.makeStream(of: [TelegramUpdate].self)
+    private(set) var offset: Int64?
+    private(set) var sent: [String] = []
+    private(set) var edits: [String] = []
+
+    func connect() async throws -> String { "example_bot" }
+
+    func updates(offset: Int64?, timeout: Int) async throws -> [TelegramUpdate] {
+        if offset == -1 {
+            precondition(timeout == 0)
+            return [update(40, "queued before connection")]
+        }
+        precondition(timeout > 0)
+        self.offset = offset
+        for await batch in inbox.stream { return batch }
+        throw CancellationError()
+    }
+
+    func send(chat: Int64, text: String) async throws -> Int64 {
+        precondition(chat == 8)
+        sent.append(text)
+        return Int64(sent.count)
+    }
+
+    func edit(chat: Int64, message: Int64, text: String) async throws {
+        precondition(chat == 8 && sent[Int(message) - 1].contains("/stop"))
+        edits.append(text)
+    }
+}
+
+@MainActor @main struct Checks {
+    static func wait(_ line: UInt = #line, until ready: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !(await ready()) {
+            precondition(ContinuousClock.now < deadline, "Timed out at line \(line)")
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    static func challenge(_ session: TelegramSession) -> String {
+        guard case let .pairing(url) = session.phase, url.host == "t.me", url.path == "/example_bot",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              items.count == 1, items.first?.name == "start", let key = items.first?.value,
+              (20...64).contains(key.count) else { fatalError("Missing one-time pairing link") }
+        return "/start " + key
+    }
+
+    static func main() async throws {
+        let session = TelegramSession(), bot = Bot()
+        let stream = bot.inbox.continuation
+        var calls = [String](), cancelled = 0
+        session.start(transport: bot, guides: false) { prompt in
+            calls.append(prompt)
+            if prompt.hasSuffix("wait") {
+                do { try await Task.sleep(for: .seconds(30)) }
+                catch is CancellationError { cancelled += 1 }
+                return "Late answer"
+            }
+            return "Answer \(calls.count)"
+        }
+        try await wait { await bot.offset == 41 }
+        let first = challenge(session)
+        stream.yield([update(40, first), update(41, "/start invalid"), update(42, first, chat: 3)])
+        try await wait { await bot.offset == 43 }
+        precondition(challenge(session) == first)
+        stream.yield([update(43, first, sender: 7), update(44, first), update(45, "Too soon", sender: 7)])
+        try await wait { await bot.offset == 46 }
+        precondition(session.phase == .confirm("@person7", 7) && calls.isEmpty)
+        session.reject()
+        let second = challenge(session)
+        precondition(second != first)
+        stream.yield([update(46, first, sender: 7), update(47, second), update(48, "Too soon")])
+        try await wait { await bot.offset == 49 }
+        let beforeApproval = await bot.sent
+        precondition(session.phase == .confirm("@person8", 8) && calls.isEmpty && beforeApproval.isEmpty)
+        session.approve()
+        try await wait { await bot.sent.count == 1 }
+        precondition(session.phase == .linked("@person8"))
+        stream.yield([update(49, "Other account", sender: 7), update(50, "First"), update(50, "Duplicate")])
+        try await wait { await bot.offset == 51 && session.turns.last?.complete == true && !session.working }
+        stream.yield([update(50, "Replay"), update(51, "Follow up")])
+        try await wait { session.turns.count == 2 && !session.working }
+        precondition(calls.count == 2 && calls[0] == "User: First" && calls[1].contains("Assistant: Answer 1"))
+        stream.yield([update(52, "wait")])
+        try await wait { calls.count == 3 }
+        stream.yield([update(53, "/stop"), update(54, "/last")])
+        try await wait { await bot.edits.count == 3 && cancelled == 1 && !session.working }
+        try await wait { await bot.sent.last == "Answer 2" }
+        let edits = await bot.edits
+        precondition(edits == ["Answer 1", "Answer 2", "Stopped."] && session.turns.last?.complete == false)
+        stream.yield([update(55, "/new"), update(56, "/last")])
+        try await wait { await bot.sent.last == "No answer yet." }
+        precondition(session.turns.isEmpty)
+        stream.yield([update(57, "wait")])
+        try await wait { calls.count == 4 }
+        precondition(calls.last == "User: wait")
+        session.disconnect()
+        try await wait { cancelled == 2 }
+        precondition(session.phase == .off && session.bot.isEmpty && session.turns.isEmpty && !session.working)
+        session.start(transport: nil, guides: true) { _ in "Practice answer" }
+        session.practice(BrowseGuide.tally.starter)
+        try await wait { session.turns.last?.complete == true }
+        precondition(session.phase == .practice && session.turns.last?.guide == .tally)
+        let finalEdits = await bot.edits
+        precondition(session.turns.last?.answer == "Practice answer" && finalEdits == edits)
+        session.disconnect()
+        let long = String(repeating: "a🙂", count: 3200)
+        let parts = TelegramSession.parts(long)
+        precondition(parts.joined() == long && parts.allSatisfy { (1...4096).contains($0.utf16.count) })
+        print("PASS Telegram backlog, pairing, rejection, replay, owner, follow-ups, stop, last, new, disconnect, practice and Unicode")
+    }
+}

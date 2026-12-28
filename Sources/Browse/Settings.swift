@@ -349,12 +349,15 @@ struct SettingsPanel: View {
         SearchEntry(.agent, "MCP tools", "Check browser tools and add servers to graff", keywords: "model context protocol mcp connectors tools stdio http figma"),
         SearchEntry(.agent, "Connected apps", "Let other apps use Browse with your permission", keywords: "mcp pair pairing codegraff codex claude bridge json permissions revoke"),
         SearchEntry(.agent, "Ask about selected text", "Right-click any selection to send it to graff", keywords: "selection passage context menu"),
+        SearchEntry(.agent, "Automatic agents", "Show agents and example tasks in new tabs and empty chats", keywords: "scout tally pip atlas echo muse sage patch characters avatars"),
         SearchEntry(.agent, "Task library", "Reusable prompt templates saved on this Mac", keywords: "prompts templates instructions"),
         SearchEntry(.agent, "Frontend previews", "Build a web page beside graff", keywords: "frontend website design prototype html css javascript code mobile preview"),
         SearchEntry(.agent, "NanoAttention", "Use local models from the CodeGraff Mac app", keywords: "on device local inference flint inkling qwen apple silicon download"),
         SearchEntry(.agent, "On-device dictation", "Dictate into Ask and chat with CodeGraff", keywords: "voice speech microphone mic nanoattention transcribe"),
         SearchEntry(.agent, "Keep a draft per tab", "Remember unsent graff drafts independently for each tab", keywords: "drafts tabs composer"),
         SearchEntry(.agent, "Continue in browser", "Access this conversation from another device", keywords: "remote mobile browser chat"),
+        SearchEntry(.agent, "Telegram", "Chat with Graff from your phone", keywords: "bot botfather pair messenger remote"),
+        SearchEntry(.agent, "Model billing", "Choose who pays for CodeGraff model requests", keywords: "organization organisation switch credit personal billing 402"),
         SearchEntry(.agent, "Other accounts", "Sign into Codex, Kimi, and other providers via graff login", keywords: "providers models api key login"),
 
         // Passwords

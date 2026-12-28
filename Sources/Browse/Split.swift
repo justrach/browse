@@ -88,8 +88,9 @@ extension Browser {
                          fraction: split?.fraction ?? 0.5)
         } else {
             guard active.id != tab.id else { return }
-            // An empty tab has nothing to put beside: the page just takes it.
-            guard !active.isBlank else { select(tab); return }
+            // Dropping a page onto an empty stage fills it. A new split can
+            // start with two empty panes, each with its own destination.
+            guard !active.isBlank || tab.isBlank else { select(tab); return }
             pair = Split(left: side == .left ? tab.id : active.id, right: side == .left ? active.id : tab.id)
         }
         withAnimation(Motion.glide) {
@@ -114,31 +115,16 @@ extension Browser {
         wakePair()
     }
 
-    /// ⌘D: the pair on screen goes back to one page; otherwise the tab in
-    /// front is split with the tab looked at before it. With no other page
-    /// to put beside it — one page open, or an empty tab in front — the
-    /// other side is an empty tab with the address field open, as a new tab
-    /// is: ⌘D used to only beep there, and read as broken.
+    /// ⌘D keeps the current tab on the left. A split owns its new right
+    /// pane, even when there is already a blank tab somewhere in the row.
     func toggleSplit() {
         if shownSplit != nil { unsplit(); return }
         guard let active else { NSSound.beep(); return }
         guard !active.isChat else { announce("Split View needs a web page"); return }
-        let others = tabs.filter { $0.id != active.id && !$0.isBlank && !$0.shy && !$0.isChat }
-        let last = others.max(by: { $0.touched < $1.touched })
-        if !active.isBlank, let last {
-            split(with: last)
-            return
-        }
-        guard let page = active.isBlank ? last : active else { NSSound.beep(); return }
-        if talkOnStage { leaveStage() }
-        if !active.isBlank { newTab(immediate: true) }
-        guard let empty = self.active, empty.id != page.id else { return }
-        let pair = Split(left: page.id, right: empty.id)
-        withAnimation(Motion.glide) {
-            split = pair
-            keepTogether(pair)
-        }
-        wakePair()
+        let blank = Tab(shy: active.shy)
+        adopt(blank)
+        open(blank, on: .right)
+        askFocus()
     }
 
     func unsplit() {

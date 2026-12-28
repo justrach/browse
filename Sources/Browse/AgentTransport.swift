@@ -322,6 +322,10 @@ final class AcpPipe: @unchecked Sendable {
     var onMessage: (@MainActor ([String: Any]) -> Void)?
     var onExit: (@MainActor (Int32, String) -> Void)?
 
+    func usesModelKey(_ key: String) -> Bool {
+        process.environment?["CODEGRAFF_API_KEY"] == key
+    }
+
     var isRunning: Bool {
         lock.lock()
         let ended = over

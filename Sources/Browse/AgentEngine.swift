@@ -330,12 +330,28 @@ final class AgentEngine {
         let imports: Bool
         let servers: [AgentMCPServer]
         let port: UInt16?
+        let billingRevision: Int?
+        let payer: String?
 
         @MainActor init(_ prefs: Preferences, backend: Agent.Backend) {
             path = prefs.agentPath
             imports = prefs.agentAllTools
             servers = backend == .graff ? prefs.agentMCPServers.filter(\.enabled) : []
             port = AgentTools.shared.listeningPort
+            billingRevision = backend == .graff ? ModelBilling.shared.revision : nil
+            payer = backend == .graff ? ModelBilling.shared.payer : nil
+        }
+
+        func sameTools(as other: Self) -> Bool {
+            path == other.path && imports == other.imports && servers == other.servers && port == other.port
+        }
+
+        /// Both cold starts and parked workers receive a model credential
+        /// only for Graff. Never put the credential in the pool's cache key.
+        @MainActor func environment(for program: URL, path: String?, model: String) throws -> [String: String] {
+            var env = Agent.environment(for: program, path: path, lean: !imports)
+            if billingRevision != nil { try ModelBilling.shared.apply(to: &env, model: model) }
+            return env
         }
 
         var canPrewarm: Bool { !imports && servers.isEmpty }
@@ -477,10 +493,11 @@ final class AgentEngine {
             if backend == .graff, !savedModel.isEmpty {
                 args += ["--model", savedModel]
             }
+            guard let environment = try? launch.environment(for: resolved.program, path: resolved.shellPath, model: savedModel) else { return }
             let pipe = AcpPipe(
                 program: resolved.program,
                 arguments: args,
-                environment: Agent.environment(for: resolved.program, path: resolved.shellPath, lean: !launch.imports),
+                environment: environment,
                 folder: Agent.folder
             )
             let worker = WarmWorker(backend: backend, pipe: pipe, program: resolved.program, launch: launch)

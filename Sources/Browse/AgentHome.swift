@@ -41,7 +41,13 @@ struct AgentHome: View {
             ScrollView {
                 VStack(spacing: 0) {
                     Spacer(minLength: compact ? 12 : 32)
-                    if !compact {
+                    if mode == .ask && agent.guidesEnabled {
+                        GuideStarters(wrapped: geo.size.width < 540, compact: compact) { prompt in
+                            agent.prepareDraft(prompt)
+                            browser.focusAgent()
+                        }
+                        .padding(.bottom, compact ? 12 : 18)
+                    } else if !compact {
                         BrandMark()
                             .frame(width: 44, height: 44)
                             .accessibilityHidden(true)
@@ -76,7 +82,7 @@ struct AgentHome: View {
                             .frame(maxWidth: Self.measure)
                             .padding(.bottom, 28)
                     } else if !compact {
-                        Text("Press . while reading to open graff beside the page.")
+                        Text("Press ⌘; while reading to open chat beside the page.")
                             .font(.system(size: 12))
                             .foregroundStyle(Palette.ink.opacity(0.65))
                             .padding(.bottom, 24)
@@ -601,6 +607,9 @@ struct AgentNotice: View {
                         Pill("Reconnect") { agent.reconnect() }
                     }
                 }
+            case .broken(let why) where agent.billingIssue:
+                words("Model billing", why)
+                AgentBillingActions(agent: agent)
             case .broken(let why):
                 words("graff stopped", why)
                 HStack(spacing: 6) {
