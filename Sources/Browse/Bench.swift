@@ -639,6 +639,7 @@ final class Bench {
                     "phase": browser.agent.phase.words,
                     "taskState": browser.agent.taskState.words,
                     "billingIssue": browser.agent.billingIssue,
+                    "chatGPTLimit": browser.agent.entries.last?.text == ChatGPTSharingLimit.message,
                     "guide": browser.agent.activeGuide?.rawValue ?? "",
                     "signInTarget": browser.agent.taskState.signIn?.rawValue ?? "",
                     "signingIn": browser.agent.chatGPTLogin != nil,
@@ -650,7 +651,6 @@ final class Bench {
                     "mentionedTabs": browser.agent.mentionedTabs.count,
                     "mentionedHistory": browser.agent.mentionedHistory.count,
                     "chatID": browser.agent.chatID?.uuidString ?? "",
-                    "waitingForTab": browser.agent.waitingForTab,
                     "passage": browser.agent.passage.map { ["text": $0.text, "title": $0.title, "url": $0.url.absoluteString] } ?? [:],
                     "openPages": AgentTools.shared.openPages.map { ["id": $0.id, "title": $0.title, "url": $0.url.absoluteString] },
                     "activePageID": AgentTools.shared.activePageID ?? "",
@@ -1130,6 +1130,7 @@ final class Bench {
             case "send":
                 browser.agent.send(page: browser.agent.withPage && !browser.agentFull ? browser.active : nil,
                                    frontend: browser.agent.requestsPage)
+            case "stop": browser.agent.stop()
             case "pin": browser.agent.pin(request["on"] as? Bool == true ? browser.active : nil)
             case "attachments":
                 guard let tab = find(request, in: browser) else { answer(missing(request)); return }

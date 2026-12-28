@@ -354,6 +354,7 @@ struct SettingsPanel: View {
         SearchEntry(.agent, "Frontend previews", "Build a web page beside graff", keywords: "frontend website design prototype html css javascript code mobile preview"),
         SearchEntry(.agent, "NanoAttention", "Use local models from the CodeGraff Mac app", keywords: "on device local inference flint inkling qwen apple silicon download"),
         SearchEntry(.agent, "On-device dictation", "Dictate into Ask and chat with CodeGraff", keywords: "voice speech microphone mic nanoattention transcribe"),
+        SearchEntry(.agent, "Keep a conversation per tab", "Run independent chats beside different pages", keywords: "parallel tasks separate sidebar chats tabs"),
         SearchEntry(.agent, "Keep a draft per tab", "Remember unsent graff drafts independently for each tab", keywords: "drafts tabs composer"),
         SearchEntry(.agent, "Continue in browser", "Access this conversation from another device", keywords: "remote mobile browser chat"),
         SearchEntry(.agent, "Telegram", "Chat with Graff from your phone", keywords: "bot botfather pair messenger remote"),

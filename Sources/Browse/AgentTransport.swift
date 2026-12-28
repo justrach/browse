@@ -27,7 +27,7 @@ extension Agent {
         // graff's own, not every MCP server the user's other apps name. Those
         // come up with every graff — a node REPL, code indexes — and took a
         // chat from ~40 MB to ~200 MB (25 Sep 2026). graff reads Search's
-        // config (AgentTools.own) in place of its own, and leaves Claude's,
+        // config (specialized per worker at launch) in place of its own, and leaves Claude's,
         // Cursor's and Codex's alone (GRAFF_NO_PLUGINS; honoured before MCP
         // starts from the graff after justrach/codegraff 0.0.302.4).
         if lean {
@@ -302,12 +302,45 @@ extension Agent {
     }
 }
 
+@MainActor
+extension AcpPipe {
+    /// Only browser agents get a route. The local model bridge also uses
+    /// this transport, but must never acquire browser tools.
+    convenience init(agent program: URL, arguments: [String], environment: [String: String], folder: URL) {
+        let tools = Tools()
+        let scoped = AgentTools.shared.register(tools, environment: environment)
+        self.init(program: program, arguments: arguments, environment: scoped, folder: folder, tools: tools)
+    }
+}
+
+@MainActor
+extension AcpPipe.Tools {
+    var agent: Agent? {
+        get { ownerID.flatMap { AgentTools.shared.agent(for: $0) } }
+        set { ownerID = newValue?.toolOwnerID }
+    }
+
+    var acpServers: [[String: Any]] { AgentTools.shared.acpServers(token: token) }
+}
+
 /// graff itself: one process, one JSON-RPC message a line each way.
 ///
 /// Reading happens off the main thread and each whole line is handed over
 /// on it; writing goes through a queue of its own, so a long page never
 /// holds the window up waiting for graff to take it in.
 final class AcpPipe: @unchecked Sendable {
+    /// The worker owns its bearer for the lifetime of this process. A
+    /// prewarmed or parked worker is unbound until a chat checks it out.
+    final class Tools {
+        let token = UUID().uuidString + UUID().uuidString
+        @MainActor var ownerID: String?
+        var configuration: URL?
+
+        deinit {
+            if let configuration { _ = unlink(configuration.path) }
+        }
+    }
+    let tools: Tools
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
@@ -338,7 +371,8 @@ final class AcpPipe: @unchecked Sendable {
     /// prompts stay fast and pasted images never hit a false pipe limit.
     static let longest = 16 * 1024 * 1024
 
-    init(program: URL, arguments: [String], environment: [String: String], folder: URL) {
+    init(program: URL, arguments: [String], environment: [String: String], folder: URL, tools: Tools = Tools()) {
+        self.tools = tools
         process.executableURL = program
         process.arguments = arguments
         process.environment = environment

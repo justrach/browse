@@ -73,9 +73,7 @@ struct AgentColumn: View {
         let trailingGap: CGFloat = full ? 0 : Split.gap
         let cardWidth: CGFloat? = full || stacked ? nil : max(200, prefs.agentWidth - leadingGap - trailingGap)
         VStack(spacing: 0) {
-            if agent.waitingForTab && (agent.ownsChatTab || browser.conversationOwner?.isChat == true) {
-                waitingConversation
-            } else if agent.writeMode {
+            if agent.writeMode {
                 if full || !fullHeight { head() }
                 NanoWritePage(browser: browser, agent: agent, full: full) {
                     withAnimation(Motion.quick) { agent.writeMode = false }
@@ -207,7 +205,8 @@ struct AgentColumn: View {
             visualExpanded = false
             if full, browser.chatSource != nil { browser.closePeek() }
         }
-        .onAppear {
+        .onChange(of: columnVisible, initial: true) { _, visible in
+            guard visible, browser.isSelectedAgent(agent) else { return }
             agent.wake()
             focusInput()
         }
@@ -252,10 +251,11 @@ struct AgentColumn: View {
     }
 
     private func focusInput() {
-        guard browser.takeAgentFocus() else { return }
+        guard columnVisible, browser.isSelectedAgent(agent), browser.takeAgentFocus() else { return }
         let request = browser.agentFocusRequest
         DispatchQueue.main.async {
-            guard browser.consulting, !browser.editing, browser.agentFocusRequest == request else { return }
+            guard browser.consulting, !browser.editing, browser.isSelectedAgent(agent),
+                  browser.agentFocusRequest == request else { return }
             typing = true
         }
     }
@@ -279,24 +279,6 @@ struct AgentColumn: View {
                     )
                     AgentMCPWarning { showingMCP = true }
                     if showPages { AgentPagesView() }
-                    if agent.waitingForTab {
-                        HStack(spacing: 8) {
-                            Text(agent.browserChat.on ? "Browser chat is connected" : "Waiting for the other chat")
-                                .foregroundStyle(Palette.muted)
-                            Spacer(minLength: 0)
-                            if let owner = browser.tabs.first(where: { $0.id == agent.chatTab }) {
-                                Button("Return to tab") { browser.select(owner) }
-                                    .help(owner.label)
-                            } else {
-                                Button("Use shared chat") { prefs.agentTabChats = false }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Palette.accent)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .padding(.vertical, 6)
-                        .help("This tab’s chat will appear when the other conversation is free. Your draft stays here.")
-                    }
                 }
                 .padding(.horizontal, full ? 20 : 18)
             )
@@ -332,82 +314,6 @@ struct AgentColumn: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// Only the running turn owns the live agent. Show the selected tab's
-    /// saved messages and let the user keep drafting until the turn ends.
-    private var waitingConversation: some View {
-        let tab = browser.conversationOwner
-        let chat = tab?.chatID.flatMap { id in browser.chats.all.first { $0.id == id } }
-        let owner = browser.tabs.first { $0.id == agent.chatTab }
-        let page = browser.tabs.filter { !$0.isChat }.max { $0.touched < $1.touched }
-        return VStack(spacing: 14) {
-            HStack {
-                Label(tab?.isChat == true ? (tab?.label ?? "New Chat") : "Chat", systemImage: "bubble.left")
-                    .font(.headline).lineLimit(1)
-                Spacer()
-                Button {
-                    if full, let tab, tab.isChat { browser.close(tab) } else { browser.toggleAgent() }
-                } label: { Image(systemName: "xmark").frame(width: 24, height: 24) }
-                .buttonStyle(.plain).help("Close")
-            }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    ForEach(Turn.split(chat?.entries ?? [])) { turn in
-                        if let question = turn.you {
-                            Text(verbatim: question.text)
-                                .padding(.horizontal, 14).padding(.vertical, 9)
-                                .background(Palette.wash, in: RoundedRectangle(cornerRadius: 18))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                        }
-                        ForEach(turn.answer) { reply in
-                            if reply.kind == .reply {
-                                Text(verbatim: reply.previewHTML == nil ? reply.text : "Design preview")
-                                    .textSelection(.enabled).lineSpacing(4)
-                            }
-                        }
-                    }
-                }
-                .font(.system(size: 15))
-            }
-            .defaultScrollAnchor(.bottom)
-            HStack(spacing: 10) {
-                Image(systemName: "bubble.left.and.bubble.right")
-                Text("Another chat is still active. You can send when it finishes.")
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                if let source = owner ?? (agent.chatTab == nil ? page : nil) {
-                    Button("Return to chat") {
-                        browser.select(source)
-                        if !source.isChat { browser.takeStage() }
-                    }
-                    .help(source.label)
-                }
-            }
-            .font(.callout).foregroundStyle(Palette.muted)
-            if agent.composer.editingQueueID == nil, agent.draftTab == (tab?.isChat == true ? tab?.id : nil) {
-                WaitingDraft(agent: agent, composer: agent.composer)
-                    .id(tab?.id)
-            }
-        }
-        .frame(maxWidth: 828)
-        .padding(full ? 22 : 14)
-    }
-
-    private struct WaitingDraft: View {
-        let agent: Agent
-        @ObservedObject var composer: ComposerBuffer
-
-        var body: some View {
-            TextField("Draft for this tab…", text: Binding(
-                get: { composer.text }, set: { agent.syncDraftFromEditor($0) }
-            ), axis: .vertical)
-            .textFieldStyle(.plain)
-            .font(.system(size: 15))
-            .lineLimit(3...8)
-            .padding(14)
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Palette.muted.opacity(0.45)))
-        }
-    }
-
     // MARK: - the head
 
     private func head(available: CGFloat = 0) -> some View {
@@ -441,7 +347,6 @@ struct AgentColumn: View {
                         if available >= AgentPageWorkspaceLayout.minimumWidth { AgentPageToggle(pinned: $pinAgentPages) }
                     } else if full {
                         AgentHistoryButton(browser: browser, agent: agent, focus: browser.focusAgent)
-                            .disabled(agent.waitingForTab)
                     }
                     Door(icon: "square.and.pencil", help: full ? "New chat tab" : "New task beside this page") {
                         browser.newChatTab()
@@ -508,7 +413,6 @@ struct AgentColumn: View {
                 }
             }
             Button("Recent conversations…") { showingHistory = true }
-                .disabled(agent.waitingForTab)
             Button("New chat tab") { browser.newChatTab() }
             Divider()
             conversationOptions
@@ -559,10 +463,10 @@ struct AgentColumn: View {
         }
         if prefs.agentFrontends, agent.frontend == nil {
             Button("Build a frontend") { browser.showFrontend() }
-                .disabled(agent.waitingForTab || agent.asking != nil || agent.composer.editingQueueID != nil || agent.comparison != nil)
+                .disabled(agent.asking != nil || agent.composer.editingQueueID != nil || agent.comparison != nil)
         }
         Button("Compare tabs…") { agent.choosingComparison = true }
-            .disabled(agent.waitingForTab || agent.asking != nil || agent.composer.editingQueueID != nil)
+            .disabled(agent.asking != nil || agent.composer.editingQueueID != nil)
         if AgentTools.harnessAvailable {
             Divider()
             Text("CodeGraff app detected")
@@ -705,7 +609,7 @@ struct AgentColumn: View {
                                                 }
                                             } : nil,
                                             onEditPrompt: { prompt in
-                                                guard !agent.waitingForTab, agent.asking == nil,
+                                                guard agent.asking == nil,
                                                       agent.composer.editingQueueID == nil else {
                                                     browser.announce("Finish the current request before editing a prompt")
                                                     return
@@ -2233,7 +2137,7 @@ struct EntryRow: View, Equatable {
         case .plan:
             TodoCard(items: entry.todo ?? [], expanded: live)
         case .note:
-            Text(entry.text)
+            Text(ChatGPTSharingLimit.matches(entry.text) ? ChatGPTSharingLimit.message : entry.text)
                 .font(.system(size: 11.5))
                 .foregroundStyle(Palette.muted)
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -2406,7 +2310,7 @@ struct AgentPage: View {
                 Switch(on: $prefs.agentFrontends)
             }
             Rule()
-            Line("Keep a conversation per tab", "Switch tabs to pick up each chat and its draft. Pinned chats stay in view. Active work finishes before switching. Chats still appear in history") {
+            Line("Keep a conversation per tab", "Give each web page its own sidebar chat and draft. Tasks keep running when you switch tabs. Chat tabs always run independently") {
                 Switch(on: $prefs.agentTabChats)
             }
             if !prefs.agentTabChats {

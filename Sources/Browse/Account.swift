@@ -159,7 +159,7 @@ final class CodegraffAccount: ObservableObject {
         let key = CodegraffAccount.key()
         cancel()
         if let browser = AgentTools.shared.browser {
-            if browser.agentLoaded { browser.agent.browserChat.switchOn(false) }
+            for session in browser.loadedAgents { session.browserChat.switchOn(false) }
             if !ModelBilling.shared.hasSelection { browser.prefs.usesAgent = false }
         }
         Sync.shared.switchOff()

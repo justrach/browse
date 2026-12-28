@@ -254,6 +254,7 @@ private struct ChatRow: View {
     var selected = false
     let open: () -> Void
     @State private var hovering = false
+    @State private var activity = ChatActivity.idle
 
     private static let previewLimit = 128
     private static var previewCache: [String: AttributedString] = [:]
@@ -282,7 +283,8 @@ private struct ChatRow: View {
         Button(action: open) {
             HStack(alignment: .top, spacing: 8) {
                 Group {
-                    if chat.isUnread && !chat.isPinned { UnreadMark() }
+                    if activity != .idle { activity }
+                    else if chat.isUnread && !chat.isPinned { UnreadMark() }
                     else { Image(systemName: chat.isPinned ? "pin.fill" : "bubble.left") }
                 }
                 .font(.system(size: 12))
@@ -326,7 +328,9 @@ private struct ChatRow: View {
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(chat.title)
+        .chatActivity(of: AgentTools.shared.browser?.loadedAgent(for: chat), into: $activity)
+        .accessibilityValue(activity.label)
+        .help(activity == .idle ? chat.title : "\(chat.title) — \(activity.label)")
     }
 
     private var timestamp: some View {

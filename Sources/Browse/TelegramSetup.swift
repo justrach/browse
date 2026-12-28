@@ -152,7 +152,7 @@ struct TelegramSetup: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                    detail("Your plan or credits apply. Tabs, files and other chats stay private.")
+                    detail("Your plan or credits apply. Gmail summaries require approval on this Mac each time.")
                 }
                 Spacer()
                 Button("Try without a bot") {
@@ -224,7 +224,8 @@ struct TelegramSetup: View {
                                     }
                                     if turn.answer.isEmpty {
                                         ProgressView().controlSize(.small)
-                                        detail((turn.guide?.name ?? "Graff") + " is working…")
+                                        detail(chat.awaitingApproval ? "Waiting for approval on this Mac…" :
+                                               (turn.guide?.name ?? "Graff") + " is working…")
                                     } else {
                                         Text(verbatim: turn.answer).textSelection(.enabled).lineSpacing(2)
                                     }
@@ -257,7 +258,8 @@ struct TelegramSetup: View {
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(Palette.hairline))
                 if draft.utf16.count > 4096 { detail("Shorten your message to 4,096 characters.") }
             } else {
-                detail("Keep Browse running. Disconnecting clears this conversation on the Mac.")
+                detail("Send /inbox with Gmail open in Browse. Approve each summary on this Mac.")
+                detail("Done keeps Telegram connected while Browse runs. Disconnect clears this chat on the Mac.")
             }
         }
     }
@@ -285,7 +287,10 @@ struct TelegramSetup: View {
     private func start(_ api: TelegramTransport?) {
         guard prefs.usesAgent else { return }
         error = nil
-        chat.start(transport: api, guides: prefs.agentGuides) { [prefs] prompt in
+        chat.start(transport: api, guides: prefs.agentGuides, inbox: { [prefs, weak chat] in
+            guard let chat else { throw CancellationError() }
+            return try await TelegramMailbox.summarize(prefs: prefs, session: chat)
+        }) { [prefs] prompt in
             guard prefs.usesAgent, let command = await Agent.locate(custom: prefs.agentPath), prefs.usesAgent
             else { throw CocoaError(.executableNotLoadable) }
             try Task.checkCancellation()

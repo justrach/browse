@@ -57,7 +57,15 @@ private actor Bot: TelegramTransport {
         let session = TelegramSession(), bot = Bot()
         let stream = bot.inbox.continuation
         var calls = [String](), cancelled = 0
-        session.start(transport: bot, guides: false) { prompt in
+        var approvals = 0
+        session.start(transport: bot, guides: false, inbox: {
+            approvals += 1
+            precondition(session.awaitingApproval)
+            if approvals == 1 { throw TelegramSession.InboxFailure.declined }
+            if approvals == 4 { try await Task.sleep(for: .seconds(30)) }
+            await session.inboxApproved()
+            return "Private summary \(approvals)"
+        }) { prompt in
             calls.append(prompt)
             if prompt.hasSuffix("wait") {
                 do { try await Task.sleep(for: .seconds(30)) }
@@ -99,7 +107,26 @@ private actor Bot: TelegramTransport {
         stream.yield([update(55, "/new"), update(56, "/last")])
         try await wait { await bot.sent.last == "No answer yet." }
         precondition(session.turns.isEmpty)
-        stream.yield([update(57, "wait")])
+        stream.yield([update(57, "/inbox", sender: 9), update(58, "/inbox")])
+        try await wait { session.turns.count == 1 && !session.working }
+        precondition(approvals == 1 && session.turns.last?.answer == TelegramSession.InboxFailure.declined.message)
+        stream.yield([update(59, "can we go thru the the new mails that i have on my email?")])
+        try await wait { approvals == 2 && !session.working }
+        precondition(session.turns.last?.answer == "Private summary 2")
+        stream.yield([update(60, "/last")])
+        try await wait { await bot.sent.last?.contains("fresh summary") == true }
+        stream.yield([update(61, "/gmail")])
+        try await wait { approvals == 3 && !session.working }
+        precondition(session.turns.last?.answer == "Private summary 3")
+        stream.yield([update(62, "/inbox")])
+        try await wait { approvals == 4 && session.awaitingApproval }
+        stream.yield([update(63, "/stop")])
+        try await wait { await bot.edits.last == "Stopped." && !session.working }
+        precondition(!session.awaitingApproval && calls.count == 3)
+        let beforePractice = await bot.edits
+        precondition(beforePractice.filter { $0.contains("Private summary") }.count == 2)
+        print("PASS Inbox owner, fresh approvals, rejection, cancellation and no replay")
+        stream.yield([update(64, "wait")])
         try await wait { calls.count == 4 }
         precondition(calls.last == "User: wait")
         session.disconnect()
@@ -110,7 +137,7 @@ private actor Bot: TelegramTransport {
         try await wait { session.turns.last?.complete == true }
         precondition(session.phase == .practice && session.turns.last?.guide == .tally)
         let finalEdits = await bot.edits
-        precondition(session.turns.last?.answer == "Practice answer" && finalEdits == edits)
+        precondition(session.turns.last?.answer == "Practice answer" && finalEdits == beforePractice)
         session.disconnect()
         let long = String(repeating: "a🙂", count: 3200)
         let parts = TelegramSession.parts(long)

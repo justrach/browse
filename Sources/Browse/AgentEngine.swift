@@ -330,14 +330,16 @@ final class AgentEngine {
         let imports: Bool
         let servers: [AgentMCPServer]
         let port: UInt16?
+        let requestedModel: String
         let billingRevision: Int?
         let payer: String?
 
-        @MainActor init(_ prefs: Preferences, backend: Agent.Backend) {
+        @MainActor init(_ prefs: Preferences, backend: Agent.Backend, model: String? = nil) {
             path = prefs.agentPath
             imports = prefs.agentAllTools
             servers = backend == .graff ? prefs.agentMCPServers.filter(\.enabled) : []
             port = AgentTools.shared.listeningPort
+            requestedModel = backend == .graff ? (model ?? prefs.agentModel) : ""
             billingRevision = backend == .graff ? ModelBilling.shared.revision : nil
             payer = backend == .graff ? ModelBilling.shared.payer : nil
         }
@@ -432,9 +434,9 @@ final class AgentEngine {
 
     /// Immediately checks out a warm, alive worker for `backend` if one is
     /// parked in the pool (0 ms warm time!).
-    func checkout(_ backend: Agent.Backend, for conversation: UUID?, prefs: Preferences) -> WarmWorker? {
+    func checkout(_ backend: Agent.Backend, for conversation: UUID?, prefs: Preferences, model: String? = nil) -> WarmWorker? {
         guard let worker = pool[backend] else { return nil }
-        guard worker.launch == Launch(prefs, backend: backend) else {
+        guard worker.launch == Launch(prefs, backend: backend, model: model) else {
             shutdown(backend: backend)
             return nil
         }
@@ -443,6 +445,14 @@ final class AgentEngine {
             return nil
         }
         if worker.ready {
+            // A parked process may have changed models since launch. A
+            // held prompt can be sent as soon as the worker is adopted,
+            // before the next catalog refresh has a chance to correct it.
+            let requested = worker.launch.requestedModel
+            if !requested.isEmpty, let model = worker.model, model.id != requested, model.acpValue != requested {
+                shutdown(backend: backend)
+                return nil
+            }
             pool.removeValue(forKey: backend)
             // A parked session can already contain prompts from another tab.
             // Only a fresh prewarm is interchangeable between conversations.
@@ -474,9 +484,6 @@ final class AgentEngine {
             return
         }
         let custom = prefs.agentPath
-        let savedModel = prefs.agentModel(for: backend.rawValue)
-        let savedEffort = prefs.agentEffort
-
         Task { [weak self] in
             guard let self, prefs.usesAgent else { return }
             if !(await AgentTools.shared.start()) {
@@ -489,13 +496,15 @@ final class AgentEngine {
             if let existing = self.pool[backend], existing.isAlive { return }
             if backend == .graff { Agent.leaveKuriOut() }
 
+            let savedModel = prefs.agentModel(for: backend.rawValue)
+            let savedEffort = prefs.agentEffort
             var args = backend.acpArguments
             if backend == .graff, !savedModel.isEmpty {
                 args += ["--model", savedModel]
             }
             guard let environment = try? launch.environment(for: resolved.program, path: resolved.shellPath, model: savedModel) else { return }
             let pipe = AcpPipe(
-                program: resolved.program,
+                agent: resolved.program,
                 arguments: args,
                 environment: environment,
                 folder: Agent.folder
@@ -566,7 +575,7 @@ final class AgentEngine {
                     worker.finishWaiters(false)
                     return
                 }
-                sendCall("session/new", ["cwd": Agent.folder.path, "mcpServers": AgentTools.shared.acpServers]) { [weak self, weak worker] sesRes in
+                sendCall("session/new", ["cwd": Agent.folder.path, "mcpServers": pipe.tools.acpServers]) { [weak self, weak worker] sesRes in
                     guard let self, let worker, !worker.failed else { return }
                     guard case .success(let value) = sesRes,
                           let id = (value as? [String: Any])?["sessionId"] as? String

@@ -3,7 +3,12 @@ import WebKit
 
 private extension Browser {
     func cleanupSuggestions() -> [TabCleanup.Suggestion]? {
-        guard active != nil, let protected = agentLoaded ? agent.tabsProtectedFromCleanup : [] else { return nil }
+        guard active != nil else { return nil }
+        var protected = Set<Tab.ID>()
+        for session in loadedAgents {
+            guard let inUse = session.tabsProtectedFromCleanup else { return nil }
+            protected.formUnion(inUse)
+        }
         let openers = Set(tabs.compactMap(\.opener))
         let pages = tabs.compactMap { tab -> TabCleanup.Page? in
             guard !tab.shy, !tab.bench, !tab.popup, tab.opener == nil, tab.held == nil,

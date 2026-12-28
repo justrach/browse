@@ -21,6 +21,8 @@ From Safari, use Safari's File › Export Browsing Data to File… and choose th
 
 Telegram is off until you pair a dedicated bot. Browse contacts the Telegram Bot API directly from your Mac. It skips messages queued before setup and ignores groups, forwarded messages and other senders. After you approve a private chat, Browse sends its text and up to four prior exchanges to the selected Graff provider. Provider-hosted web search depends on your model. Telegram receives status messages and answers. The local test uses Graff without contacting Telegram.
 
+For a Gmail summary, send `/inbox` or ask about new mail. Browse asks on the Mac every time. Choose an open Gmail inbox and click **Approve Once** within two minutes. Only then does Browse read up to ten visible unread rows from that regular tab. It sends the sender, subject, preview and time to the selected Graff model for a single summary. It skips private tabs, leaves messages unopened and disables web search for this request. The summary goes to the paired Telegram chat. Browse leaves inbox turns out of follow-ups and prevents replay through `/last`. Use `/stop` to cancel a pending request.
+
 Browse keeps the bot token, pairing and up to eight recent turns in memory. Use `/new` to clear that conversation in Browse. Disconnecting, turning off the agent or quitting Browse also drops the token and pairing. These steps leave the messages in Telegram and any records kept by Graff or the provider. If a token is exposed, revoke it in BotFather.
 
 ## Model billing

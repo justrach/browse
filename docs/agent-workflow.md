@@ -4,6 +4,10 @@
 
 Turn on **Settings › Agent › Automatic agents** with a graff model selected. Open a new tab, a new chat or an empty task sidebar to see the eight agents. Hover over one to see what it does. Click to prepare a draft, edit it and press Return when ready. You can also type your own request directly. Browse chooses the agent from the text you send.
 
+## Run two tasks at once
+
+Choose **New chat tab** from the task title menu and start a second task while the first runs. Click either tab to see its progress. **Stop** affects only that conversation. A follow-up in the same conversation waits for its turn. For independent sidebars on web pages, turn on **Settings › Agent › Keep a conversation per tab**.
+
 ## Beside a page
 
 Press **⌘;** to open chat beside a page. With tabs across the top, the left sidebar button moves your tabs and the right one opens or closes chat. Press **.** while reading to focus the chat. Periods in forms and text fields still work as punctuation.
@@ -22,7 +26,7 @@ Open the task title menu and choose **Expand full view** for a longer conversati
 
 When graff needs your input, **Answer** focuses the reply box. Approval buttons stay with the request. **Continue** prepares a follow-up without sending it. A failed turn offers **Reconnect**. After a completed answer, type directly in the reply box.
 
-Expand **Agent pages** to see pages graff currently has open. Choose a row to open a copy in your tabs, with the browser's sign-ins. Updates to this list never switch tabs or take keyboard focus. Sources that were only read and immediately closed remain in the activity and source links instead. Starting or switching conversations clears the previous conversation's open agent pages; reconnecting preserves them.
+Expand **Agent pages** to see pages graff currently has open. Choose a row to open a copy in your tabs, with the browser's sign-ins. Updates to this list never switch tabs or take keyboard focus. Sources that were only read and immediately closed remain in the activity and source links instead. Switching chat tabs shows the selected conversation’s agent pages. Return to a running tab to follow its progress.
 
 While a run is working, sending a follow-up adds it to the queue. **Stop** pauses that queue. Sending another message or choosing **Send now** is a deliberate continuation.
 

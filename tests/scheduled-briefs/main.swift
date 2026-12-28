@@ -90,6 +90,18 @@ struct Agent {
         let message = "private message --yolo @[image.png]\n\nAttached images (local files):\n- /tmp/example.png"
         let reply = try await command.telegram(mock, prompt: message, model: "provider/model", effort: "high")
         precondition(reply == "Final answer")
+        let summary = try await command.telegram(mock, prompt: #"[{"subject":"private message"}]"#,
+                                                 model: "provider/model", effort: "high", inbox: true)
+        precondition(summary == "Final answer")
+        precondition(ChatGPTSharingLimit.matches("out of credits", data: ["detail": [
+            "provider": "openai", "code": "subscription_sharing_v2_usage_limit_exceeded"]]))
+        precondition(!ChatGPTSharingLimit.matches("insufficient_quota"))
+        precondition(!ChatGPTSharingLimit.matches("CodeGraff is out of credits"))
+        do {
+            _ = try await command.telegram(mock, prompt: "quota", model: "provider/model", effort: "high")
+            fatalError("Missed subscription limit")
+        } catch is ChatGPTSharingLimit {}
+        print("PASS Gmail summary has no search tools, and ChatGPT sharing limits are distinct from credit errors")
         for problem in ["failure", "partial"] {
             do {
                 _ = try await command.telegram(mock, prompt: problem, model: "provider/model", effort: "high")

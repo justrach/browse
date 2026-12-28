@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp/}browse-briefs.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 swiftc -swift-version 5 -parse-as-library Sources/Browse/AgentTasks.swift Sources/Browse/BrowseGuide.swift Sources/Browse/Chats.swift \
-    Sources/Browse/BriefCommand.swift Sources/Browse/ScheduledBriefs.swift tests/scheduled-briefs/main.swift -o "$SCRATCH/check"
+    Sources/Browse/AgentSignIn.swift Sources/Browse/BriefCommand.swift Sources/Browse/ScheduledBriefs.swift tests/scheduled-briefs/main.swift -o "$SCRATCH/check"
 cat > "$SCRATCH/mock" <<'MOCK'
 #!/bin/sh
 set -eu
@@ -27,24 +27,35 @@ case " $* " in *' --max-tool-calls 0 '*) ;; *) exit 1;; esac
 case " $* " in *' --no-resume '*) ;; *) exit 1;; esac
 case " $* " in *' --json '*)
     exec python3 -c '
-import json, sys
+import json, os, sys
 args = sys.argv[1:]
 assert "--lean" in args and "-p" not in args and "--yolo" not in args
 assert args[args.index("--model") + 1] == "provider/model"
 assert not any("private message" in arg for arg in args)
 settings = json.load(open(".harness/settings.json"))
 assert settings["effort"] == "high" and settings["fallback_providers"] == []
+inbox = "unread Gmail" in args[args.index("--system-prompt") + 1]
+if inbox:
+    assert os.environ["GRAFF_CODEX_WEB_SEARCH"] == os.environ["GRAFF_XAI_WEB_SEARCH"] == "0"
+    last = {"action": "websearch.use", "resource": "*", "effect": "deny"}
+else:
+    last = {"action": "tool.use", "resource": "web_search", "effect": "allow"}
 assert settings["policies"] == [
     {"action": action, "resource": "*", "effect": "deny"}
     for action in ("tool.use", "mcp.use", "skill.use", "plugin.use")
-] + [{"action": "tool.use", "resource": "web_search", "effect": "allow"}]
+] + [last]
 request = json.load(sys.stdin)
 assert request["type"] == "user" and set(request) == {"type", "text"}
 prompt = request["text"]
 assert "@[" not in prompt and "\n\nattached images" not in prompt.lower()
 print(json.dumps({"type":"text", "text":"draft"}))
 print(json.dumps({"type":"thinking", "text":"progress"}))
-if prompt == "failure":
+if inbox:
+    assert json.loads(prompt) == [{"subject": "private message"}]
+elif prompt == "quota":
+    print(json.dumps({"type":"error", "message":"insufficient_quota subscription_sharing_usage_limit_exceeded"}))
+    sys.exit(1)
+elif prompt == "failure":
     print(json.dumps({"type":"error", "message":"sensitive details"}))
 elif prompt != "partial":
     assert prompt.startswith("private message ") and "--yolo" in prompt

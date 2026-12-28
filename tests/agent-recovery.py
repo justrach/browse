@@ -25,12 +25,16 @@ def mock_agent():
     picker = log.with_suffix(".picker")
     tier = "default"
     question = None
+    cancellable = None
     session = None
     for line in sys.stdin:
         request = json.loads(line)
+        method = request.get("method")
+        if method in ("session/new", "session/load"):
+            # Associate each worker's advertised tools with its synthetic session.
+            request["mockSession"] = request["params"].get("sessionId", "test-" + uuid.uuid4().hex)
         with log.open("a") as output:
             output.write(json.dumps({**request, "payer": payer} if billing else request) + "\n")
-        method = request.get("method")
         result = {}
         if picker.exists() and picker.read_text() == method:
             deadline = time.monotonic() + 10
@@ -53,7 +57,7 @@ def mock_agent():
                     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {
                         "code": -32001, "message": "Authentication required — graff login"}}), flush=True)
                     continue
-            session = request["params"].get("sessionId", "test-" + uuid.uuid4().hex)
+            session = request["mockSession"]
             result = {"sessionId": session, "configOptions": [{
                 "id": "thought_level", "category": "thought_level", "type": "select",
                 "currentValue": "medium", "options": [{"value": "medium", "name": "Medium"}]}]}
@@ -90,6 +94,11 @@ def mock_agent():
                 question = request["id"]
                 update({"sessionUpdate": "gui_ask_user", "question": "Which source should I use?", "input": {"options": ["First", "Second"]}})
                 continue
+            if words == "SHARING LIMIT":
+                error = {"code": -32603, "message": "OpenAI is out of credits or billing allowance. "
+                         "(insufficient_quota subscription_sharing_usage_limit_exceeded)"}
+                print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": error}), flush=True)
+                continue
             if words == "FAILED":
                 print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32001, "message": "Test connection interrupted"}}), flush=True)
                 continue
@@ -110,6 +119,16 @@ def mock_agent():
                 sys.exit(2)
             if words == "FORGET":
                 log.with_suffix(".forget").touch()
+            if words in ("FIRST STREAM", "SECOND STREAM"):
+                update({"sessionUpdate": "agent_message_chunk", "content": {
+                    "type": "text", "text": "First stream" if words == "FIRST STREAM" else "Second stream"}})
+                if words == "SECOND STREAM":
+                    cancellable = request["id"]
+                    continue
+                deadline = time.monotonic() + 45
+                while not log.with_suffix(".release").exists():
+                    assert time.monotonic() < deadline, "First stream was never released"
+                    time.sleep(0.025)
             if words == "WAIT FOR TAB":
                 log.with_suffix(".waiting").touch()
                 deadline = time.monotonic() + 10
@@ -165,6 +184,8 @@ def mock_agent():
                     if form == "both":
                         update(result)
                 chunks = ("The new guide is ready." if more else "The guides are ready.",)
+            elif words == "FIRST STREAM":
+                chunks = (" complete.",)
             elif words.startswith("Which plan is listed at http://127.0.0.1:"):
                 link = words.split()[-1]
                 source = link.rsplit("/", 1)[0] + "/a#:~:text=Amber%20plan"
@@ -176,6 +197,10 @@ def mock_agent():
             if words == "Make another guide":
                 update({"sessionUpdate": "plan", "entries": [{"content": "Save guide", "status": "completed"}]})
             result = {"stopReason": "end_turn"}
+        elif method == "session/cancel" and cancellable is not None:
+            assert request["params"]["sessionId"] == session
+            print(json.dumps({"jsonrpc": "2.0", "id": cancellable, "result": {"stopReason": "cancelled"}}), flush=True)
+            cancellable = None
         elif method == "session/answer" and question is not None:
             print(json.dumps({"jsonrpc": "2.0", "id": question, "result": {"stopReason": "end_turn"}}), flush=True)
             question = None
@@ -186,6 +211,26 @@ def mock_agent():
                 reply = {"jsonrpc": "2.0", "id": request["id"], "error": {
                     "code": -32602, "message": "Session not found"}}
             print(json.dumps(reply), flush=True)
+
+
+def call_tool(config, name, arguments):
+    assert config["url"].startswith("http://127.0.0.1:")
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": name, "arguments": arguments}}).encode()
+    req = urllib.request.Request(config["url"], data=payload, headers={
+        **config["headers"], "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as response:
+        reply = json.load(response)
+    assert "error" not in reply, reply
+    return reply
+
+
+def session_tool(log, session, name, **arguments):
+    records = map(json.loads, reversed(log.read_text().split("\n")[:-1]))
+    descriptor = next(r["params"]["mcpServers"][0] for r in records if r.get("mockSession") == session)
+    assert descriptor["name"] == "browse"
+    config = {"url": descriptor["url"], "headers": {h["name"]: h["value"] for h in descriptor["headers"]}}
+    return call_tool(config, name, arguments)["result"]
 
 
 def mock_login():
@@ -233,10 +278,9 @@ def check_sign_in(ask, until, log, chat_tab, login_tab):
     ask("ui", agentSignIn=True)
     until(lambda: attempts.exists() and state()["signingIn"])
     ask("select", id=login_tab)
-    until(lambda: state()["waitingForTab"])
-    assert state()["signingIn"] and state()["chatID"] == chat
+    assert state()["chatID"] != chat and not state()["signingIn"]
     ask("select", id=chat_tab)
-    until(lambda: not state()["waitingForTab"])
+    assert state()["chatID"] == chat
     assert state()["signingIn"] and state()["draft"] == "Keep this draft"
     ask("agent-context", tabChats=False)
     ask("ui", cancelAgentSignIn=True)
@@ -545,7 +589,7 @@ def check_chat_links(ask, until, prompts, origin):
         assert probe["talkOnStage"] and probe["peek"] == preview, probe["peek"]
         state = probe["agent"]
         assert state["chatID"] == original["chatID"] and state["entries"] == original["entries"]
-        assert state["draft"] == draft and not state["waitingForTab"], state
+        assert state["draft"] == draft, state
         current = ask("tabs")["tabs"]
         assert next((t["id"], t["url"]) for t in current if t["active"]) == owner
         assert len(current) == len(tabs) + int(kept)
@@ -1124,6 +1168,11 @@ def run_checks():
             until(lambda: ask("probe")["agent"]["taskState"] == "Finished")
             ask("ui", ask="FAILED")
             until(lambda: ask("probe")["agent"]["taskState"] == "Interrupted")
+            ask("ui", ask="SHARING LIMIT")
+            until(lambda: ask("probe")["agent"]["chatGPTLimit"])
+            quota = ask("probe")["agent"]
+            assert not quota["billingIssue"] and not quota["signInTarget"]
+            checks.append("ChatGPT sharing limits show reset guidance without CodeGraff billing or reauthentication")
             ask("ui", ask="STOPPED")
             until(lambda: ask("probe")["agent"]["taskState"] == "Ready to continue")
             checks.append("Task status distinguishes working, questions, completion, interrupted and stopped turns")
@@ -1135,12 +1184,7 @@ def run_checks():
             # Use the real local MCP server; only the isolated world's token is read.
             config = json.loads((profile / "Agent/mcp.json").read_text())["mcpServers"]["browse"]
             def tool(name, arguments):
-                payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}).encode()
-                req = urllib.request.Request(config["url"], data=payload, headers={**config["headers"], "Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=20) as response:
-                    reply = json.load(response)
-                assert "error" not in reply, reply
-                return reply
+                return call_tool(config, name, arguments)
             ask("select", id=tab)
             ask("key", id=tab, text="x")
             keys = ask("probe")["keys"]
@@ -1254,7 +1298,7 @@ def run_checks():
             for destination, chat in [(other_tab, two), (tab, one), (other_tab, two)]:
                 ask("select", id=destination)
                 state = ask("probe")["agent"]
-                assert state["chatID"] == chat and not state["waitingForTab"], state
+                assert state["chatID"] == chat, state
                 assert state["draft"] == ("One draft" if chat == one else ""), state
             assert log.read_text().count('"session/prompt"') == before
             ask("agent-context", draft="TAB TWO AGAIN")
@@ -1268,14 +1312,16 @@ def run_checks():
             ask("agent-context", action="send")
             until(lambda: log.with_suffix(".waiting").exists())
             ask("select", id=tab)
-            assert ask("probe")["agent"]["waitingForTab"]
-            blocked = tool("read", {"page": "active"})
-            assert "switched tabs" in json.dumps(blocked), blocked
-            log.with_suffix(".release").touch()
-            until(lambda: ask("probe")["agent"]["chatID"] == one)
+            assert ask("probe")["agent"]["chatID"] == one
             assert ask("probe")["agent"]["draft"] == "One draft"
-            checks.append("A running turn finishes on its original tab before automatic switching, and cannot follow the active page")
+            background = session_tool(log, sessions["TAB TWO"], "read", page="active")
+            assert "Focus check" not in json.dumps(background)
+            assert background.get("isError") or "Different source" in json.dumps(background)
             ask("select", id=other_tab)
+            assert ask("probe")["agent"]["taskState"] == "Working"
+            log.with_suffix(".release").touch()
+            until(lambda: ask("probe")["agent"]["taskState"] == "Finished")
+            checks.append("A running turn stays on its original tab and cannot follow another chat's active page")
             ask("agent-context", action="pin", on=True)
             ask("select", id=tab)
             assert ask("probe")["agent"]["chatID"] == two
@@ -1287,8 +1333,9 @@ def run_checks():
             ask("agent-context", draft="Answer on the original tab")
             ask("select", id=other_tab)
             state = ask("probe")["agent"]
-            assert state["chatID"] == one and state["waitingForTab"] and not state["draft"], state
+            assert state["chatID"] == two and state["taskState"] == "Finished" and not state["draft"], state
             ask("select", id=tab)
+            assert ask("probe")["agent"]["taskState"] == "Needs your answer"
             assert ask("probe")["agent"]["draft"] == "Answer on the original tab"
             ask("agent-context", action="send")
             until(lambda: ask("probe")["agent"]["taskState"] == "Finished")
@@ -1301,23 +1348,24 @@ def run_checks():
             ask("agent-context", action="editQueue")
             ask("select", id=other_tab)
             state = ask("probe")["agent"]
-            assert state["waitingForTab"] and state["draft"] == "Queued on tab one", state
-            ask("agent-context", action="cancelEdit")
-            assert ask("probe")["agent"]["draft"] == ""
-            ask("agent-context", draft="Do not queue here")
+            assert state["chatID"] == two and not state["draft"] and not state["queue"], state
+            ask("agent-context", draft="Parallel on tab two")
             ask("agent-context", action="send")
-            state = ask("probe")["agent"]
-            assert state["draft"] == "Do not queue here" and state["queue"] == 1 and state["chatID"] == one, state
+            until(lambda: '"Parallel on tab two"' in log.read_text() and ask("probe")["agent"]["taskState"] == "Finished")
+            ask("agent-context", draft="Keep this on tab two")
             ask("select", id=tab)
+            state = ask("probe")["agent"]
+            assert state["chatID"] == one and state["queue"] == 1 and state["draft"] == "Queued on tab one", state
+            ask("agent-context", action="cancelEdit")
             assert ask("probe")["agent"]["draft"] == "Original draft"
             ask("ui", reconnect=True)
             until(lambda: ask("probe")["agent"]["phase"] == "")
             ask("ui", ask="CONTINUE TAB ONE")
             until(lambda: '"Queued on tab one"' in log.read_text() and ask("probe")["agent"]["taskState"] == "Finished")
-            assert '"Do not queue here"' not in log.read_text()
+            assert '"Keep this on tab two"' not in log.read_text()
             ask("select", id=other_tab)
             state = ask("probe")["agent"]
-            assert state["chatID"] == two and state["draft"] == "Do not queue here", state
+            assert state["chatID"] == two and state["draft"] == "Keep this on tab two", state
             ask("agent-context", tabChats=False)
             ask("select", id=tab)
             assert ask("probe")["agent"]["chatID"] == two
@@ -1379,8 +1427,10 @@ def run_checks():
             session = sessions()[-1]
             assert session["method"] == "session/new"
             assert session["params"]["mcpServers"][1:] == expected[:1]
-            for filename in ["Agent/mcp.json", "Agent/.mcp.json"]:
-                assert set(json.loads((profile / filename).read_text())["mcpServers"]) == {"browse"}
+            assert set(json.loads((profile / "Agent/mcp.json").read_text())["mcpServers"]) == {"browse"}
+            project = profile / "Agent/.mcp.json"
+            if project.exists():
+                assert "browse" not in json.loads(project.read_text())["mcpServers"]
             checks.append("Optional MCP servers reach restored and new chats individually, without changing shared configuration")
             check_nano(ask, until, log)
             checks.append("NanoAttention routes local follow-ups through CodeGraff and stops if the model disappears")

@@ -79,7 +79,6 @@ def check(scratch):
 
     def select(tab, guide, draft):
         ask("select", id=tab)
-        until(lambda: not state()["waitingForTab"], "Conversation did not switch")
         current = state()
         assert active()["id"] == tab and current["guide"] == guide, (tab, current["guide"])
         assert current["draft"] == draft, current["draft"]
@@ -135,11 +134,16 @@ def check(scratch):
         ask("agent-context", draft=sent[-1])
         ask("agent-context", action="send")
         assert state()["queue"] == 1 and not state()["guide"]
-        ask("select", id=first)
-        assert state()["waitingForTab"]
+        reopened = active()["id"]
+        select(first, "tally", "Unsent research")
+        assert not state()["queue"]
         log.with_suffix(".release").touch()
-        until(lambda: not state()["waitingForTab"], "Queued work did not finish")
+        until(lambda: len(prompts()) == len(sent), "Queued work did not start in the background")
         assert state()["guide"] == "tally" and state()["draft"] == "Unsent research"
+        ask("select", id=reopened)
+        until(lambda: state()["taskState"] == "Finished", "Queued work did not finish")
+        assert state()["chatID"] == saved and state()["guide"] == "tally" and not state()["queue"]
+        select(first, "tally", "Unsent research")
         turns = prompts()
         assert [turn["prompt"][-1]["text"] for turn in turns] == sent
         assert check_turn(turns[-2], "") == check_turn(turns[-1], "tally") == other

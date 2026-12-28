@@ -13,7 +13,7 @@ enum AgentTools {
     struct AgentToolsStub { var browser: Browser? { nil } }
     final class Browser {
         var prefs: Browser { self }
-        var agent: Browser { self }
+        var loadedAgents: [Browser] { [self] }
         var browserChat: Browser { self }
         var usesAgent = false, agentLoaded = false
         func switchOn(_ on: Bool) {}

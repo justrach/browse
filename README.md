@@ -48,7 +48,9 @@ Open **Settings › Agent › Telegram › Set up** or choose **Telegram** in th
 2. Click **Connect**, then scan the QR or open the link and tap **Start** in Telegram. Approve your own account on the Mac.
 3. Keep Browse running and your Mac awake. Send a question to the bot, then follow up. Use `/status`, `/stop`, `/last` or `/new` to check progress, interrupt, repeat the last answer or start fresh.
 
-Telegram uses a separate text conversation with your selected Graff model. Your plan or credits apply. It has no access to your tabs, files or shell. Disconnecting or quitting clears the pairing in Browse. [How Telegram messages are handled](docs/your-data.md#telegram).
+To summarize email, leave your Gmail inbox open in a regular Browse tab. Send `/inbox` and click **Approve Once** on the Mac. Browse shares up to ten visible unread previews with the selected model. It leaves the messages unread.
+
+Telegram uses a separate conversation with your selected Graff model. Your plan or credits apply. **Done** closes the panel and keeps the connection active. Disconnecting or quitting clears the pairing in Browse. [How Telegram messages are handled](docs/your-data.md#telegram).
 
 ### Local models and dictation
 

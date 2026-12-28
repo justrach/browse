@@ -547,6 +547,8 @@ struct AddressField: NSViewRepresentable {
             switch command {
             case #selector(NSResponder.insertTab(_:)):
                 guard let switchToAsk, !textView.hasMarkedText() else { return false }
+                pendingFocusRequest = nil
+                answered = browser.focusRequest
                 switchToAsk()
                 return true
             case #selector(NSResponder.insertNewline(_:)):

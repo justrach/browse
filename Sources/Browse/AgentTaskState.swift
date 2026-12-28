@@ -245,7 +245,6 @@ struct AgentBillingActions: View {
         HStack(spacing: 8) {
             Button("Billing…") { showing = true }
             Button("Retry") { agent.retryBilling() }
-                .disabled(agent.waitingForTab)
         }
         .fixedSize()
         .buttonStyle(.plain)

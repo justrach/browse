@@ -12,10 +12,23 @@ final class TelegramSession: ObservableObject {
         let id = UUID()
         let question: String
         let guide: BrowseGuide?
+        let isInbox: Bool
         var answer = ""
         var complete = false
     }
     typealias Run = @MainActor (String) async throws -> String
+    typealias Inbox = @MainActor () async throws -> String
+    enum InboxFailure: Error {
+        case unavailable, declined, changed, unreadable
+        var message: String {
+            switch self {
+            case .unavailable: "Open your Gmail inbox in a regular tab in this copy of Browse, then send /inbox again."
+            case .declined: "Inbox request declined or expired. Nothing was shared."
+            case .changed: "The inbox or model changed. Send /inbox again to approve a new request."
+            case .unreadable: "Browse couldn’t read unread messages. Check the Gmail inbox on your Mac, then try /inbox again."
+            }
+        }
+    }
 
     @Published private(set) var phase: Phase = .off
     @Published private(set) var turns: [Turn] = []
@@ -32,19 +45,23 @@ final class TelegramSession: ObservableObject {
     private var job: Task<Void, Never>?
     private var welcome: Task<Void, Never>?
     private var run: Run?
+    private var inbox: Inbox?
+    @Published private(set) var awaitingApproval = false
     private var guides = false
     private let help = """
-    Send a question or a follow-up. This chat uses Graff on your Mac, separate from your tabs and files.
+    Send a question or a follow-up. This chat uses Graff on your Mac.
 
+    /inbox  Summarize unread Gmail after approval on your Mac
     /status  Check the current task
     /stop  Stop the current task
     /new  Forget the conversation on the Mac
     /last  Show the last answer
     """
 
-    func start(transport: TelegramTransport?, guides: Bool, run: @escaping Run) {
+    func start(transport: TelegramTransport?, guides: Bool, inbox: Inbox? = nil, run: @escaping Run) {
         disconnect()
         self.run = run
+        self.inbox = inbox
         self.guides = guides
         guard let transport else { phase = .practice; return }
         api = transport
@@ -127,6 +144,8 @@ final class TelegramSession: ObservableObject {
         welcome = nil
         api = nil
         run = nil
+        inbox = nil
+        awaitingApproval = false
         observers.removeAll()
         owner = nil
         bot = ""
@@ -146,7 +165,7 @@ final class TelegramSession: ObservableObject {
             return
         }
         guard case .linked = phase, owner == message.sender else { return }
-        if text.hasPrefix("/") {
+        if text.hasPrefix("/") && !TelegramInboxIntent.matches(text) {
             let command = text.split(whereSeparator: \.isWhitespace).first?.lowercased()
             switch command {
             case "/stop":
@@ -154,8 +173,12 @@ final class TelegramSession: ObservableObject {
             case "/new":
                 clear()
                 await deliver("Fresh conversation. Your Telegram messages are still here.")
-            case "/status": await deliver(working ? "Graff is working on your Mac." : "Browse is connected and ready.")
-            case "/last": await deliver(turns.last(where: \.complete)?.answer ?? "No answer yet.")
+            case "/status":
+                if awaitingApproval { await deliver("Waiting for approval in Browse on your Mac.") }
+                else { await deliver(working ? "Graff is working on your Mac." : "Browse is connected and ready.") }
+            case "/last":
+                if turns.last?.isInbox == true { await deliver("Send /inbox for a fresh summary with Mac approval.") }
+                else { await deliver(turns.last(where: { $0.complete && !$0.isInbox })?.answer ?? "No answer yet.") }
             default: await deliver(help)
             }
         } else if working {
@@ -172,11 +195,21 @@ final class TelegramSession: ObservableObject {
 
     private var progressID: Int64?
 
+    func inboxApproved() async {
+        guard !Task.isCancelled, awaitingApproval else { return }
+        awaitingApproval = false
+        if let progressID {
+            let updated = await deliver("Summarizing unread Gmail…  /stop", replacing: progressID)
+            if !Task.isCancelled, let updated { self.progressID = updated }
+        }
+    }
+
     func stop() {
         guard working else { return }
         job?.cancel()
         job = nil
         working = false
+        awaitingApproval = false
         if let i = turns.indices.last, !turns[i].complete {
             turns[i].answer = "Stopped."
             let message = progressID
@@ -194,21 +227,23 @@ final class TelegramSession: ObservableObject {
 
     private func ask(_ text: String) {
         guard let run, !working, !text.isEmpty, text.utf16.count <= 4096 else { return }
-        let guide = guides ? BrowseGuide.matching(text) : nil
+        let isInbox = TelegramInboxIntent.matches(text)
+        let guide: BrowseGuide? = guides ? (isInbox ? .sage : BrowseGuide.matching(text)) : nil
         var prompt = guide.map { $0.instructions + "\n\n" } ?? ""
-        for prior in turns.filter(\.complete).suffix(4) {
+        for prior in turns.filter({ $0.complete && !$0.isInbox }).suffix(4) {
             prompt += "User: \(prior.question)\nAssistant: \(prior.answer.prefix(3000))\n\n"
         }
         prompt += "User: " + text
-        turns = Array(turns.suffix(7)) + [Turn(question: text, guide: guide)]
+        turns = Array(turns.suffix(7)) + [Turn(question: text, guide: guide, isInbox: isInbox)]
         notice = nil
         working = true
         progressID = nil
         job = Task {
             defer {
-                if !Task.isCancelled { working = false; job = nil; progressID = nil }
+                if !Task.isCancelled { working = false; job = nil; progressID = nil; awaitingApproval = false }
             }
-            let progress = (guide?.name ?? "Graff") + " is working on your Mac…  /stop"
+            let progress = isInbox ? "Approve this Gmail summary in Browse on your Mac.  /stop"
+                : (guide?.name ?? "Graff") + " is working on your Mac…  /stop"
             let message = await deliver(progress)
             guard !Task.isCancelled, let i = turns.indices.last else { return }
             progressID = message
@@ -217,14 +252,28 @@ final class TelegramSession: ObservableObject {
                 return
             }
             do {
-                let answer = try await run(prompt)
+                let answer: String
+                if isInbox {
+                    guard let inbox else { throw InboxFailure.unavailable }
+                    awaitingApproval = true
+                    answer = try await inbox()
+                } else {
+                    answer = try await run(prompt)
+                }
                 try Task.checkCancellation()
                 turns[i].answer = answer
                 turns[i].complete = true
+            } catch let failure as InboxFailure {
+                guard !Task.isCancelled else { return }
+                turns[i].answer = failure.message
+            } catch is ChatGPTSharingLimit {
+                guard !Task.isCancelled else { return }
+                turns[i].answer = ChatGPTSharingLimit.message
             } catch {
                 guard !Task.isCancelled else { return }
                 turns[i].answer = "Graff couldn’t finish. Check your model, sign-in and billing in Browse → Settings → Agent, then try again."
             }
+            awaitingApproval = false
             await deliver(turns[i].answer, replacing: message)
         }
     }

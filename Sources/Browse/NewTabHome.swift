@@ -132,7 +132,7 @@ private struct NewTabEntry: View {
             }
             .frame(minHeight: 32)
             if showActions {
-                NewTabActions(agent: browser.agent, design: $design, canDesign: browser.prefs.agentFrontends,
+                NewTabActions(agent: browser.newChatAgent, design: $design, canDesign: browser.prefs.agentFrontends,
                               review: review, submit: submit) { showing in
                     omnibox.choosingModel = showing
                     if !showing && asking && browser.newTabHomeShowing && !omnibox.showingChats { editorFocus &+= 1 }
@@ -238,9 +238,8 @@ private struct NewTabEntry: View {
 
     private func review() {
         guard !dictation.active else { return }
-        let openDesign = design && browser.prefs.agentFrontends && browser.agent.canSendInNewChatTab
         browser.openNewTabDraft(question)
-        if openDesign { browser.showFrontend() }
+        if design && browser.prefs.agentFrontends { browser.showFrontend() }
     }
 
     private func submit() {
@@ -270,7 +269,7 @@ private struct NewTabActions: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Open draft in graff")
             .help("Edit your draft or attach a tab before sending")
-            if canDesign && agent.canSendInNewChatTab {
+            if canDesign {
                 Button {
                     withAnimation(Motion.quick) { design.toggle() }
                 } label: {
@@ -296,20 +295,17 @@ private struct NewTabActions: View {
                 displayName: agent.phase == .starting ? "Starting \(agent.backend.shortName)…" : "Default"
             )
             ModelPicker(agent: agent, current: current, onPresentationChange: modelPresentationChanged, fromNewTab: true)
-                .disabled(agent.phase == .working)
                 .help("Switch agent, model, or reasoning effort")
-            if agent.canSendInNewChatTab {
-                Button(action: submit) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Palette.onAccent)
-                        .frame(width: 28, height: 28)
-                        .background(Palette.accent, in: Circle())
-                }
-                .buttonStyle(TactilePress())
-                .accessibilityLabel("Send as a new chat")
-                .help("Start a new chat   ↩")
+            Button(action: submit) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Palette.onAccent)
+                    .frame(width: 28, height: 28)
+                    .background(Palette.accent, in: Circle())
             }
+            .buttonStyle(TactilePress())
+            .accessibilityLabel("Send as a new chat")
+            .help("Start a new chat   ↩")
         }
         .frame(height: 28)
     }
@@ -325,7 +321,6 @@ extension Browser {
         newChatTab()
         guard active?.isChat == true else { return }
         agent.prepareDraft(words)
-        guard !agent.waitingForTab else { return }
         if design && prefs.agentFrontends { showFrontend(inline: true) }
         if agent.canSend { agent.send(page: nil, frontend: design && prefs.agentFrontends) }
     }

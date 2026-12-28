@@ -1,5 +1,21 @@
 import Foundation
 
+/// Graff can wrap the plan-specific reason inside a generic quota error.
+struct ChatGPTSharingLimit: Error {
+    static let message = "You’ve reached your ChatGPT Subscription Sharing limit. Retry after it resets, or choose another model."
+
+    static func matches(_ message: String, data: [String: Any]? = nil) -> Bool {
+        let detail = data?["detail"] as? [String: Any]
+        let fields = [message, data?["code"] as? String, detail?["code"] as? String,
+                      data?["message"] as? String, detail?["message"] as? String]
+        return fields.compactMap { $0?.lowercased() }.contains {
+            $0.contains("subscription_sharing_usage_limit_exceeded") ||
+            $0.contains("subscription_sharing_v2_usage_limit_exceeded") ||
+            $0.contains("reached their subscription sharing usage limit")
+        }
+    }
+}
+
 /// Only CodeGraff's model gateway can use the payer chosen in Browse.
 /// An exhausted plan with a different provider needs that provider's remedy.
 enum AgentBillingIssue: Equatable {

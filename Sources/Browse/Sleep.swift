@@ -116,14 +116,18 @@ extension Browser {
             sleepIdle(within: 60, protectRecent: 1, protectFloor: 5 * 60)
             if AgentTools.shared.browser != nil {
                 AgentTools.shared.reapIdlePages(olderThan: 30)
-                if agentLoaded && !consulting && agent.phase == .ready { agent.rest() }
+                for session in loadedAgents where !consulting || !isSelectedAgent(session) {
+                    session.rest()
+                }
             }
         } else {
             let warningWait = max(5 * 60, sleepAfter / 2)
             sleepIdle(within: warningWait, protectRecent: max(2, awakeMost / 2), protectFloor: sleepAfter)
             if AgentTools.shared.browser != nil {
                 AgentTools.shared.reapIdlePages(olderThan: 120)
-                if agentLoaded && !consulting && agent.phase != .working { AgentTools.shared.dropPages() }
+                for session in loadedAgents where !consulting || !isSelectedAgent(session) {
+                    if session.canSwitchChat { AgentTools.shared.dropPages(for: session) }
+                }
             }
         }
     }
@@ -221,10 +225,10 @@ extension Browser {
         if web.cameraCaptureState != .none || web.microphoneCaptureState != .none { return "on a call" }
         if downloading.contains(where: { $0.webView === web }) { return "downloading" }
         if heldDialogs[tab.id]?.isEmpty == false { return "a question waiting" }
-        if agentLoaded {
-            if agent.pinned === tab { return "pinned to graff" }
-            if agent.mentionedTabs.contains(where: { $0 === tab }) { return "attached to graff" }
-            if agent.phase == .working && tab.isAgentTab { return "graff is working" }
+        for session in loadedAgents {
+            if session.pinned === tab { return "pinned to graff" }
+            if session.mentionedTabs.contains(where: { $0 === tab }) { return "attached to graff" }
+            if session.phase == .working && (session.ownerPage === tab || tab.isAgentTab) { return "graff is working" }
         }
         // A sign-in window hands its answer back to the page that opened it.
         if active?.opener == tab.id { return "the page on screen came from it" }
