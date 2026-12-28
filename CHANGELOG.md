@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.21.0 (Big Sur) — 28 December 2026
+
 ### Added
 
 - Run tasks in different chat tabs at the same time. Switch tabs to check progress, send a follow-up or stop just that conversation.

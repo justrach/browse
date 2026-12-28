@@ -1,3 +1,5 @@
+Browse Big Sur · Run chats side by side, each with its own stream, draft and Stop button. Pair Telegram with Graff on your Mac and approve each Gmail preview summary before sharing. Choose Personal or an eligible organization for CodeGraff models. ChatGPT plan limits now have their own message. See the agents before you type and press ⌘D for a fresh right pane.
+
 Browse Pacific · Open a task from the top-right corner and keep chat beside the page as you browse. Use the top-left button to switch tab layouts, and follow research progress from the checklist above the reply box. Turn on Automatic agents in Settings → Agent to let Scout, Tally, Pip, Atlas, Echo, Muse, Sage and Patch help in your current chat with your chosen model.
 
 Open a chat in its own tab with ⌘N and switch between conversations without losing your draft. Find chats and pages in the sidebar, dock a conversation beside a page with ⌘;, and reopen a closed chat with ⇧⌘T. Search text, thinking summaries, and model effort controls are easier to see.
