@@ -23,14 +23,24 @@ import WebKit
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 1050, height: 800), configuration: configuration)
+        var revision = 0
         func load(_ html: String, at address: String = inbox) async throws {
+            revision += 1
             let page = """
             <!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-            <style>td {max-width:300px; white-space:nowrap; overflow:hidden}</style>
+            <title>Inbox fixture \(revision)</title>
+            <style>
+              table {table-layout:fixed;width:950px;border-spacing:0;font:12px/18px sans-serif}
+              td {height:24px;white-space:nowrap;overflow:hidden}
+              td:first-child,td:last-child {width:120px}
+            </style>
             <div role="main"><table class="F cf zt"><tbody>\(html)</tbody></table></div>
             """
             web.loadHTMLString(page, baseURL: URL(string: address))
-            repeat { try await Task.sleep(for: .milliseconds(30)) } while web.isLoading
+            // The previous document has the same URL and can still be current
+            // before WebKit begins loading its replacement.
+            repeat { try await Task.sleep(for: .milliseconds(30)) }
+            while web.isLoading || web.title != "Inbox fixture \(revision)"
         }
         func expect(_ reason: TelegramInbox.Failure) async throws {
             do {
@@ -56,10 +66,15 @@ import WebKit
         let rows = try JSONDecoder().decode([[String: String]].self, from: Data(json.utf8))
         precondition(rows == [["sender":"Alice", "subject":"Friday report", "snippet":"Read this", "time":"10:00"]], json)
         print("PASS Only rendered unread rows contribute visible list fields, excluding other content and links")
-        try await load(String(repeating: row.replacingOccurrences(of: "Friday", with: String(repeating: "F", count: 400)), count: 15))
+        try await load(String(repeating: row, count: 15))
         let many = try await TelegramInbox.read(web)
         let items = try JSONDecoder().decode([[String: String]].self, from: Data(many.utf8))
-        precondition(items.count == 10 && items.first?["subject"]?.count == 180)
+        precondition(items.count == 10, "Expected 10 rows, got \(items.count)")
+        try await load(row.replacingOccurrences(of: "Friday", with: String(repeating: "i", count: 240)))
+        let long = try await TelegramInbox.read(web)
+        let fields = try JSONDecoder().decode([[String: String]].self, from: Data(long.utf8))
+        precondition(fields.first?["subject"] == String(repeating: "i", count: 180),
+                     "Unexpected subject length \(fields.first?["subject"]?.count ?? 0)")
         try await load(seen + hidden)
         try await expect(.noUnread)
         try await load("")
