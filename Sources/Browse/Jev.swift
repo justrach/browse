@@ -42,23 +42,39 @@ enum Jev {
     /// says so at once, and graff goes on with `fill` and `click`.
     private static var downUntil: Date?
     private static var downWhy = ""
+    private static var downRevision: Int?
 
     /// The Codegraff sign-in (see Account.swift).
     static func key() -> String? { CodegraffAccount.key() }
+
+    /// The payer belongs to the turn that requested the tool, even if the
+    /// person has since chosen another account for their next question.
+    struct Billing {
+        let revision: Int
+        let key: String?
+
+        @MainActor init() {
+            revision = ModelBilling.shared.revision
+            key = try? ModelBilling.shared.key()
+        }
+    }
 
     // MARK: - one drive
 
     /// A goal carried out on one page, step by step; what happened, in lines
     /// for graff to read.
-    static func drive(goal: String, values: [String], steps limit: Int, on web: WKWebView) async -> (String, failed: Bool) {
-        if let until = downUntil, until > Date() {
+    static func drive(goal: String, values: [String], steps limit: Int, on web: WKWebView, billing: Billing?) async -> (String, failed: Bool) {
+        let billing = billing ?? Billing()
+        if downRevision == billing.revision, let until = downUntil, until > Date() {
             return ("Jev is unavailable (\(downWhy)). Use form_fields, fill and click instead.", true)
         }
         // A test run's stand-in never gets the real sign-in.
         let testing = ProcessInfo.processInfo.environment["SEARCH_JEV_URL"] != nil
-        guard let key = testing ? "test" : key() else {
-            return ("drive needs a CodeGraff sign-in (`graff login`). Use form_fields, fill and click instead.", true)
+        guard let key = testing ? "test" : billing.key else {
+            return ("Check Model billing in Settings › Agent to use drive. Use form_fields, fill and click instead.", true)
         }
+        let lease = ModelBilling.shared.hold(key)
+        defer { _ = lease }
         var history: [Step] = []
         var stalls = 0
         var said: [String] = []
@@ -74,6 +90,7 @@ enum Jev {
                 decision = try await decide(goal: goal, page: page, space: space, values: values, history: history, key: key)
             } catch let refusal as Refusal {
                 downUntil = Date().addingTimeInterval(refusal.pause)
+                downRevision = billing.revision
                 downWhy = refusal.why
                 said.append("Jev is unavailable (\(refusal.why)); stopped here. Use form_fields, fill and click for the rest.")
                 return (report(said, history, page, started), history.isEmpty)

@@ -57,6 +57,7 @@ struct AgentComposer: View {
     var body: some View {
         foot
             .onChange(of: browser.agentFocusRequest) { _, _ in
+                guard browser.isSelectedAgent(agent) else { return }
                 localFocusToken &+= 1
             }
             .onChange(of: typing.wrappedValue) { _, focused in
@@ -257,7 +258,7 @@ struct AgentComposer: View {
                     displayName: agent.phase == .starting ? "Starting \(agent.backend.shortName)…" : agent.backend.title
                 )
                 ModelPicker(agent: agent, current: current, openRequest: modelOpenRequest)
-                    .help("Switch agent, model, reasoning effort or speed   /model")
+                    .help("\(current.label) via \(Agent.Model.said(current.provider))\nSwitch model, reasoning effort or speed   /model")
             }
         }
         .disabled(agent.phase == .working)
@@ -318,7 +319,6 @@ struct AgentComposer: View {
                         .foregroundStyle(Palette.muted)
                 }
                 .buttonStyle(.plain)
-                .disabled(agent.waitingForTab)
                 .help("Attach \(tab.label) to this conversation")
             }
             if let passage = agent.passage {
@@ -343,7 +343,7 @@ struct AgentComposer: View {
                 QueuePanel(agent: agent, full: full)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            if let progress = AgentPlanProgress(agent.entries, live: agent.phase == .working && !agent.waitingForTab) {
+            if let progress = AgentPlanProgress(agent.entries, live: agent.phase == .working) {
                 TaskProgressButton(progress: progress)
                     .id(progress.id)
                     .padding(.leading, 6)
@@ -797,7 +797,6 @@ struct AgentComposer: View {
                 Button { agent.pin(tab) } label: {
                     Label("Attach current page", systemImage: "pin")
                 }
-                .disabled(agent.waitingForTab)
             }
         } label: {
             Image(systemName: "plus")
@@ -1019,7 +1018,6 @@ struct AgentComposer: View {
 
     private var prompt: String {
         if composer.editingQueueID != nil { return "Edit queued message…" }
-        if agent.waitingForTab { return "Draft for this tab…" }
         if agent.asking?.isQuestion == true { return "Answer graff" }
         if agent.phase == .working { return full ? "Queue a follow-up (⌘↩ to interrupt)…" : "Queue a follow-up…" }
         if agent.requestsPage {
@@ -1060,7 +1058,7 @@ struct AgentComposer: View {
     }
 
     private func send() {
-        guard canSubmit else { return }
+        guard browser.isSelectedAgent(agent), canSubmit else { return }
         recall.reset()
         slashDismissed = false
         agent.send(page: agent.withPage && !full ? browser.active : nil, frontend: agent.requestsPage)
@@ -1068,7 +1066,7 @@ struct AgentComposer: View {
     }
 
     private func commandReturn() {
-        guard !dictation.active else { return }
+        guard browser.isSelectedAgent(agent), !dictation.active else { return }
         recall.reset()
         slashDismissed = false
         agent.sendInterrupt(page: agent.withPage && !full ? browser.active : nil, frontend: agent.requestsPage)
@@ -1256,7 +1254,7 @@ struct NanoWritePage: View {
     }
 
     private func sendFromWrite() {
-        guard canSend else { return }
+        guard browser.isSelectedAgent(agent), canSend else { return }
         agent.send(page: agent.withPage && !full ? browser.active : nil, frontend: agent.requestsPage)
         if agent.draft.isEmpty { close() }
     }

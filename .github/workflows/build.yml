@@ -34,6 +34,11 @@ jobs:
           bash tests/agent-tasks.sh
           bash tests/chat-organization.sh
           bash tests/scheduled-briefs.sh
+          bash tests/telegram-api.sh
+          bash tests/telegram-session.sh
+          bash tests/telegram-inbox.sh
+          bash tests/telegram-approval.sh
+          python3 tests/model-billing/run.py
           bash tests/agent-mentions.sh
           bash tests/agent-comparison.sh
           bash tests/agent-evidence.sh

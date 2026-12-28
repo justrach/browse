@@ -52,7 +52,7 @@ struct AgentComparison: View {
         let selection = ComparisonPages(browser: browser, documents: Dictionary(
             uniqueKeysWithValues: selected.map { ($0.id, $0.document) }
         ))
-        guard agent.draft == initialDraft, !agent.waitingForTab, agent.asking == nil,
+        guard agent.draft == initialDraft, agent.asking == nil,
               agent.composer.editingQueueID == nil, selected.count == chosen.count,
               agent.prepareComparison(selection, tabs: selected.map(\.tab), focus: focus) else {
             reload()
@@ -119,7 +119,7 @@ struct AgentComparison: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Prepare Draft", action: prepare)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(chosen.count < 2 || !chosen.isSubset(of: Set(pages.map(\.id))) || agent.waitingForTab)
+                    .disabled(chosen.count < 2 || !chosen.isSubset(of: Set(pages.map(\.id))))
             }
         }
         .padding(20)

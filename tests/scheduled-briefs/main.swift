@@ -1,6 +1,14 @@
 import Foundation
 import Combine
 
+@MainActor struct ModelBilling {
+    static let shared = ModelBilling()
+    func hold(_ key: String?) -> String? { key }
+    func apply(to environment: inout [String: String], model: String) throws {
+        environment["BROWSE_TEST_BILLING"] = "applied"
+    }
+}
+
 enum Store {
     static let testing = true
     static let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -63,6 +71,10 @@ struct Agent {
             _ = try await command.run(mock, prompt: "morning")
             fatalError("Unsupported command received a prompt")
         } catch {}
+        do {
+            _ = try await command.telegram(mock, prompt: "private message --yolo", model: "provider/model", effort: "high")
+            fatalError("Unsupported command received a Telegram message")
+        } catch {}
         precondition(!FileManager.default.fileExists(atPath: calls.path))
         try FileManager.default.removeItem(at: Store.file("old"))
         do {
@@ -74,6 +86,29 @@ struct Agent {
             fatalError("No timeout")
         } catch is CancellationError {}
         print("PASS Unsupported commands receive no prompt, partial output is rejected and slow commands time out")
+
+        let message = "private message --yolo @[image.png]\n\nAttached images (local files):\n- /tmp/example.png"
+        let reply = try await command.telegram(mock, prompt: message, model: "provider/model", effort: "high")
+        precondition(reply == "Final answer")
+        let summary = try await command.telegram(mock, prompt: #"[{"subject":"private message"}]"#,
+                                                 model: "provider/model", effort: "high", inbox: true)
+        precondition(summary == "Final answer")
+        precondition(ChatGPTSharingLimit.matches("out of credits", data: ["detail": [
+            "provider": "openai", "code": "subscription_sharing_v2_usage_limit_exceeded"]]))
+        precondition(!ChatGPTSharingLimit.matches("insufficient_quota"))
+        precondition(!ChatGPTSharingLimit.matches("CodeGraff is out of credits"))
+        do {
+            _ = try await command.telegram(mock, prompt: "quota", model: "provider/model", effort: "high")
+            fatalError("Missed subscription limit")
+        } catch is ChatGPTSharingLimit {}
+        print("PASS Gmail summary has no search tools, and ChatGPT sharing limits are distinct from credit errors")
+        for problem in ["failure", "partial"] {
+            do {
+                _ = try await command.telegram(mock, prompt: problem, model: "provider/model", effort: "high")
+                fatalError("Returned a failed or partial reply")
+            } catch {}
+        }
+        print("PASS Telegram sends private text over stdin with the selected route and effort and returns only complete replies")
 
         try Data().write(to: calls)
         let tasks = AgentTasks.shared

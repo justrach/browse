@@ -553,6 +553,7 @@ final class Bench {
                 // Test runs only, and never a password: who is saved where.
                 "logins": Store.testing ? Vault.all().map { "\($0.user)@\($0.host)" } : [],
                 "account": Store.testing ? CodegraffAccount.shared.probe : [:],
+                "modelBilling": Store.testing ? ModelBilling.shared.probe : [:],
                 "engine": Store.testing ? WebKitCheck.shared.probe : [:],
                 "offering": browser.offering != nil,
                 "modal": NSApp.modalWindow.map { "\(type(of: $0)) “\($0.title)”" } ?? "",
@@ -637,6 +638,8 @@ final class Bench {
                     "selectedElement": browser.agent.frontend?.target?.selector ?? "",
                     "phase": browser.agent.phase.words,
                     "taskState": browser.agent.taskState.words,
+                    "billingIssue": browser.agent.billingIssue,
+                    "chatGPTLimit": browser.agent.entries.last?.text == ChatGPTSharingLimit.message,
                     "guide": browser.agent.activeGuide?.rawValue ?? "",
                     "signInTarget": browser.agent.taskState.signIn?.rawValue ?? "",
                     "signingIn": browser.agent.chatGPTLogin != nil,
@@ -648,7 +651,6 @@ final class Bench {
                     "mentionedTabs": browser.agent.mentionedTabs.count,
                     "mentionedHistory": browser.agent.mentionedHistory.count,
                     "chatID": browser.agent.chatID?.uuidString ?? "",
-                    "waitingForTab": browser.agent.waitingForTab,
                     "passage": browser.agent.passage.map { ["text": $0.text, "title": $0.title, "url": $0.url.absoluteString] } ?? [:],
                     "openPages": AgentTools.shared.openPages.map { ["id": $0.id, "title": $0.title, "url": $0.url.absoluteString] },
                     "activePageID": AgentTools.shared.activePageID ?? "",
@@ -1128,6 +1130,7 @@ final class Bench {
             case "send":
                 browser.agent.send(page: browser.agent.withPage && !browser.agentFull ? browser.active : nil,
                                    frontend: browser.agent.requestsPage)
+            case "stop": browser.agent.stop()
             case "pin": browser.agent.pin(request["on"] as? Bool == true ? browser.active : nil)
             case "attachments":
                 guard let tab = find(request, in: browser) else { answer(missing(request)); return }
@@ -2211,6 +2214,10 @@ final class Bench {
             if request["rest"] as? Bool == true { browser.agent.rest() }
             if request["reconnect"] as? Bool == true, Store.testing { browser.agent.reconnect() }
             if request["agentSignIn"] as? Bool == true, Store.testing { browser.agent.signIn() }
+            if request["modelBillingSignIn"] as? Bool == true, Store.testing {
+                ModelBilling.shared.signIn(show: { _ in })
+            }
+            if request["retryBilling"] as? Bool == true, Store.testing { browser.agent.retryBilling() }
             if request["cancelAgentSignIn"] as? Bool == true, Store.testing { browser.agent.cancelSignIn() }
             // Words for Codegraff, as ⌘↩ in the address field sends them.
             if let words = request["ask"] as? String, Store.testing { browser.ask(words) }

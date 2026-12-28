@@ -69,7 +69,7 @@ struct NewTabShelf: View {
         .frame(width: width, height: height)
         .modifier(ChatNaming(chats: chats, prompt: $naming))
         .sheet(isPresented: $library) {
-            AgentTaskLibrary(agent: browser.agent, tasks: tasks, focus: browser.takeStage)
+            AgentTaskLibrary(agent: browser.newChatAgent, tasks: tasks, focus: browser.newChatTab)
         }
     }
 
@@ -128,7 +128,7 @@ struct NewTabShelf: View {
                                   unread: chat.isUnread, project: chat.project,
                                   title: chat.title.isEmpty ? "Untitled" : chat.title,
                                   preview: chat.failed ?? Self.preview(chat.gist), compact: height < 205,
-                                  failed: chat.failed != nil) {
+                                  failed: chat.failed != nil, owner: browser.loadedAgent(for: chat)) {
                             browser.openChat(chat)
                         }
                         .frame(width: cardWidth, height: cardHeight)
@@ -168,8 +168,10 @@ private struct ShelfCard: View {
     let preview: String
     let compact: Bool
     var failed = false
+    var owner: Agent?
     let action: () -> Void
     @State private var hovering = false
+    @State private var activity = ChatActivity.idle
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
@@ -182,7 +184,12 @@ private struct ShelfCard: View {
                     }
                     if let icon { Image(systemName: icon).accessibilityHidden(true) }
                     if unread { UnreadMark() }
-                    Text(caption).fixedSize()
+                    if activity == .idle {
+                        Text(caption).fixedSize()
+                    } else {
+                        activity
+                        Text(activity.label).lineLimit(1)
+                    }
                     if pinned {
                         Image(systemName: "pin.fill")
                             .font(.system(size: 10))
@@ -236,6 +243,7 @@ private struct ShelfCard: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .chatActivity(of: owner, into: $activity)
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
     }

@@ -116,11 +116,9 @@ struct BrowseApp: App {
                     .shortcut(shortcuts.key(for: .readingMode))
                 Button("Float Video") { browser.toggleFloat() }
                     .shortcut(shortcuts.key(for: .floatVideo))
-                // Two tabs side by side (Split.swift): this one and the one
-                // before it.
                 Button(browser.shownSplit != nil ? "Leave Split View" : "Split View") { browser.toggleSplit() }
                     .shortcut(shortcuts.key(for: .toggleSplit))
-                    .disabled(browser.shownSplit == nil && !browser.tabs.contains { !$0.isBlank })
+                    .disabled(browser.active?.isChat != false)
                 if browser.shownSplit != nil {
                     Button("Swap Sides") { browser.swapSplit() }
                         .shortcut(shortcuts.key(for: .swapSplit))
@@ -553,6 +551,7 @@ struct ContentView: View {
                         overlayDrawer: floatingAgentDrawer && !stackedAddress,
                         stacked: stackedAddress
                     )
+                        .id(ObjectIdentifier(browser.agent))
                         .padding(.top, agentTop)
                         .padding(.leading, stackedAddress ? chrome.width : 0)
                         .frame(maxHeight: .infinity, alignment: .top)
@@ -637,7 +636,7 @@ struct ContentView: View {
                 ChatWithSource(browser: browser, framed: arcFrame) {
                     AgentColumn(browser: browser, agent: browser.agent, prefs: browser.prefs,
                                 full: true, fullHeight: arcFrame, darkCanvas: darkCanvas)
-                        .id(browser.active?.isChat == true ? browser.activeID : nil)
+                        .id(ObjectIdentifier(browser.agent))
                 }
                 .padding(.leading, arcFrame && !sidebar ? Split.gap : 0)
                 .padding(.trailing, arcFrame ? Split.gap : 0)
@@ -1049,7 +1048,13 @@ struct ContentView: View {
             .onChange(of: browser.fieldShowing) { _, showing in
                 if showing {
                     tooltipHub.dismissImmediately()
-                    DispatchQueue.main.async { browser.askFocus() }
+                    let request = browser.focusRequest
+                    DispatchQueue.main.async {
+                        guard browser.fieldShowing, browser.focusRequest == request else { return }
+                        // Tab may already have moved the caret from Search to Ask.
+                        if browser.newTabHomeShowing, window?.firstResponder is NanoTextView { return }
+                        browser.askFocus()
+                    }
                 } else {
                     handBack()
                 }
@@ -1082,6 +1087,7 @@ struct ContentView: View {
             BookmarkMenu.shared.start(for: browser)
             // Anonymous stats, if they have been switched on (Stats.swift).
             Stats.shared.start(for: browser)
+            if browser.prefs.sync { CodegraffAccount.shared.refresh() }
             Sync.shared.start(for: browser)
             ScheduledBriefs.shared.start(for: browser)
             ICloudSync.shared.attach(browser: browser)
@@ -1808,7 +1814,7 @@ struct ContentView: View {
         if flags.contains(.command), !flags.contains(.option), !flags.contains(.control),
            event.keyCode == 36, browser.fieldShowing, !browser.talkOnStage, !browser.omnibox.showingChats,
            !(event.window?.firstResponder is NanoTextView) {
-            if browser.newTabHomeShowing && browser.agentLoaded && browser.agent.hasDraft {
+            if browser.newTabHomeShowing && browser.agentLoaded && browser.agent.hasDraft && browser.agent.canLeaveChatTab {
                 browser.openNewTabDraft(browser.typed)
             } else {
                 browser.askFromAddress(browser.typed)

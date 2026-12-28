@@ -24,7 +24,7 @@ struct AsideBar: View {
 
     @State private var addressHover = false
     @State private var askHover = false
-    @State private var running = false
+    @State private var activity = ChatActivity.idle
 
     private var tint: PageTint? {
         browser.prefs.sideTint ? PageTint(browser.activeHue, over: scheme) : nil
@@ -157,7 +157,7 @@ struct AsideBar: View {
                                     ShortcutBadge(keys: keyHint)
                                 }
                             }
-                            .modifier(AgentRunLabel(agent: browser.agentLoaded ? browser.agent : nil, running: $running))
+                            .modifier(AgentRunLabel(activity: activity))
                             .padding(.leading, 9)
                             .padding(.trailing, !agentOpen ? 6 : 10)
                             .frame(height: 28)
@@ -182,11 +182,12 @@ struct AsideBar: View {
                             .contentShape(Capsule())
                         }
                         .buttonStyle(TactilePress())
+                        .chatActivity(of: browser.agentLoaded ? browser.agent : nil, into: $activity)
                         .accessibilityLabel(action)
-                        .accessibilityValue(running ? "Running" : "")
+                        .accessibilityValue(activity.label)
                         .contextMenu { NewChatTabItem(browser: browser) }
                         .onHover { askHover = $0 }
-                        .chromeTooltip((running ? "Task running  ·  " : "") + action + (keyHint.map { "   \($0)" } ?? "") + "  ·  Press . while reading", edge: .bottom)
+                        .chromeTooltip((activity == .idle ? "" : activity.label + "  ·  ") + action + (keyHint.map { "   \($0)" } ?? "") + "  ·  Press . while reading", edge: .bottom)
                         .padding(.leading, 4)
                     }
                 }

@@ -1,5 +1,58 @@
 import Foundation
 
+/// Graff can wrap the plan-specific reason inside a generic quota error.
+struct ChatGPTSharingLimit: Error {
+    static let message = "You’ve reached your ChatGPT Subscription Sharing limit. Retry after it resets, or choose another model."
+
+    static func matches(_ message: String, data: [String: Any]? = nil) -> Bool {
+        let detail = data?["detail"] as? [String: Any]
+        let fields = [message, data?["code"] as? String, detail?["code"] as? String,
+                      data?["message"] as? String, detail?["message"] as? String]
+        return fields.compactMap { $0?.lowercased() }.contains {
+            $0.contains("subscription_sharing_usage_limit_exceeded") ||
+            $0.contains("subscription_sharing_v2_usage_limit_exceeded") ||
+            $0.contains("reached their subscription sharing usage limit")
+        }
+    }
+}
+
+/// Only CodeGraff's model gateway can use the payer chosen in Browse.
+/// An exhausted plan with a different provider needs that provider's remedy.
+enum AgentBillingIssue: Equatable {
+    case credits, denied, revoked
+
+    static func resolve(code: Int, message: String, data: [String: Any]?, provider: String?) -> Self? {
+        let details = data?["detail"] as? [String: Any] ?? data
+        let reported = (details?["provider"] as? String) ?? (data?["provider"] as? String)
+        let text = message.lowercased()
+        if let reported, reported.lowercased() != "codegraff" { return nil }
+        guard reported != nil || provider == "codegraff" || text.contains("codegraff") else { return nil }
+        let kind = (details?["kind"] as? String ?? "").lowercased()
+        let reason = (details?["code"] as? String ?? "").lowercased()
+        let status = details?["http_status"].flatMap { Int(String(describing: $0)) } ?? code
+        if status == 402 || kind == "quota_exhausted" || ["insufficient_credits", "key_budget_exceeded"].contains(reason)
+            || text.contains("out of credits") || text.contains("insufficient credits")
+            || text.contains("payment required") || text.contains("key_budget_exceeded")
+            || text.contains("insufficient_credits") || text.contains("402") {
+            return .credits
+        }
+        if status == 403 || kind == "access_denied" || text.contains("403") { return .denied }
+        if status == 401 || kind == "auth_failed" || kind == "api_key_rejected" || text.contains("401")
+            || text.contains("codegraff api key was rejected") || text.contains("authentication failed for codegraff") {
+            return .revoked
+        }
+        return nil
+    }
+
+    func message(payer: String) -> String {
+        switch self {
+        case .credits: return "\(payer) is out of credits or reached a spending limit. Choose a funded account, then retry."
+        case .denied: return "\(payer) can’t use this model. Check membership or choose an allowed model, then retry."
+        case .revoked: return "CodeGraff declined access for \(payer). Sign in again under Model billing, then retry."
+        }
+    }
+}
+
 enum AgentSignIn: String {
     case codeGraff, chatGPT
 

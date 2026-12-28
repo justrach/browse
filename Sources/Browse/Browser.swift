@@ -259,22 +259,127 @@ final class Browser: NSObject, ObservableObject {
 
     // MARK: - the agent
 
-    /// True once `agent` has been lazily constructed in this session so
-    /// passive cold-start observers and sleep checks avoid booting it early.
-    private(set) var agentLoaded = false
-
-    /// A new tab can show local history without starting the agent.
+    /// The window shares history, but each independent conversation owns a
+    /// composer, a queue and a process. Switching only changes which one is
+    /// displayed. The default shared sidebar stays one conversation.
     lazy var chats = Chats()
+    private let sidebarDrafts = Agent.DraftStore()
+    private var tabAgents: [Tab.ID: Agent] = [:]
+    private var sharedAgent: Agent?
+    private var selectedAgent: Agent?
+    private var pendingAgent: Agent?
+    var agentLoaded: Bool { selectedAgent != nil }
+    var agent: Agent { selectedAgent ?? selectAgent() }
+    var loadedAgents: [Agent] {
+        Array(tabAgents.values) + [sharedAgent, pendingAgent].compactMap { $0 }
+    }
 
-    /// Codegraff, started the first time its column opens (see Agent.swift),
-    /// with this window's tabs to work in (see AgentTools.swift).
-    lazy var agent: Agent = {
-        agentLoaded = true
+    func loadedAgent(for tab: Tab) -> Agent? {
+        tabAgents[tab.id] ?? (tab.isChat ? nil : sharedAgent)
+    }
+
+    func loadedAgent(for chat: Chat) -> Agent? {
+        loadedAgents.first { $0.chatID == chat.id }
+    }
+
+    func isSelectedAgent(_ candidate: Agent) -> Bool { selectedAgent === candidate }
+
+    private func makeAgent() -> Agent {
         AgentTools.shared.browser = self
-        let agent = Agent(prefs: prefs, chats: chats)
-        agent.configureTabs(drafts: prefs.agentDrafts, chats: prefs.agentTabChats, page: active)
-        return agent
-    }()
+        return Agent(prefs: prefs, chats: chats, drafts: sidebarDrafts, copying: selectedAgent)
+    }
+
+    /// Choosing a model from New Tab must never restart the chat underneath.
+    var newChatAgent: Agent {
+        if let pendingAgent { return pendingAgent }
+        let fresh = makeAgent()
+        pendingAgent = fresh
+        return fresh
+    }
+
+    @discardableResult
+    private func selectAgent() -> Agent {
+        let page = conversationOwner
+        let next: Agent
+        if let page, page.isChat || prefs.agentTabChats || tabAgents[page.id] != nil {
+            if let existing = tabAgents[page.id] {
+                next = existing
+            } else {
+                // Opening a sidebar conversation from history moves its live
+                // session into the chat tab. Never run one session twice.
+                if let id = page.chatID, let existing = loadedAgents.first(where: { $0.chatID == id }) {
+                    if sharedAgent === existing { sharedAgent = nil }
+                    if let owner = existing.chatTab { tabAgents[owner] = nil }
+                    next = existing
+                } else if page.isChat && page.chatID == nil, let pendingAgent {
+                    next = pendingAgent
+                    self.pendingAgent = nil
+                } else {
+                    next = makeAgent()
+                }
+                tabAgents[page.id] = next
+                next.configureTabs(drafts: prefs.agentDrafts, chats: true, page: page)
+            }
+        } else if let sharedAgent {
+            next = sharedAgent
+        } else {
+            next = makeAgent()
+            sharedAgent = next
+            next.configureTabs(drafts: prefs.agentDrafts, chats: false, page: page)
+        }
+        if selectedAgent !== next {
+            let switching = selectedAgent != nil
+            if switching { objectWillChange.send() }
+            selectedAgent = next
+            overlayState.agentPinnedTabID = next.pinned?.id
+            if switching { AgentTools.shared.refreshPages() }
+        }
+        next.show(on: page)
+        return next
+    }
+
+    func releasedPin(in owner: Agent) {
+        if selectedAgent === owner { selectAgent() }
+    }
+
+    private func configureSidebar(drafts: Bool, chats separate: Bool) {
+        let page = conversationOwner
+        let owner = page?.isChat == false ? (selectedAgent?.pinned ?? page) : nil
+        if separate {
+            if let current = sharedAgent, let tab = owner ?? current.ownerPage, tabAgents[tab.id] == nil {
+                sharedAgent = nil
+                tabAgents[tab.id] = current
+                current.configureTabs(drafts: drafts, chats: true, page: tab)
+            }
+        } else {
+            if let owner, let current = tabAgents.removeValue(forKey: owner.id) {
+                sharedAgent = current
+            }
+            // Keep other running tasks reachable on their original tabs.
+            for (id, other) in tabAgents where !other.ownsChatTab && other.canLeaveChatTab {
+                other.parkDraft()
+                retire(other)
+                tabAgents[id] = nil
+            }
+            sharedAgent?.configureTabs(drafts: drafts, chats: false, page: owner ?? sharedAgent?.ownerPage)
+        }
+        objectWillChange.send()
+    }
+
+    private func retire(_ agent: Agent) {
+        agent.keep()
+        agent.shutDown()
+        AgentTools.shared.dropPages(for: agent)
+    }
+
+    func forgetConversation(for tab: Tab) {
+        if let closing = tabAgents.removeValue(forKey: tab.id) {
+            retire(closing)
+            if selectedAgent === closing { selectAgent() }
+        }
+        for living in loadedAgents { living.forgetDraft(tab.id) }
+    }
+
     /// Its column, down the right — only when asked for by the door in the
     /// talk's head. Codegraff fills the stage otherwise.
     @Published var consulting = false {
@@ -290,8 +395,7 @@ final class Browser: NSObject, ObservableObject {
         if active?.isChat == true {
             guard prefs.usesAgent else { return }
             dockedChatID = nil
-            if agent.pinned != nil { agent.pin(nil) }
-            agent.moveDraft(to: active)
+            selectAgent()
             chatHistoryShown = false
             if !talkOnStage { takeStage() } else { focusAgent() }
             return
@@ -300,7 +404,7 @@ final class Browser: NSObject, ObservableObject {
             leaveStage()
             if previousID == agent.chatTab { leftFullChat = false }
         }
-        if agentLoaded { agent.moveDraft(to: conversationOwner) }
+        if agentLoaded, selectedAgent?.pinned == nil || selectedAgent?.ownsChatTab == true { selectAgent() }
     }
 
     func newChatTab() {
@@ -342,7 +446,7 @@ final class Browser: NSObject, ObservableObject {
     /// and conversation intact and never sends a prompt.
     func showFrontend(inline: Bool = false) {
         guard prefs.usesAgent, prefs.agentFrontends, agent.comparison == nil,
-              !agent.waitingForTab, agent.asking == nil, agent.composer.editingQueueID == nil else { return }
+              agent.asking == nil, agent.composer.editingQueueID == nil else { return }
         agent.recoverFrontend()
         let last = agent.entries.last { $0.kind == .reply && $0.frontend == true }
         let html = last?.previewHTML
@@ -384,8 +488,7 @@ final class Browser: NSObject, ObservableObject {
         if consulting {
             if dockedChatID != nil {
                 dockedChatID = nil
-                if agent.pinned != nil { agent.pin(nil) }
-                agent.moveDraft(to: active)
+                selectAgent()
             }
             withAnimation(Motion.panelSlide) {
                 agentFull = false
@@ -530,11 +633,6 @@ final class Browser: NSObject, ObservableObject {
         if !consulting { takeStage() }
         else { focusAgent() }
         guard !text.isEmpty else { return }
-        if agent.waitingForTab {
-            agent.prepareDraft(text)
-            announce("Finish the other chat before sending")
-            return
-        }
         agent.draft = text
         // Still busy with the last one: the words wait in its field.
         guard agent.canSend else { return }
@@ -549,9 +647,17 @@ final class Browser: NSObject, ObservableObject {
         guard !tab.isChat else { return }
         if !prefs.usesAgent { prefs.usesAgent = true }
         if activeID != tab.id { select(tab) }
-        guard !agent.waitingForTab else {
-            announce("Finish the other chat before starting work on this page")
-            return
+        if dockedChatID != nil || (prefs.agentTabChats && agent.chatTab != tab.id) {
+            dockedChatID = nil
+            selectAgent()
+        }
+        // A new task must not cancel work in the shared sidebar or answer
+        // a pending question with a form instruction.
+        if (agent.pinned !== tab || task != nil) && (!agent.canLeaveChatTab || agent.hasDraft) {
+            newChatTab()
+            guard let chat = active, chat.isChat else { return }
+            dockedChatID = chat.id
+            select(tab)
         }
         prepareActivePagesForLiveResize()
         withAnimation(Motion.panelSlide) {
@@ -1944,10 +2050,13 @@ final class Browser: NSObject, ObservableObject {
         talkToColumn()
     }
 
-    /// Signed in to Codegraff just now: whatever needs the sign-in picks it
-    /// up — a graff already running starts again with it, and sync goes.
+    /// Never interrupt a running model turn to refresh the browser login.
     func signedIn() {
-        if agentLoaded, agent.started { agent.restart() }
+        if !ModelBilling.shared.hasSelection {
+            for session in loadedAgents where session.phase == .signedOut(.codeGraff) {
+                session.reconnect()
+            }
+        }
         Sync.shared.nudge(after: 1)
         announce("Signed in to CodeGraff")
     }
@@ -2535,6 +2644,18 @@ final class Browser: NSObject, ObservableObject {
     /// read where they are used.
     private func follow() {
         followStore()
+        NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
+            .sink { [weak self] _ in
+                guard let self, !loadedAgents.isEmpty else { return }
+                for session in loadedAgents {
+                    session.keep()
+                    session.shutDown()
+                }
+                chats.flush()
+                AgentEngine.shared.shutdownAll()
+                AgentTools.withdraw()
+            }
+            .store(in: &bag)
         // Every way of switching Codegraff off has the same result, even
         // when its view is gone or a startup is still finding graff.
         prefs.$usesAgent
@@ -2546,7 +2667,8 @@ final class Browser: NSObject, ObservableObject {
                 consulting = false
                 agentFull = false
                 dockedChatID = nil
-                if agentLoaded { agent.shutDown() }
+                for session in loadedAgents { retire(session) }
+                AgentEngine.shared.shutdownAll()
                 if active?.isChat == true {
                     if let page = tabs.filter({ !$0.isChat }).max(by: { $0.lastSelected < $1.lastSelected }) {
                         select(page)
@@ -2557,18 +2679,18 @@ final class Browser: NSObject, ObservableObject {
             }
             .store(in: &bag)
         prefs.$agentFrontends.dropFirst().sink { [weak self] on in
-            guard let self, !on, agentLoaded else { return }
-            agent.frontend = nil
+            guard let self, !on else { return }
+            for session in loadedAgents { session.frontend = nil }
         }.store(in: &bag)
         prefs.$agentNanoAttention.removeDuplicates().dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
-            guard let self, agentLoaded else { return }
-            agent.nanoPreferenceChanged()
+            guard let self else { return }
+            for session in loadedAgents { session.nanoPreferenceChanged() }
         }.store(in: &bag)
         prefs.$agentDrafts.combineLatest(prefs.$agentTabChats)
             .dropFirst()
             .sink { [weak self] drafts, chats in
                 guard let self else { return }
-                if agentLoaded { agent.configureTabs(drafts: drafts, chats: chats, page: conversationOwner) }
+                if agentLoaded { configureSidebar(drafts: drafts, chats: chats) }
             }
             .store(in: &bag)
         // Spaces turned off: back to the first, whose tabs are the ones there
@@ -2850,8 +2972,8 @@ final class Browser: NSObject, ObservableObject {
     /// `⌘T` / `+ New Tab`. When a real page is already on screen, raises the
     /// floating Arc-style Command Bar over it and only creates the new tab once
     /// you submit — pressing Escape leaves no orphan blank tab behind. Pass
-    /// `immediate: true` when a blank tab must exist right away (Split View,
-    /// closing the last tab, or bench commands).
+    /// `immediate: true` when a blank tab must exist right away, for example
+    /// when closing the last tab or running bench commands.
     func newTab(immediate: Bool) {
         cancelTabCycle()
         if openingNewTab, !immediate {
@@ -3011,17 +3133,15 @@ final class Browser: NSObject, ObservableObject {
     func close(_ tab: Tab) {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         cancelTabCycle()
-        if tab.isChat {
-            if agentLoaded && agent.chatTab == tab.id {
-                guard agent.canLeaveChatTab else {
-                    select(tab)
-                    announce("Finish or stop this task before closing its chat")
-                    return
-                }
-                agent.keep()
+        if tab.pin == nil, let owner = tabAgents[tab.id] {
+            guard owner.canLeaveChatTab else {
+                select(tab)
+                announce("Finish or stop this task before closing its chat")
+                return
             }
-            if dockedChatID == tab.id { toggleAgent() }
+            owner.keep()
         }
+        if dockedChatID == tab.id { toggleAgent() }
         heldDialogs.removeValue(forKey: tab.id)?.forEach { $0.dismiss() }
 
         // Half a pair gone is no pair: the other half is a tab of its own,
@@ -3068,7 +3188,7 @@ final class Browser: NSObject, ObservableObject {
                 adopt(fresh)
                 tabs = [fresh]
                 activeID = fresh.id
-                if agentLoaded { agent.forgetDraft(tab.id) }
+                forgetConversation(for: tab)
                 typed = ""
             }
             return
@@ -3091,7 +3211,7 @@ final class Browser: NSObject, ObservableObject {
             // instead of sitting there blank until a manual reload.
             select(partner ?? tabs[min(index, tabs.count - 1)])
         }
-        if agentLoaded { agent.forgetDraft(tab.id) }
+        forgetConversation(for: tab)
         rememberSession()
     }
 
@@ -3316,7 +3436,7 @@ final class Browser: NSObject, ObservableObject {
         fresh.go(to: url)
         if wasActive { activeID = fresh.id }
         tab.close()
-        if agentLoaded { agent.forgetDraft(tab.id) }
+        forgetConversation(for: tab)
         rememberSession()
     }
 
@@ -4313,7 +4433,7 @@ final class Browser: NSObject, ObservableObject {
 
     func closeTabFromSwitcher(_ item: SwitcherItem) {
         guard let mode = tabSwitcher else { return }
-        if item.tab.isChat && agentLoaded && agent.chatTab == item.tab.id && !agent.canLeaveChatTab {
+        if item.tab.pin == nil, tabAgents[item.tab.id]?.canLeaveChatTab == false {
             announce("Finish or stop this task before closing its chat")
             return
         }
@@ -4323,7 +4443,7 @@ final class Browser: NSObject, ObservableObject {
             if var row = parked[space.id] {
                 row.tabs.removeAll { $0.id == item.tab.id }
                 item.tab.close()
-                if agentLoaded { agent.forgetDraft(item.tab.id) }
+                forgetConversation(for: item.tab)
                 parked[space.id] = row
             }
         } else {
@@ -4463,7 +4583,7 @@ final class Browser: NSObject, ObservableObject {
             // are still being typed, rather than after ⌘↩ — a second saved,
             // and the first word of the answer is that much sooner. One word
             // might be a site's name, not worth a process.
-            if prefs.usesAgent, trimmed.contains(" ") { agent.wake() }
+            if prefs.usesAgent, trimmed.contains(" ") { (newTabHomeShowing ? newChatAgent : agent).wake() }
         }
         // Google's rows from a moment ago that still fit, in place until its
         // answer to this arrives, so the list doesn't shrink and grow again

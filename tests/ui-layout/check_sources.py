@@ -566,7 +566,9 @@ check(
     and "cachedActive" in browser_src
     and "faviconTick" in browser_src
     and "final class OmniboxState: ObservableObject" not in browser_src
-    and "if agentLoaded" in sleep_src
+    and "for session in loadedAgents" in sleep_src
+    and "session.ownerPage === tab" in sleep_src
+    and not re.search(r"\bagent\.", sleep_src)
     and "agentPinnedTabID" in agent_cards_src
     and "@ObservedObject private var agent: Agent" not in agent_cards_src
     and "builtIn.first" in theme_src

@@ -151,7 +151,7 @@ struct AgentTaskLibrary: View {
                     dismiss()
                     focus()
                 }
-                .disabled(agent.waitingForTab || agent.asking != nil || agent.composer.editingQueueID != nil)
+                .disabled(agent.asking != nil || agent.composer.editingQueueID != nil)
                 .help(agent.draft.isEmpty ? "Prepare editable instructions without sending" : "Append instructions to your existing draft")
                 if saved {
                     Spacer()

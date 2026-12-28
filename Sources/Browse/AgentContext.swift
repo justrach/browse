@@ -67,7 +67,6 @@ struct AgentPageContext: View {
                 .contentShape(card)
             }
             .buttonStyle(TactilePress())
-            .disabled(included && agent.waitingForTab)
             .focused($cardFocus, equals: .page)
             .help(action + "\n" + title + "\n" + (tab.address?.absoluteString ?? ""))
             .accessibilityLabel(action)
@@ -144,7 +143,6 @@ struct AgentPageContext: View {
                             togglePin()
                         }
                     }
-                    .disabled(agent.waitingForTab)
                 }
                 actionButton(
                     icon: included ? "xmark" : "plus",
@@ -173,7 +171,7 @@ struct AgentPageContext: View {
     private func togglePin() {
         if pinned {
             agent.pin(nil)
-        } else if !agent.waitingForTab {
+        } else {
             agent.pin(tab)
             agent.withPage = true
         }
@@ -261,7 +259,6 @@ struct AgentPageContext: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(TactilePress())
-                .disabled(agent.waitingForTab)
                 .onHover { hoverPin = $0 }
                 .help(pinned ? "Unpin: follow the page in front" : "Pin this page to the conversation")
                 .accessibilityLabel(pinned ? "Unpin page context" : "Pin page context")

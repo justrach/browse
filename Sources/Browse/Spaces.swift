@@ -215,6 +215,7 @@ extension Browser {
             let dest = parked.removeValue(forKey: id) ?? Parked(tabs: [], active: nil)
             for oldPin in dest.tabs where oldPin.pin != nil && !livePins.contains(where: { $0 === oldPin }) {
                 oldPin.close()
+                forgetConversation(for: oldPin)
             }
             let destLoose = dest.tabs.filter { $0.pin == nil }
             let combined = livePins + destLoose
@@ -389,7 +390,7 @@ extension Browser {
             showRow(remaining, active: nextActive)
         }
 
-        if !sharedStore, agentLoaded { agent.forgetDraft(tab.id) }
+        if !sharedStore { forgetConversation(for: tab) }
         writeSession()
         writeParkedSession(space: targetID, row: destination)
         announce("Moved to \(targetSpace.name)")
@@ -434,7 +435,7 @@ extension Browser {
         if spaceID == id { switchSpace(to: Space.firstID) }
         for tab in parked.removeValue(forKey: id)?.tabs ?? [] {
             tab.close()
-            if agentLoaded { agent.forgetDraft(tab.id) }
+            forgetConversation(for: tab)
         }
         let shared = spaces[at].sharesSignIns == true
         spaces.remove(at: at)
@@ -452,7 +453,7 @@ extension Browser {
         for row in parked.values {
             for tab in row.tabs {
                 tab.close()
-                if agentLoaded { agent.forgetDraft(tab.id) }
+                forgetConversation(for: tab)
             }
         }
         parked = [:]

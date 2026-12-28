@@ -1,10 +1,24 @@
 import Foundation
 
 /// Task-specific guidance stays within the current graff session.
-enum BrowseGuide: String {
+enum BrowseGuide: String, CaseIterable {
     case scout, tally, pip, atlas, echo, muse, sage, patch
 
     var name: String { rawValue.capitalized }
+
+    /// An editable example. The submitted text still decides who helps.
+    var starter: String {
+        switch self {
+        case .scout: "Find three places for a weekend walk near San Francisco and link to the trail maps."
+        case .tally: "Split $136 between four people, including a 20% tip."
+        case .pip: "Draft a short message inviting friends to a picnic this Saturday."
+        case .atlas: "Plan a weekend in Kyoto with a morning walk, a quiet café and a sunset stop."
+        case .echo: "Translate “See you at the station at nine” into Japanese."
+        case .muse: "Design a landing page for a neighborhood bookshop."
+        case .sage: "Summarize the main differences between a solar and a lunar eclipse in three bullets."
+        case .patch: "Debug this Python function and explain why it fails on an empty list.\n\ndef average(xs):\n    return sum(xs) / len(xs)"
+        }
+    }
 
     var detail: String {
         switch self {

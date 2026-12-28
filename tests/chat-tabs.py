@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run after ./build.sh debug. Two chat tabs share one offline ACP harness."""
+"""Run after ./build.sh debug. Stream two independent offline ACP chats."""
 import json
 import os
 from pathlib import Path
@@ -34,6 +34,7 @@ def check(scratch):
     log = scratch / "acp.jsonl"
     graff = scratch / "graff"
     mock = str(ROOT / "tests/agent-recovery.py")
+    session_tool = runpy.run_path(mock)["session_tool"]
     graff.write_text(f"#!{sys.executable}\nimport runpy, sys\nif 'acp' in sys.argv: runpy.run_path({mock!r})['mock_agent']()\n")
     graff.chmod(0o700)
     page = scratch / "page.html"
@@ -84,11 +85,16 @@ def check(scratch):
 
     def check_chat(tab, chat, draft, replies):
         assert active()["id"] == tab and active()["chat"]
-        until(lambda: state()["chatID"] == chat and not state()["waitingForTab"], "Wrong chat selected")
+        until(lambda: state()["chatID"] == chat, "Wrong chat selected")
         current = state()
         assert current["full"] and current["shown"]
         assert current["draft"] == draft, current["draft"]
         assert current["visibleReplies"] == replies, current["visibleReplies"]
+
+    def tool_page(session, name, **params):
+        result = session_tool(log, session, name, **params)
+        assert not result.get("isError"), result
+        return json.loads(result["content"][0]["text"])
 
     reference = None
     try:
@@ -112,6 +118,9 @@ def check(scratch):
         send(question)
         one = finished(1)
         assert one["chatID"] and "amber plan" in one["visibleReplies"][0]
+        send("FIRST STREAM")
+        until(lambda: state()["visibleReplies"][-1:] == ["First stream"], "Missing first partial reply")
+        assert state()["taskState"] == "Working"
         ask("agent-context", draft="First draft")
         ask("select", id=reference)
         assert not ask("probe")["talkOnStage"]
@@ -121,23 +130,57 @@ def check(scratch):
         assert press(6, "z")["newTabAsking"]
         assert press(36, "\r")["talkOnStage"]
         second = active()["id"]
-        two = finished(2)
+        two = finished(3)
         assert two["chatID"] and two["chatID"] != one["chatID"]
         assert second not in original | {first} and active()["chat"]
         assert two["visibleReplies"] == ["Finished."] and not two["draft"]
         assert {t["id"] for t in tabs()} == original | {first, second}
-        (first_text, first_session), (second_text, second_session) = prompts()
+        (first_text, first_session), follow_up, (second_text, second_session) = prompts()
+        assert follow_up == ("FIRST STREAM", first_session)
         assert (first_text, second_text) == (question, "z") and first_session != second_session
-        print("PASS ⌘N and New Tab → Ask open separate transcripts and ACP sessions")
+        print("PASS New Tab → Ask starts and finishes a separate chat while the first is streaming")
 
+        send("SECOND STREAM")
+        until(lambda: state()["visibleReplies"][-1:] == ["Second stream"], "Missing second partial reply")
+        assert prompts()[3] == ("SECOND STREAM", second_session)
+        assert state()["taskState"] == "Working"
         ask("agent-context", draft="Second draft")
+        other = scratch / "second.html"
+        other.write_text("<title>Second page</title><p>Only the second chat can read me.</p>")
+        first_page = tool_page(first_session, "open", url=page.as_uri())["page"]
+        second_page = tool_page(second_session, "open", url=other.as_uri())["page"]
+        assert first_page != second_page
+        for session, own, foreign in [(first_session, first_page, second_page), (second_session, second_page, first_page)]:
+            assert [p["page"] for p in tool_page(session, "tabs")["your pages"]] == [own]
+            for action in ("read", "close"):
+                assert session_tool(log, session, action, page=foreign).get("isError")
+        assert [p["id"] for p in state()["openPages"]] == [second_page]
         index = [t["id"] for t in tabs()].index(first)
         press([18, 19, 20, 21][index], str(index + 1), "cmd")
-        check_chat(first, one["chatID"], "First draft", one["visibleReplies"])
+        check_chat(first, one["chatID"], "First draft", one["visibleReplies"] + ["First stream"])
+        assert [p["id"] for p in state()["openPages"]] == [first_page]
+        assert state()["taskState"] == "Working"
+        tool_page(first_session, "close", page=first_page)
+        tool_page(second_session, "close", page=second_page)
+        print("PASS Concurrent workers each see their own pages and cannot read or close the other's pages")
         ask("press", code=48, chars="\t", mods=["ctrl"], releaseControl=True)
+        check_chat(second, two["chatID"], "Second draft", two["visibleReplies"] + ["Second stream"])
+        assert state()["taskState"] == "Working" and len(prompts()) == 4, "A tab switch changed the live turn"
+        ask("agent-context", action="stop")
+        until(lambda: state()["taskState"] == "Ready to continue", "Stop did not cancel the selected turn")
+        two = state()
+        assert two["draft"] == "Second draft"
+        ask("select", id=first)
+        assert state()["taskState"] == "Working"
+        log.with_suffix(".release").touch()
+        one = finished(4)
+        assert one["draft"] == "First draft" and one["visibleReplies"][-1] == "First stream complete.", (one["draft"], one["visibleReplies"])
+        cancels = [r["params"]["sessionId"] for r in map(json.loads, log.read_text().splitlines())
+                   if r.get("method") == "session/cancel"]
+        assert cancels == [second_session], cancels
+        ask("select", id=second)
         check_chat(second, two["chatID"], "Second draft", two["visibleReplies"])
-        assert len(prompts()) == 2, "A tab switch sent a draft"
-        print("PASS Number shortcuts and Control-Tab restore the selected transcript and unsent draft")
+        print("PASS Both tabs stream independently, switching keeps drafts and Stop cancels only the selected turn")
 
         press(41, ";", "cmd")
         assert active()["id"] == reference and not state()["full"] and state()["shown"]
@@ -150,29 +193,21 @@ def check(scratch):
         check_chat(second, two["chatID"], "Second draft", two["visibleReplies"])
         print("PASS Docking a chat and cancelling tab search preserve its draft and selection")
 
-        send("WAIT FOR TAB")
-        until(log.with_suffix(".waiting").exists, "The mock did not receive the follow-up")
-        ask("select", id=first)
-        assert active()["id"] == first and state()["waitingForTab"]
-        assert state()["draft"] == "First draft"
-        ask("picture", path=str(scratch / "waiting.png"), page=False)
-        log.with_suffix(".release").touch()
-        check_chat(first, one["chatID"], "First draft", one["visibleReplies"])
-        assert prompts()[2] == ("WAIT FOR TAB", second_session)
-        ask("select", id=second)
-        check_chat(second, two["chatID"], "", ["Finished.", "Finished."])
-        print("PASS A running reply stays in its own conversation when switching tabs")
+        send("Resume after stopping")
+        resumed = finished(5)
+        assert prompts()[4] == ("Resume after stopping", second_session)
+        assert resumed["visibleReplies"] == two["visibleReplies"] + ["Finished."]
 
         press(13, "w", "cmd")
         assert {t["id"] for t in tabs()} == original | {first}
         press(17, "t", "cmd", "shift")
         restored = active()["id"]
-        check_chat(restored, two["chatID"], "", ["Finished.", "Finished."])
+        check_chat(restored, two["chatID"], "", resumed["visibleReplies"])
         assert {t["id"] for t in tabs()} == original | {first, restored}
-        assert len(prompts()) == 3
+        assert len(prompts()) == 5
         send("Follow up after reopening")
-        finished(4)
-        assert prompts()[3] == ("Follow up after reopening", second_session)
+        finished(6)
+        assert prompts()[5] == ("Follow up after reopening", second_session)
         ask("select", id=first)
         check_chat(first, one["chatID"], "First draft", one["visibleReplies"])
         ask("select", id=reference)
@@ -194,7 +229,7 @@ def check(scratch):
         ask("agent-context", draft="Unsent on the page")
         toggle_task(False)
         toggle_task(True)
-        assert state()["draft"] == "Unsent on the page" and len(prompts()) == 4
+        assert state()["draft"] == "Unsent on the page" and len(prompts()) == 6
         print("PASS The top-right task button opens beside the page and keeps an unsent draft")
     finally:
         log.with_suffix(".release").touch()

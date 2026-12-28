@@ -53,3 +53,7 @@ for (request, expected) in cases {
     precondition(result == expected, "\(request) matched \(String(describing: result))")
 }
 print("PASS \(cases.count) automatic agent matches")
+for guide in BrowseGuide.allCases {
+    precondition(BrowseGuide.matching(guide.starter) == guide, "Starter does not match \(guide)")
+}
+print("PASS every editable starter routes to its own agent")

@@ -19,7 +19,7 @@
 
 ## The page first
 
-The tabs and the page are the whole window. **⌘L** to go somewhere, **⌘K** to find a tab, **⌘S** to hide the tabs altogether, **⌘D** for two pages side by side.
+The tabs and the page are the whole window. **⌘L** to go somewhere, **⌘K** to find a tab, **⌘S** to hide the tabs altogether. **⌘D** opens a fresh tab on the right with the address field ready for typing. Drag an existing tab onto either side to use that page. Press **⌘D** again to leave Split View.
 
 - WebKit, the engine already in your Mac: a 9 MB app, and [about half Chrome's memory](docs/performance.md).
 - Ads and trackers blocked before pages load. Idle tabs sleep.
@@ -32,11 +32,25 @@ Open graff with **⌘;**, or press **.** while reading to ask beside the page. Y
 
 ![graff's column beside a form](docs/screenshots/column-rounded-light.png)
 
-It needs [the CodeGraff app](https://github.com/justrach/codegraff) and a CodeGraff account. You can switch it off in Settings › Agent.
+Browse runs the [graff command](https://github.com/justrach/codegraff) on this Mac. Use your provider sign-in in Graff or choose a CodeGraff model. You can switch the agent off in Settings › Agent.
+
+For CodeGraff models, open **Settings › Agent › Model billing › Choose account**. Sign in with your invited email, select Personal or an eligible organization and approve Browse. If you hit a spending limit, use **Billing** in the chat to switch accounts, then click **Retry**. Current work finishes with its original payer. The next message, including one already queued, uses the new choice. Your browser sync account stays separate.
 
 To keep both installs current, enable **Settings › About › Update CodeGraff with browse**. Browse checks the installed Mac app and standalone `graff` command when you enable it and with each new Browse build. **Update now** runs the same check on demand. Running chats stay open. Restart CodeGraff when convenient to use an updated app.
 
 Open **… › MCP tools** in the sidebar to check the built-in browser tools or add a server to graff. Choose **CodeGraff** to pair directly on this Mac. See [Connected apps](docs/connected-apps.md) for setup and permissions for CodeGraff, Codex, Claude Code and other MCP clients.
+
+### Ask from Telegram
+
+Open **Settings › Agent › Telegram › Set up** or choose **Telegram** in the chat menu. **Try without a bot** runs a real prompt with your Graff account while keeping Telegram disconnected.
+
+1. Send `/newbot` to [@BotFather](https://t.me/BotFather) and create a bot exclusively for Browse. Paste its token only into the **Bot token** field in Browse.
+2. Click **Connect**, then scan the QR or open the link and tap **Start** in Telegram. Approve your own account on the Mac.
+3. Keep Browse running and your Mac awake. Send a question to the bot, then follow up. Use `/status`, `/stop`, `/last` or `/new` to check progress, interrupt, repeat the last answer or start fresh.
+
+To summarize email, leave your Gmail inbox open in a regular Browse tab. Send `/inbox` and click **Approve Once** on the Mac. Browse shares up to ten visible unread previews with the selected model. It leaves the messages unread.
+
+Telegram uses a separate conversation with your selected Graff model. Your plan or credits apply. **Done** closes the panel and keeps the connection active. Disconnecting or quitting clears the pairing in Browse. [How Telegram messages are handled](docs/your-data.md#telegram).
 
 ### Local models and dictation
 

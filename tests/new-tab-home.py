@@ -236,6 +236,28 @@ def check(scratch, enabled, *, work=False, picker=None):
         press(53, "\x1b")
         print("PASS ⌘W in tab search closes just the highlighted background tab")
 
+        # Both a previously visited page and the original blank tab are open.
+        # Neither is a substitute for a fresh, focused right-hand pane.
+        row = tabs()
+        split = press(2, "d", "cmd")["split"]
+        fresh = active()
+        assert split["shown"] and split["left"].lower().startswith(tab)
+        assert split["right"].lower().startswith(fresh) and (fresh, True, "") in tabs()
+        assert fresh not in {i for i, _, _ in row} and len(tabs()) == len(row) + 1
+        assert press(7, "x")["addressText"] == "x", "Left page kept keyboard focus after ⌘D"
+        assert not press(13, "w", "cmd")["split"] and tabs() == row
+        print("PASS ⌘D opens and focuses a fresh right pane, and ⌘W restores the left page")
+
+        x, y, width, height = ask("carry", id=previous, x=1.0, y=1.0)["stage"]
+        ask("carry", id=previous, x=x + 0.75 * width, y=y + 0.5 * height)
+        assert ask("carry", id=previous, drop=True)["shown"]
+        split = ask("probe")["split"]
+        assert split["right"].lower().startswith(previous) and active() == previous
+        assert not press(2, "d", "cmd")["split"] and active() == previous
+        ask("select", id=tab)
+        assert tabs() == row
+        print("PASS Dragging brings an existing tab to the right, and ⌘D leaves Split View")
+
         right = extra_page("right")
         press(17, "t", "cmd")
         press(33, "[", "cmd", "shift")
@@ -340,6 +362,14 @@ def check(scratch, enabled, *, work=False, picker=None):
         assert not state["newTabHome"] and not state["agent"]["hasDraft"]
         assert len(prompts()) == 3
         print("PASS Escape preserves the page, ⌘L edits its URL and private tabs omit the home")
+
+        private = active()
+        split = press(2, "d", "cmd")["split"]
+        assert split["shown"] and split["left"].lower().startswith(private)
+        assert split["right"].lower().startswith(active()) and active() != private
+        assert any(t["active"] and t["shy"] and not t["url"] for t in ask("tabs")["tabs"])
+        assert press(7, "x")["addressText"] == "x"
+        print("PASS ⌘D from a blank private tab opens a focused private pane")
     finally:
         if tab and sock.exists():
             ask("close", id=tab)

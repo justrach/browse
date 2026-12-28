@@ -109,7 +109,7 @@ struct MCPServers: View {
     }
 
     private var pending: Bool { agent.needsMCPReconnect && prefs.usesAgent }
-    private var canReconnect: Bool { agent.phase == .ready && !agent.waitingForTab && agent.asking == nil }
+    private var canReconnect: Bool { agent.phase == .ready && agent.asking == nil }
     private var footer: String {
         if pending {
             return canReconnect

@@ -79,7 +79,6 @@ def check(scratch):
 
     def select(tab, guide, draft):
         ask("select", id=tab)
-        until(lambda: not state()["waitingForTab"], "Conversation did not switch")
         current = state()
         assert active()["id"] == tab and current["guide"] == guide, (tab, current["guide"])
         assert current["draft"] == draft, current["draft"]
@@ -135,11 +134,16 @@ def check(scratch):
         ask("agent-context", draft=sent[-1])
         ask("agent-context", action="send")
         assert state()["queue"] == 1 and not state()["guide"]
-        ask("select", id=first)
-        assert state()["waitingForTab"]
+        reopened = active()["id"]
+        select(first, "tally", "Unsent research")
+        assert not state()["queue"]
         log.with_suffix(".release").touch()
-        until(lambda: not state()["waitingForTab"], "Queued work did not finish")
+        until(lambda: len(prompts()) == len(sent), "Queued work did not start in the background")
         assert state()["guide"] == "tally" and state()["draft"] == "Unsent research"
+        ask("select", id=reopened)
+        until(lambda: state()["taskState"] == "Finished", "Queued work did not finish")
+        assert state()["chatID"] == saved and state()["guide"] == "tally" and not state()["queue"]
+        select(first, "tally", "Unsent research")
         turns = prompts()
         assert [turn["prompt"][-1]["text"] for turn in turns] == sent
         assert check_turn(turns[-2], "") == check_turn(turns[-1], "tally") == other
@@ -157,6 +161,18 @@ def check(scratch):
         assert state()["guide"] == "scout"
         ask("acp", done=True)
         print("PASS An actual graff search can bring in Scout for an ambiguous question")
+
+        before = len(prompts())
+        ask("resize", width=1190.0, height=780.0, steps=2)
+        ask("press", code=17, chars="t", mods=["cmd"])
+        until(lambda: ask("probe")["newTabHome"], "New tab did not open")
+        time.sleep(0.4)
+        ask("picture", path=str(scratch / "starters.png"), page=False)
+        ask("hit", x=557.0, y=210.0, click=True)
+        until(lambda: state()["draft"].startswith("Plan a weekend in Kyoto"), "Atlas did not prepare a draft")
+        assert active()["chat"] and not state()["guide"] and not state()["entries"]
+        assert len(prompts()) == before
+        print("PASS Atlas opens an editable draft without sending or committing to an agent")
     finally:
         log.with_suffix(".release").touch()
         found = subprocess.run(["lsof", "-t", str(sock)], capture_output=True, text=True)

@@ -23,31 +23,47 @@ def run_checks():
     profile = Path.home() / "Library/Application Support" / f"browse ({world})"
     sock = profile / "bench.sock"
     login = profile / "codegraff-login.json"
-    state = {"status": "pending", "starts": 0, "revoked": False}
+    model = profile / "model-billing.json"
+    state = {"status": "pending", "starts": 0, "revoked": [], "choice": "browser", "labels": []}
 
     class Gateway(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
         def do_GET(self):
+            if self.path == "/v1/usage/summary":
+                choice = self.headers["Authorization"].removeprefix("Bearer cg_sk_offline_")
+                funded = choice in ("funded", "second")
+                summary = {"credits_micro_usd": 100_000 if funded else 0,
+                           "email": f"{choice}@example.invalid"}
+                if funded:
+                    summary["organization_name"] = "Test Studio"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(summary).encode())
+                return
             data = b"<html><title>Approve this test Mac</title><p>TEST-CODE</p></html>"
             self.send_response(200)
             self.end_headers()
             self.wfile.write(data)
 
         def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            params = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             if self.path == "/v1/device/start":
                 state["starts"] += 1
+                state["labels"].append(params["device_label"])
                 reply = {"device_code": f"test-{state['starts']}", "user_code": "TEST-CODE",
                          "verification_uri_complete": f"http://127.0.0.1:{server.server_port}/approve",
                          "interval": 1, "expires_in": 60}
             elif self.path == "/v1/device/poll":
                 reply = {"status": state["status"]}
                 if state["status"] == "ok":
-                    reply.update(api_key="cg_sk_offline_test_only", email="test@example.invalid")
+                    label = state["labels"][int(params["device_code"].split("-")[-1]) - 1]
+                    choice = state["choice"] if label == "browse-agent" else "browser"
+                    reply.update(api_key=f"cg_sk_offline_{choice}", email=f"{choice}@example.invalid", device_label=label)
             elif self.path == "/v1/keys/revoke":
-                state["revoked"] = True
+                state["revoked"].append(self.headers["Authorization"].removeprefix("Bearer cg_sk_offline_"))
                 reply = {}
             else:
                 reply = {}
@@ -107,7 +123,7 @@ def run_checks():
 
             # Repeated sign-in cancels the old attempt; its completion must
             # leave the latest code visible, and cancellation must stay put.
-            ask("ui", agentSignIn=True)
+            ask("ui", signin=True)
             until(lambda: ask("probe")["account"]["phase"] == "waiting")
             ask("ui", signin=True)
             until(lambda: state["starts"] == 2)
@@ -142,11 +158,95 @@ def run_checks():
             print("PASS Approval saves only the isolated profile key, restarts the signed-out agent and permits the preserved draft to send")
 
             ask("ui", agentfull=True, signout=True)
-            until(lambda: state["revoked"] and ask("probe")["account"]["phase"] == "signed out")
-            agent = ask("probe")["agent"]
-            assert not login.exists() and not agent["enabled"] and not agent["connected"] and not agent["shown"] and not agent["full"], agent
-            assert ask("probe")["sync"]["phase"] == "off"
-            print("PASS Signing out revokes the test key and stops both chat modes and sync")
+            until(lambda: "browser" in state["revoked"] and ask("probe")["account"]["phase"] == "signed out")
+            snapshot = ask("probe")["agent"]
+            assert not login.exists() and not snapshot["enabled"] and not snapshot["connected"]
+            assert not snapshot["shown"] and not snapshot["full"] and ask("probe")["sync"]["phase"] == "off"
+            state["revoked"].clear()
+            print("PASS Signing out of a shared personal account revokes the test key and stops chat and sync")
+
+            def agent():
+                return ask("probe")["agent"]
+
+            def prompts():
+                return [(r["payer"], r["params"]["sessionId"], r["params"]["prompt"][-1]["text"])
+                        for r in map(json.loads, log.read_text().splitlines()) if r.get("method") == "session/prompt"]
+
+            def select_payer(choice, success=True):
+                state["choice"] = choice
+                state["status"] = "ok" if success else "denied"
+                ask("ui", modelBillingSignIn=True)
+                until(lambda: ask("probe")["modelBilling"]["phase"] == ("ready" if success else "failed"))
+                assert state["labels"][-1] == "browse-agent"
+                if success:
+                    selected = ask("probe")["modelBilling"]
+                    assert selected["payer"] == ("Test Studio" if choice in ("funded", "second") else "Personal")
+                    assert selected["email"] == f"{choice}@example.invalid"
+                    assert model.stat().st_mode & 0o777 == 0o600
+                assert json.loads(login.read_text())["api_key"] == "cg_sk_offline_browser"
+
+            ask("ui", agent=True, reconnect=True)
+            until(lambda: agent()["phase"] == "Signed out")
+            state["choice"] = "personal"
+            ask("ui", agentSignIn=True)
+            until(lambda: ask("probe")["modelBilling"]["phase"] == "ready" and agent()["phase"] == "")
+            assert state["labels"][-1] == "browse-agent" and not login.exists()
+            ask("ui", signin=True)
+            until(lambda: ask("probe")["account"]["phase"] == "signed in")
+            assert state["labels"][-1].startswith("browse on ")
+            print("PASS Agent sign-in requests the dedicated model chooser. Browser sign-in stays separate")
+            ask("agent-context", withPage=False)
+            ask("ui", ask="REPORT")
+            until(lambda: agent()["billingIssue"])
+            chat = agent()["chatID"]
+            session = prompts()[-1][1]
+            assert prompts()[-1] == ("personal", session, "REPORT")
+            before = agent()["entries"]
+            ask("agent-context", draft="Keep this new draft")
+            select_payer("funded")
+            assert len(prompts()) == 2 and "browser" not in state["revoked"]
+            ask("ui", retryBilling=True)
+            until(lambda: agent()["taskState"] == "Finished")
+            assert prompts()[-1] == ("funded", session, "REPORT") and agent()["chatID"] == chat
+            assert agent()["draft"] == "Keep this new draft" and agent()["entries"] == before + 1
+            print("PASS Zero personal credits → funded organization retries the same request and chat with its draft intact")
+
+            ask("ui", ask="WAIT FOR TAB")
+            until(lambda: log.with_suffix(".waiting").exists())
+            ask("ui", ask="QUEUED")
+            until(lambda: agent()["queue"] == 1)
+            select_payer("personal")
+            assert "funded" not in state["revoked"] and prompts()[-1] == ("funded", session, "WAIT FOR TAB")
+            log.with_suffix(".release").touch()
+            until(lambda: "funded" in state["revoked"] and agent()["queue"] == 0 and agent()["taskState"] == "Finished")
+            assert prompts()[-1] == ("personal", session, "QUEUED") and agent()["chatID"] == chat
+            print("PASS A running turn keeps its payer until it finishes. The queued turn uses the new personal payer")
+
+            select_payer("finance")
+            ask("ui", ask="FINANCE")
+            until(lambda: prompts()[-1] == ("finance", session, "FINANCE") and agent()["taskState"] == "Finished")
+            print("PASS Personal-only and finance-only picker replies both stay on Personal")
+
+            select_payer("second")
+            for word in ("RESTRICTED", "LIMIT", "REVOKED"):
+                ask("ui", ask=word)
+                until(lambda: prompts()[-1] == ("second", session, word) and agent()["billingIssue"])
+                assert agent()["signInTarget"] == ""
+            count = len(prompts())
+            ask("ui", retryBilling=True)
+            until(lambda: len(prompts()) == count + 1 and agent()["billingIssue"])
+            assert prompts()[-1] == ("second", session, "REVOKED")
+            select_payer("funded", success=False)
+            ask("ui", retryBilling=True)
+            until(lambda: agent()["phase"] == "Stopped" and agent()["billingIssue"])
+            assert len(prompts()) == count + 1 and agent()["chatID"] == chat
+            print("PASS Model limits, spending limits, revocation and denied switches never fall back to personal credits")
+
+            ask("ui", agentfull=True, signout=True)
+            until(lambda: "browser" in state["revoked"] and ask("probe")["account"]["phase"] == "signed out")
+            assert not login.exists() and model.exists() and agent()["enabled"]
+            assert ask("probe")["sync"]["phase"] == "off" and not agent()["browserChat"]["on"]
+            print("PASS Signing out of the browser closes sync and browser chat while retaining separate model access")
         finally:
             found = subprocess.run(["lsof", "-t", str(sock)], capture_output=True, text=True)
             for pid in set(found.stdout.split()):

@@ -99,8 +99,9 @@ struct ChatMenu: View {
         Button(chat.isArchived ? "Restore to Chats" : "Archive Chat") { chats.archive(chat.id, !chat.isArchived) }
         if !inHeading {
             Divider()
-            Button("Delete Chat", role: .destructive) { agent.forget(chat) }
-                .disabled(chat.id == agent.chatID && (!agent.canSwitchChat || agent.waitingForTab))
+            let owner = AgentTools.shared.browser?.loadedAgent(for: chat) ?? agent
+            Button("Delete Chat", role: .destructive) { owner.forget(chat) }
+                .disabled(chat.id == owner.chatID && !owner.canSwitchChat)
         }
     }
 }

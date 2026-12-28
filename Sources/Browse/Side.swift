@@ -1248,11 +1248,12 @@ private struct SideRow: View {
 
     @State private var hovering = false
     @State private var shake: CGFloat = 0
+    @State private var activity = ChatActivity.idle
 
     /// The ring or the speaker, which stay for as long as the page loads or
     /// plays (or is muted) and so keep a place of their own at the end of the
     /// row. The cross is only there under the pointer, and takes none.
-    private var status: Bool { !editing && (tab.loading || speaker) }
+    private var status: Bool { !editing && (tab.loading || speaker || activity != .idle) }
     /// The speaker, which can be pressed, and so steps in beside the cross
     /// under the pointer rather than hiding beneath it as the ring does.
     private var speaker: Bool { !tab.loading && (tab.noisy || tab.muted) }
@@ -1291,6 +1292,7 @@ private struct SideRow: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .foregroundStyle(colour)
+                    .accessibilityValue(activity.label)
                     .accessibilityAddTraits(live ? [.isButton, .isSelected] : .isButton)
                     .accessibilityAction { browser.select(tab) }
                     .accessibilityAction(named: "Close Tab", close)
@@ -1302,6 +1304,8 @@ private struct SideRow: View {
                 ZStack {
                     if tab.loading {
                         Ring().transition(.opacity)
+                    } else if !speaker {
+                        activity.transition(.opacity)
                     } else {
                         Speaker(tab: tab).transition(.opacity)
                     }
@@ -1346,7 +1350,9 @@ private struct SideRow: View {
             }
         }
         .animation(Motion.quick, value: tab.loading)
+        .animation(Motion.quick, value: activity)
         .animation(Motion.quick, value: speaker)
+        .tabActivity(tab, browser: browser, into: $activity)
         .background { ground }
         .overlay {
             if tab.pin == nil, !tab.isChat {
@@ -1407,6 +1413,7 @@ private struct SideRow: View {
     private var rowHelp: String {
         let host = tab.address.map { Address.pretty($0) }
         let base = (host != nil && !tab.title.isEmpty && host != tab.label) ? "\(tab.label) — \(host!)" : tab.label
+        if activity != .idle { return "\(base) — \(activity.label)" }
         return tab.asleep ? "\(base) (Sleeping)" : base
     }
 

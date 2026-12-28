@@ -68,7 +68,12 @@ enum Tidy {
     static func run(on web: WKWebView) async -> Outcome {
         // A test run's stand-in never gets the real sign-in.
         let testing = ProcessInfo.processInfo.environment["SEARCH_JEV_URL"] != nil
-        guard let key = testing ? "test" : Jev.key() else { return .signedOut }
+        let key: String?
+        do { key = testing ? "test" : try ModelBilling.shared.key() }
+        catch { return .unavailable(error.localizedDescription) }
+        guard let key else { return .signedOut }
+        let lease = ModelBilling.shared.hold(key)
+        defer { _ = lease }
         guard let found = await survey(web) else { return .unreadable }
         guard !found.isEmpty else { return .judged([]) }
 

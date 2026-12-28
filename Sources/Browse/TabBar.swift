@@ -595,32 +595,76 @@ struct NewChatTabButton: View {
     }
 }
 
-/// Keep the idle label's dimensions so a run never shifts the tabs. Listen
-/// only to phase changes on an agent the browser has already created.
+/// Only phase and requests for input affect a tab or a history row. Streaming
+/// text stays out of the tab strip's update path.
+enum ChatActivity: View {
+    case idle, working, question, approval
+
+    var label: String {
+        switch self {
+        case .idle: return ""
+        case .working: return "Running"
+        case .question: return "Needs your answer"
+        case .approval: return "Needs your approval"
+        }
+    }
+
+    var body: some View {
+        switch self {
+        case .idle: EmptyView()
+        case .working: Ring()
+        case .question, .approval:
+            Image(systemName: self == .question ? "questionmark.circle.fill" : "hand.raised.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(Palette.accent)
+        }
+    }
+}
+
+extension View {
+    /// The shared sidebar has one indicator on its toggle. Only dedicated
+    /// sessions should put a spinner on their own tab.
+    func tabActivity(_ tab: Tab, browser: Browser, into state: Binding<ChatActivity>) -> some View {
+        let agent = browser.loadedAgent(for: tab)
+        return chatActivity(of: agent?.chatTab == tab.id ? agent : nil, into: state)
+    }
+
+    func chatActivity(of agent: Agent?, into state: Binding<ChatActivity>) -> some View {
+        background {
+            if let agent {
+                Color.clear
+                    .onReceive(agent.$phase.combineLatest(agent.$asking)) { phase, ask in
+                        let activity: ChatActivity
+                        if let ask { activity = ask.isQuestion ? .question : .approval }
+                        else { activity = phase == .working ? .working : .idle }
+                        if state.wrappedValue != activity { state.wrappedValue = activity }
+                    }
+                    .id(ObjectIdentifier(agent))
+            }
+        }
+        .onChange(of: agent == nil, initial: true) { _, missing in
+            if missing && state.wrappedValue != .idle { state.wrappedValue = .idle }
+        }
+    }
+}
+
+/// Keep the idle label's dimensions so a run never shifts the tabs.
 struct AgentRunLabel: ViewModifier {
-    let agent: Agent?
-    @Binding var running: Bool
+    let activity: ChatActivity
 
     func body(content: Content) -> some View {
         content
-            .opacity(running ? 0 : 1)
+            .opacity(activity == .idle ? 1 : 0)
             .overlay {
-                if running {
+                if activity != .idle {
                     HStack(spacing: 4) {
-                        Ring(size: 10)
-                        Text("Running")
+                        activity
+                        Text(activity == .working ? "Running" : activity == .question ? "Reply" : "Review")
                             .font(.system(size: 12, weight: .medium))
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                     }
                     .allowsHitTesting(false)
-                }
-            }
-            .background {
-                if let agent {
-                    Color.clear.onReceive(agent.$phase) { phase in
-                        if running != (phase == .working) { running = phase == .working }
-                    }
                 }
             }
     }
@@ -632,7 +676,7 @@ private struct TaskToggle: View {
     @ObservedObject var browser: Browser
     @ObservedObject private var shortcuts = ShortcutStore.shared
     @State private var hovering = false
-    @State private var running = false
+    @State private var activity = ChatActivity.idle
 
     var body: some View {
         let returning = browser.offersChatReturn && browser.active?.isChat != true
@@ -645,8 +689,10 @@ private struct TaskToggle: View {
             else { browser.toggleAgent() }
         } label: {
             ZStack {
-                if running {
+                if activity == .working {
                     Ring(size: 14)
+                } else if activity != .idle {
+                    activity
                 } else {
                     Image(systemName: returning ? "arrow.uturn.left" : "sidebar.right")
                         .font(.system(size: 14, weight: .medium))
@@ -661,16 +707,10 @@ private struct TaskToggle: View {
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
         .animation(Motion.quick, value: open)
-        .background {
-            if browser.agentLoaded {
-                Color.clear.onReceive(browser.agent.$phase) { phase in
-                    running = phase == .working
-                }
-            }
-        }
+        .chatActivity(of: browser.agentLoaded ? browser.agent : nil, into: $activity)
         .accessibilityLabel(label)
-        .accessibilityValue(running ? "Running" : "")
-        .chromeTooltip((running ? "Task running  ·  " : "") + label + (key.map { "   \($0)" } ?? ""), edge: .bottom)
+        .accessibilityValue(activity.label)
+        .chromeTooltip((activity == .idle ? "" : activity.label + "  ·  ") + label + (key.map { "   \($0)" } ?? ""), edge: .bottom)
         .contextMenu {
             NewChatTabItem(browser: browser)
             Button(browser.talkOnStage ? "Beside the page" : "Expand full view") { browser.toggleAgentFull() }
@@ -937,6 +977,7 @@ private struct TabPill: View {
 
     @State private var hovering = false
     @State private var shake: CGFloat = 0
+    @State private var activity = ChatActivity.idle
 
     private var pinned: Bool { tab.pin != nil && !editing }
     /// Too narrow for a title: the site's mark alone, the title in the
@@ -1000,7 +1041,9 @@ private struct TabPill: View {
         .overlay { MiddleClick(act: close) }
         .onHover { hovering = $0 }
         .contextMenu { TabMenu(browser: browser, tab: tab, close: close) }
-        .help(tab.asleep ? "\(tab.label) — Sleeping" : (pinned || compact ? tab.label : ""))
+        .tabActivity(tab, browser: browser, into: $activity)
+        .help(activity != .idle ? "\(tab.label) — \(activity.label)" :
+            tab.asleep ? "\(tab.label) — Sleeping" : (pinned || compact ? tab.label : ""))
         .animation(Motion.quick, value: hovering)
         .animation(Motion.glide, value: editing)
         .animation(Motion.glide, value: tab.pin)
@@ -1017,7 +1060,9 @@ private struct TabPill: View {
     private var loose: some View {
         if compact {
             ZStack {
-                if tab.loading {
+                if activity != .idle {
+                    activity
+                } else if tab.loading {
                     Ring()
                 } else if showsIcon || tab.isChat {
                     Mark.site(tab, browser: browser, size: 15)
@@ -1030,6 +1075,7 @@ private struct TabPill: View {
             .frame(width: span)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(tab.label)
+            .accessibilityValue(activity.label)
             .accessibilityAddTraits(live ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { browser.select(tab) }
         } else {
@@ -1063,6 +1109,7 @@ private struct TabPill: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .foregroundStyle(colour)
+                    .accessibilityValue(activity.label)
                     .accessibilityAddTraits(live ? [.isButton, .isSelected] : .isButton)
                     .accessibilityAction { browser.select(tab) }
                     .accessibilityAction(named: "Close Tab", close)
@@ -1091,6 +1138,8 @@ private struct TabPill: View {
                             .frame(width: 15, height: 15)
                             .background(Palette.ink.opacity(0.07), in: Circle())
                             .transition(.opacity)
+                    } else if activity != .idle {
+                        activity.transition(.opacity)
                     } else if tab.loading {
                         Ring().transition(.opacity)
                     }
@@ -1112,6 +1161,7 @@ private struct TabPill: View {
                 }
                 .animation(Motion.quick, value: hovering)
                 .animation(Motion.quick, value: tab.loading)
+                .animation(Motion.quick, value: activity)
             }
         }
         .padding(.leading, 11)
@@ -1485,7 +1535,6 @@ struct TabMenu: View {
                 .disabled(browser.active?.isChat == true || (tab.isBlank && browser.active?.isBlank != false))
         } else {
             Button("Split View") { browser.toggleSplit() }
-                .disabled(browser.tabs.filter { !$0.isBlank && !$0.isChat }.count < 2)
         }
         Divider()
         // graff on this tab alone (Browser.talk).
