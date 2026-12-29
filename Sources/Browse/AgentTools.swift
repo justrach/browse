@@ -27,6 +27,26 @@ final class AgentTools: ObservableObject {
     private var port: UInt16?
     private let token = UUID().uuidString + UUID().uuidString
     private let routes = NSMapTable<NSString, AcpPipe.Tools>.strongToWeakObjects()
+    private var telegramRoute: TelegramRoute?
+
+    private final class TelegramRoute {
+        let token = UUID().uuidString + UUID().uuidString
+        let owner = "telegram/" + UUID().uuidString
+        weak var browser: Browser?
+        var requests: [UUID: Task<Data, Never>] = [:]
+        init(_ browser: Browser) { self.browser = browser }
+    }
+
+    private enum Caller {
+        case connected(Connect.Caller)
+        case telegram(TelegramRoute)
+
+        var isTelegram: Bool {
+            if case .telegram = self { return true }
+            return false
+        }
+    }
+
     private let openedTabs = NSMapTable<Tab, NSString>(keyOptions: [.weakMemory, .objectPointerPersonality],
                                                        valueOptions: .strongMemory)
     private var waiting: [CheckedContinuation<Bool, Never>] = []
@@ -348,17 +368,18 @@ final class AgentTools: ObservableObject {
 
     nonisolated static var harnessAvailable: Bool { harnessExecutable() != nil }
 
+    private func browseServer(token: String) -> [String: Any]? {
+        guard let port else { return nil }
+        return [
+            "url": "http://127.0.0.1:\(port)/mcp",
+            "headers": ["Authorization": "Bearer \(token)"],
+            "eager": true,
+        ]
+    }
+
     private func configuration(token: String?) -> [String: Any] {
         var servers: [String: Any] = [:]
-        if let token, let port {
-            servers["browse"] = [
-                "url": "http://127.0.0.1:\(port)/mcp",
-                "headers": ["Authorization": "Bearer \(token)"],
-                // Served in full up front, not behind graff's tool
-                // search: in a browser these tools are the point.
-                "eager": true,
-            ] as [String: Any]
-        }
+        if let token { servers["browse"] = browseServer(token: token) }
         if let harness = AgentTools.harnessExecutable() {
             servers["harness"] = [
                 "command": harness.path,
@@ -367,6 +388,33 @@ final class AgentTools: ObservableObject {
             ] as [String: Any]
         }
         return ["mcpServers": servers]
+    }
+
+    /// A paired request gets its own pages and a one-turn bearer. Never
+    /// publish this route in a regular chat's config or a connected app.
+    func withTelegramTools(in window: Browser, perform: (BriefCommand.BrowserTools) async throws -> String) async throws -> String {
+        guard await listening() else { throw CocoaError(.executableLoad) }
+        try Task.checkCancellation()
+        let route = TelegramRoute(window)
+        guard telegramRoute == nil, window.prefs.usesAgent, Links.browser === window,
+              let server = browseServer(token: route.token) else { throw CancellationError() }
+        browser = window
+        telegramRoute = route
+        defer { if telegramRoute === route { revokeTelegramTools() } }
+        let names = Self.telegramTools.compactMap { $0["name"] as? String }
+        return try await perform(.init(server: server, names: names))
+    }
+
+    func revokeTelegramTools() {
+        guard let route = telegramRoute else { return }
+        telegramRoute = nil
+        for request in route.requests.values { request.cancel() }
+        stopClient(route.owner)
+    }
+
+    private func current(_ route: TelegramRoute) -> Bool {
+        guard let browser else { return false }
+        return telegramRoute === route && route.browser === browser && Links.browser === browser && browser.prefs.usesAgent
     }
 
     /// A project server wins over both ACP and GRAFF_MCP_CONFIG by name.
@@ -454,6 +502,24 @@ final class AgentTools: ObservableObject {
             return HTTPRequest.reply(401, nil)
         }
         let bearer = String(header.dropFirst("Bearer ".count))
+        if let route = telegramRoute, route.token == bearer {
+            guard request.path == "/mcp", current(route) else { return HTTPRequest.reply(403, nil) }
+            guard let message = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
+            else { return HTTPRequest.reply(400, nil) }
+            // HTTP connections run independently of the Graff process.
+            // Stop pending reads and waits as soon as its grant expires.
+            let id = UUID()
+            let work = Task { @MainActor in
+                guard self.current(route) else { return HTTPRequest.reply(403, nil) }
+                let response = await self.rpc(message, owner: route.owner, caller: .telegram(route))
+                guard self.current(route) else { return HTTPRequest.reply(403, nil) }
+                guard let response else { return HTTPRequest.reply(202, nil) }
+                return HTTPRequest.reply(200, try? JSONSerialization.data(withJSONObject: response))
+            }
+            route.requests[id] = work
+            defer { route.requests[id] = nil }
+            return await work.value
+        }
         let route = routes.object(forKey: bearer as NSString)
         guard bearer == token || route != nil else { return HTTPRequest.reply(401, nil) }
         guard let message = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any] else {
@@ -547,7 +613,7 @@ final class AgentTools: ObservableObject {
                 activeURL = clientPages.last?.web.url ?? browser?.active?.address
                 connect.drove(caller, pages: clientPages.count, action: AgentTools.actionLabel(name), url: activeURL)
             }
-            let response = await rpc(message, owner: owner, caller: caller)
+            let response = await rpc(message, owner: owner, caller: .connected(caller))
             if isCall {
                 let afterPages = pages.filter { $0.owner.hasPrefix(caller.id) }
                 connect.drove(caller, pages: afterPages.count, action: nil, url: afterPages.last?.web.url ?? activeURL)
@@ -580,7 +646,7 @@ final class AgentTools: ObservableObject {
     // MARK: - MCP
 
     /// One JSON-RPC message; nothing back for a notification.
-    private func rpc(_ message: [String: Any], owner: String, caller: Connect.Caller?) async -> [String: Any]? {
+    private func rpc(_ message: [String: Any], owner: String, caller: Caller?) async -> [String: Any]? {
         guard let id = message["id"], !(id is NSNull) else { return nil }
         let method = message["method"] as? String ?? ""
         let params = message["params"] as? [String: Any] ?? [:]
@@ -591,22 +657,31 @@ final class AgentTools: ObservableObject {
                 "protocolVersion": params["protocolVersion"] as? String ?? "2025-06-18",
                 "capabilities": ["tools": ["listChanged": false]],
                 "serverInfo": ["name": "browse", "title": "browse", "version": Updater.version],
-                "instructions": AgentTools.instructions,
+                "instructions": caller?.isTelegram == true ? Self.telegramInstructions : Self.instructions,
             ]
         case "ping":
             reply["result"] = [String: Any]()
         case "tools/list":
             // A connected app sees only what it may use.
-            let offered = caller.map { caller in
-                AgentTools.tools.filter { tool in
+            let offered: [[String: Any]]
+            switch caller {
+            case .connected(let caller):
+                offered = AgentTools.tools.filter { tool in
                     Connect.scope(of: tool["name"] as? String ?? "").map(caller.may) ?? false
                 }
-            } ?? AgentTools.tools
+            case .telegram: offered = Self.telegramTools
+            case nil: offered = Self.tools
+            }
             reply["result"] = ["tools": offered]
         case "tools/call":
             let name = params["name"] as? String ?? ""
             let arguments = params["arguments"] as? [String: Any] ?? [:]
-            reply["result"] = await call(name, arguments, owner: owner, caller: caller)
+            if case .telegram(let route) = caller,
+               !current(route) || !Self.telegramTools.contains(where: { $0["name"] as? String == name }) {
+                reply["result"] = Self.failed("This tool is unavailable for this browser request.")
+            } else {
+                reply["result"] = await call(name, arguments, owner: owner, caller: caller)
+            }
         default:
             // `server/discover` among them: graff asks it first, and an
             // error here is what tells it this is the simpler, older kind
@@ -614,6 +689,22 @@ final class AgentTools: ObservableObject {
             reply["error"] = ["code": -32601, "message": "Method not found: \(method)"]
         }
         return reply
+    }
+
+    private static let telegramInstructions = """
+    Search the web with search, then read_pages. Use tabs to find regular web tabs by id. \
+    Use open for a temporary page, snapshot for controls, and open_tab or show for a tab \
+    that should remain open after the task. Screenshots capture only web page content.
+    """
+
+    // Use the browser MCP scopes. Keep Jev's separate model calls out of
+    // this route, and offer only in-memory page images.
+    private static let telegramTools: [[String: Any]] = tools.compactMap { tool in
+        guard let name = tool["name"] as? String, name != "drive", Connect.scope(of: name) != nil else { return nil }
+        guard name == "screenshot" else { return tool }
+        return AgentTools.tool(name, "Capture a web page as an inline image.", [
+            "page": page, "full_page": ["type": "boolean"], "selector": ["type": "string"]
+        ])
     }
 
     static let instructions = """
@@ -809,11 +900,12 @@ final class AgentTools: ObservableObject {
 
     // MARK: - the tools
 
-    private func call(_ name: String, _ arguments: [String: Any], owner: String, caller: Connect.Caller?) async -> [String: Any] {
+    private func call(_ name: String, _ arguments: [String: Any], owner: String, caller: Caller?) async -> [String: Any] {
         guard let browser else { return AgentTools.failed("browse has no window") }
         switch name {
         case "search":
-            guard let query = arguments["query"] as? String, let url = browser.searchURL(for: query) else {
+            guard let query = arguments["query"] as? String, let url = browser.searchURL(for: query),
+                  caller?.isTelegram != true || Self.webURL(url) else {
                 return AgentTools.failed("search needs a query")
             }
             let sheet = await load(url, as: "Search: \(query)", reading: true, owner: owner)
@@ -827,7 +919,7 @@ final class AgentTools: ObservableObject {
             return AgentTools.text(said)
 
         case "read_pages":
-            let urls = (arguments["urls"] as? [Any] ?? []).compactMap { ($0 as? String).flatMap { address($0, browser) } }
+            let urls = (arguments["urls"] as? [Any] ?? []).compactMap { ($0 as? String).flatMap { address($0, browser, caller) } }
             guard !urls.isEmpty else { return AgentTools.failed("read_pages needs urls") }
             let limit = arguments["limit"] as? Int ?? 8_000
             let chosen = Array(urls.prefix(12))
@@ -847,7 +939,7 @@ final class AgentTools: ObservableObject {
                 all.reserveCapacity(chosen.count)
                 for await one in group {
                     all.append(one)
-                    if nextIndex < chosen.count {
+                    if !Task.isCancelled, nextIndex < chosen.count {
                         let index = nextIndex
                         let url = chosen[index]
                         nextIndex += 1
@@ -859,7 +951,7 @@ final class AgentTools: ObservableObject {
             return AgentTools.text(read.joined(separator: "\n\n"))
 
         case "open":
-            guard let url = address(arguments["url"], browser) else { return AgentTools.failed("open needs a url") }
+            guard let url = address(arguments["url"], browser, caller) else { return AgentTools.failed("open needs a url") }
             let sheet = await load(url, as: nil, owner: owner)
             return AgentTools.said(describe(sheet))
 
@@ -935,7 +1027,7 @@ final class AgentTools: ObservableObject {
             }
 
         case "go":
-            guard let url = address(arguments["url"], browser) else { return AgentTools.failed("go needs a url") }
+            guard let url = address(arguments["url"], browser, caller) else { return AgentTools.failed("go needs a url") }
             return await on(arguments, browser, owner, caller) { target in
                 target.go(url)
                 await target.settled()
@@ -1125,6 +1217,9 @@ final class AgentTools: ObservableObject {
         case "screenshot":
             let targetKind = (arguments["target"] as? String ?? "page").lowercased()
             let saveTo = (arguments["save_to"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if caller?.isTelegram == true, targetKind != "page" || saveTo != nil {
+                return Self.failed("Only inline page screenshots are available.")
+            }
             let wantPNG = saveTo?.lowercased().hasSuffix(".png") == true
             if targetKind == "window" {
                 if let refused = await refusedTabs(caller) { return refused }
@@ -1166,7 +1261,8 @@ final class AgentTools: ObservableObject {
                         cropRect = CGRect(x: 0, y: 0, width: w, height: h)
                     }
                 }
-                guard let (data, mime, rawPNG) = await AgentTools.picture(target.web, rect: cropRect, wantPNG: wantPNG) else {
+                guard !Task.isCancelled,
+                      let (data, mime, rawPNG) = await AgentTools.picture(target.web, rect: cropRect, wantPNG: wantPNG) else {
                     return AgentTools.failed("No picture")
                 }
                 return AgentTools.imageReply(data: data, mime: mime, rawPNG: rawPNG, saveTo: saveTo)
@@ -1187,7 +1283,7 @@ final class AgentTools: ObservableObject {
             return AgentTools.said(["your pages": pages.filter { $0.owner == owner }.map(describe), "the user's tabs": theirs])
 
         case "open_tab":
-            guard let url = address(arguments["url"], browser) else { return AgentTools.failed("open_tab needs a url") }
+            guard let url = address(arguments["url"], browser, caller) else { return AgentTools.failed("open_tab needs a url") }
             if let refused = await refusedTabs(caller) { return refused }
             let foreground = (arguments["foreground"] as? Bool ?? true) && (caller != nil || owner == visibleOwner)
             let tab = browser.open(url, foreground: foreground, atEnd: true, agentGroup: "Agent")
@@ -1200,7 +1296,8 @@ final class AgentTools: ObservableObject {
             }
             let ref = (arguments["page"] as? String ?? "").lowercased()
             if let sheet = pages.first(where: { $0.id == ref && $0.owner == owner }) {
-                guard let url = sheet.web.url else { return AgentTools.failed("\(ref) has no address yet") }
+                guard let url = sheet.web.url, caller?.isTelegram != true || Self.webURL(url)
+                else { return AgentTools.failed("\(ref) has no web address yet") }
                 let tab = browser.open(url, foreground: true, atEnd: true, agentGroup: "Agent")
                 if caller == nil { openedTabs.setObject(owner as NSString, forKey: tab) }
                 return AgentTools.said(["tab": AgentTools.short(tab), "url": url.absoluteString, "group": "agent"])
@@ -1330,6 +1427,7 @@ final class AgentTools: ObservableObject {
 
     /// Load, extract text, and close a disposable reading sheet for `read_pages`.
     private func readPage(_ url: URL, limit: Int, owner: String) async -> String {
+        guard !Task.isCancelled else { return "" }
         let sheet = await load(url, as: nil, reading: true, owner: owner)
         let scriptLimit = max(1_000, min(limit + 2_000, 200_000))
         let (text, error) = await sheet.run(Agent.pageTextScript(limit: scriptLimit))
@@ -1464,7 +1562,26 @@ final class AgentTools: ObservableObject {
     /// user's, or — named by neither — the owner's latest. A connected app
     /// reaches a tab of the user's only with act-user-tabs and the user's
     /// yes (Connect.allowTabs).
-    private func on(_ arguments: [String: Any], _ browser: Browser, _ owner: String, _ caller: Connect.Caller?, _ act: (Target) async -> [String: Any]) async -> [String: Any] {
+    private func on(_ arguments: [String: Any], _ browser: Browser, _ owner: String, _ caller: Caller?, _ act: (Target) async -> [String: Any]) async -> [String: Any] {
+        func useTab(_ tab: Tab) async -> [String: Any] {
+            if let refused = await refusedTabs(caller) { return refused }
+            let target = TabTarget(tab: tab)
+            if caller?.isTelegram == true, tab.wake() || tab.built?.isLoading == true || tab.built?.url == nil {
+                // A background wake can defer navigation until the view
+                // reaches a window. Wait for loading to begin before settling.
+                let deadline = ContinuousClock.now + .seconds(3)
+                while !Task.isCancelled, let web = tab.built, web.url == nil, !web.isLoading,
+                      ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                await target.settled()
+                guard !Task.isCancelled, browser.tabs.contains(where: { $0 === tab }),
+                      Self.webURL(tab.built?.url), canTarget(tab, in: browser, owner: owner, caller: caller) else {
+                    return Self.failed("The tab changed while it was waking up. Check the available tabs.")
+                }
+            }
+            return await act(target)
+        }
         let ref = (arguments["page"] as? String ?? "").lowercased()
         let mine = pages.filter { $0.owner == owner }
         if ref == "active" {
@@ -1473,8 +1590,7 @@ final class AgentTools: ObservableObject {
                   canTarget(active, in: browser, owner: owner, caller: caller) else {
                 return AgentTools.failed("This chat has no available web tab. Use a page id from `tabs`.")
             }
-            if let refused = await refusedTabs(caller) { return refused }
-            return await act(TabTarget(tab: active))
+            return await useTab(active)
         }
         // Codegraff pinned to a tab (Agent.pinned): named by neither, it's
         // that tab — graff's own, never a connected app's.
@@ -1486,21 +1602,24 @@ final class AgentTools: ObservableObject {
             return await act(TabTarget(tab: pinned))
         }
         if let sheet = ref.isEmpty ? mine.last : mine.first(where: { $0.id == ref }) {
+            if case .telegram(let route) = caller, !current(route) || !Self.webURL(sheet.web.url) {
+                return Self.failed("That web page is unavailable.")
+            }
             sheet.lastUsed = Date()
             if owner == visibleOwner, !sheet.reading { refreshPages() }
             return await act(sheet)
         }
-        if let tab = tab(ref, browser, owner, caller) {
-            if let refused = await refusedTabs(caller) { return refused }
-            return await act(TabTarget(tab: tab))
-        }
+        if let tab = tab(ref, browser, owner, caller) { return await useTab(tab) }
         return AgentTools.failed(ref.isEmpty ? "No page open yet — `open` one, or pass `page: \"active\"` for the user's frontmost tab" : "No page or tab “\(ref)” — see `tabs`")
     }
 
     /// Nil when the user's tabs are this caller's to use; otherwise the
     /// refusal a connected app gets as a 403.
-    private func refusedTabs(_ caller: Connect.Caller?) async -> [String: Any]? {
-        guard let caller else { return nil }
+    private func refusedTabs(_ caller: Caller?) async -> [String: Any]? {
+        if case .telegram(let route) = caller {
+            return current(route) ? nil : Self.failed("Full browser access ended.")
+        }
+        guard case .connected(let caller) = caller else { return nil }
         guard caller.may(.userTabs) else {
             return [AgentTools.refusal: ["error": "out_of_scope", "tool": "the user's tabs", "scope": Connect.Scope.userTabs.rawValue]]
         }
@@ -1511,8 +1630,12 @@ final class AgentTools: ObservableObject {
     /// Preserve explicit multi-tab actions for the visible chat. Once in
     /// the background a worker can only drive its own page or tabs it
     /// opened, and cannot take over another running chat's target.
-    private func canTarget(_ tab: Tab, in browser: Browser, owner: String, caller: Connect.Caller?) -> Bool {
+    private func canTarget(_ tab: Tab, in browser: Browser, owner: String, caller: Caller?) -> Bool {
         guard !tab.isChat else { return false }
+        if case .telegram(let route) = caller {
+            return current(route) && !tab.shy && !tab.bench && !tab.popup
+                && Self.webURL(tab.address) && Self.webURL(tab.built?.url ?? tab.address)
+        }
         guard caller == nil else { return true }
         guard let agent = agent(for: owner) else { return false }
         let opener = openedTabs.object(forKey: tab) as String?
@@ -1522,16 +1645,23 @@ final class AgentTools: ObservableObject {
         return browser.isSelectedAgent(agent) || agent.ownerPage === tab || opener == owner
     }
 
-    private func tab(_ ref: String, _ browser: Browser, _ owner: String, _ caller: Connect.Caller?) -> Tab? {
+    private func tab(_ ref: String, _ browser: Browser, _ owner: String, _ caller: Caller?) -> Tab? {
         guard !ref.isEmpty else { return nil }
         return browser.tabs.first {
             $0.id.uuidString.lowercased().hasPrefix(ref) && canTarget($0, in: browser, owner: owner, caller: caller)
         }
     }
 
-    private func address(_ value: Any?, _ browser: Browser) -> URL? {
-        guard let typed = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !typed.isEmpty else { return nil }
-        return browser.destination(for: typed)
+    private static func webURL(_ url: URL?) -> Bool {
+        guard let url, let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              url.host() != nil, url.user == nil, url.password == nil else { return false }
+        return true
+    }
+
+    private func address(_ value: Any?, _ browser: Browser, _ caller: Caller?) -> URL? {
+        guard let typed = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !typed.isEmpty,
+              let url = browser.destination(for: typed), caller?.isTelegram != true || Self.webURL(url) else { return nil }
+        return url
     }
 
     private func describe(_ sheet: Sheet) -> [String: Any] {
@@ -2211,7 +2341,8 @@ private protocol Target {
 
 extension Target {
     func run(_ script: String) async -> (Any?, String?) {
-        await withCheckedContinuation { done in
+        guard !Task.isCancelled else { return (nil, "Cancelled") }
+        return await withCheckedContinuation { done in
             web.evaluateJavaScript(script) { value, error in
                 done.resume(returning: (value, error?.localizedDescription))
             }
@@ -2241,7 +2372,7 @@ extension Target {
         try? await Task.sleep(nanoseconds: initialWaitNs)
         var last = -1
         var still = 0
-        while web.isLoading, Date() < limit {
+        while !Task.isCancelled, web.isLoading, Date() < limit {
             let (state, _) = await run("document.readyState + '|' + (document.body ? document.body.textContent.length : 0)")
             let parts = (state as? String)?.split(separator: "|") ?? []
             let length = parts.count == 2 ? Int(parts[1]) ?? 0 : 0

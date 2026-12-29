@@ -62,6 +62,49 @@ struct Agent {
         fatalError("Timed out waiting for scheduled brief")
     }
 
+    @MainActor static func checkBrowser(_ command: BriefCommand, mock: URL) async throws {
+        let server: [String: Any] = ["url": "http://127.0.0.1:1/mcp", "eager": true,
+                                     "headers": ["Authorization": "Bearer fixture-token"]]
+        let tools = BriefCommand.BrowserTools(server: server, names: ["search", "read", "click"])
+        let files = FileManager.default
+        let marker = Store.file("working")
+        let calls = Store.file("calls")
+        let before = try Data(contentsOf: calls)
+        do {
+            _ = try await command.telegram(mock, prompt: "Browser inbox", model: "provider/model",
+                                           effort: "high", inbox: true, browser: tools)
+            fatalError("Inbox previews must never be combined with browser tools")
+        } catch let error as CocoaError where error.code == .executableLoad {}
+        do {
+            _ = try await command.telegram(mock, prompt: "Browser empty", model: "provider/model",
+                                           effort: "high", browser: .init(server: server, names: []))
+            fatalError("Browser mode requires an explicit tool list")
+        } catch let error as CocoaError where error.code == .executableLoad {}
+        let after = try Data(contentsOf: calls)
+        precondition(before == after)
+
+        let result = try await command.telegram(mock, prompt: "Browser private message @[image.png]",
+                                                model: "provider/model", effort: "high", browser: tools)
+        precondition(result == "Final answer")
+        let first = try String(contentsOf: marker, encoding: .utf8)
+        precondition(!first.isEmpty && !files.fileExists(atPath: first))
+        try files.removeItem(at: marker)
+
+        let interrupted = Task {
+            try await command.telegram(mock, prompt: "Browser wait", model: "provider/model",
+                                       effort: "high", browser: tools)
+        }
+        while !files.fileExists(atPath: marker.path) { try await Task.sleep(for: .milliseconds(10)) }
+        interrupted.cancel()
+        do {
+            _ = try await interrupted.value
+            fatalError("Cancelled task returned a reply")
+        } catch is CancellationError {}
+        let second = try String(contentsOf: marker, encoding: .utf8)
+        precondition(!second.isEmpty && second != first && !files.fileExists(atPath: second))
+        print("PASS Browser turns only grant the requested MCP tools and remove their private files on completion or cancellation")
+    }
+
     @MainActor static func run() async throws {
         let mock = Store.file("mock")
         let calls = Store.file("calls")
@@ -87,6 +130,7 @@ struct Agent {
         } catch is CancellationError {}
         print("PASS Unsupported commands receive no prompt, partial output is rejected and slow commands time out")
 
+        try await checkBrowser(command, mock: mock)
         let message = "private message --yolo @[image.png]\n\nAttached images (local files):\n- /tmp/example.png"
         let reply = try await command.telegram(mock, prompt: message, model: "provider/model", effort: "high")
         precondition(reply == "Final answer")

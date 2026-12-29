@@ -357,7 +357,7 @@ struct SettingsPanel: View {
         SearchEntry(.agent, "Keep a conversation per tab", "Run independent chats beside different pages", keywords: "parallel tasks separate sidebar chats tabs"),
         SearchEntry(.agent, "Keep a draft per tab", "Remember unsent graff drafts independently for each tab", keywords: "drafts tabs composer"),
         SearchEntry(.agent, "Continue in browser", "Access this conversation from another device", keywords: "remote mobile browser chat"),
-        SearchEntry(.agent, "Telegram", "Chat with Graff from your phone", keywords: "bot botfather pair messenger remote"),
+        SearchEntry(.agent, "Telegram", "Chat with Graff from your phone", keywords: "bot botfather pair messenger remote full browser access gmail"),
         SearchEntry(.agent, "Model billing", "Choose who pays for CodeGraff model requests", keywords: "organization organisation switch credit personal billing 402"),
         SearchEntry(.agent, "Other accounts", "Sign into Codex, Kimi, and other providers via graff login", keywords: "providers models api key login"),
 

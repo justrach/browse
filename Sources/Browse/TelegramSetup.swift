@@ -11,6 +11,18 @@ struct TelegramCard: View {
             Line("Telegram", detail) {
                 Pill(chat.phase == .off ? "Set up…" : "Open…") { showing = true }
             }
+            if chat.browserAccess {
+                Rule()
+                HStack {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text("Full browser access is on").font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    Pill("Turn off") { chat.setBrowserAccess(false) }
+                        .accessibilityLabel("Turn off full browser access")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+            }
         }
         .sheet(isPresented: $showing) { TelegramSetup(prefs: prefs) }
     }
@@ -25,6 +37,31 @@ struct TelegramCard: View {
     }
 }
 
+/// Keep a stop control on the Mac even after the pairing sheet is closed.
+struct TelegramActivity: View {
+    @ObservedObject private var chat = TelegramSession.shared
+
+    var body: some View {
+        if chat.browserAccess, chat.working, case .linked(let name) = chat.phase {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text(verbatim: "Telegram · \(name) · Full browser access")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Palette.ink).lineLimit(1)
+                Pill("Stop", action: chat.stop)
+                Pill("Turn off") { chat.setBrowserAccess(false) }
+                    .help("Stop the task and turn off full browser access")
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 6)
+            .padding(.vertical, 5)
+            .background(Palette.ground, in: Capsule())
+            .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
+            .shadow(color: .black.opacity(0.14), radius: 18, y: 6)
+        }
+    }
+}
+
 struct TelegramSetup: View {
     @ObservedObject var prefs: Preferences
     @ObservedObject private var chat = TelegramSession.shared
@@ -33,6 +70,7 @@ struct TelegramSetup: View {
     @State private var token = ""
     @State private var error: String?
     @State private var draft = ""
+    @State private var confirmingAccess = false
     @FocusState private var typing: Bool
 
     var body: some View {
@@ -93,6 +131,13 @@ struct TelegramSetup: View {
         .frame(width: 500)
         .background(Palette.ground)
         .animation(Motion.quick, value: chat.phase)
+        .onChange(of: chat.phase) { _, _ in confirmingAccess = false }
+        .alert("Allow full browser access?", isPresented: $confirmingAccess) {
+            Button("Cancel", role: .cancel) {}
+            Button("Allow for This Connection", role: .destructive) { chat.setBrowserAccess(true) }
+        } message: {
+            Text(verbatim: accessWarning)
+        }
         .onDisappear {
             token = ""
             if chat.phase == .practice { chat.disconnect() }
@@ -152,7 +197,7 @@ struct TelegramSetup: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                    detail("Your plan or credits apply. Gmail summaries require approval on this Mac each time.")
+                    detail("Your plan or credits apply. By default, you approve each Gmail summary on this Mac.")
                 }
                 Spacer()
                 Button("Try without a bot") {
@@ -195,6 +240,50 @@ struct TelegramSetup: View {
         return CIContext().createCGImage(image, from: image.extent)
     }
 
+    private var accessWarning: String {
+        let recipient: String
+        if case .linked(let name) = chat.phase {
+            recipient = "Anyone using \(name) via @\(chat.bot) can direct Graff. Replies go back to that Telegram chat."
+        } else {
+            recipient = "This local test uses your real browser. No replies go to Telegram."
+        }
+        return """
+        \(recipient)
+
+        Graff can search, read regular tabs, take page screenshots, run page scripts and submit forms without asking again, even on signed-in sites like Gmail. This can send messages, change account data or make purchases.
+
+        Private page content may go to your selected model (\(model)). Switching modes clears the chat on this Mac. Access lasts until you turn it off, disconnect or quit Browse.
+        """
+    }
+
+    private var accessControl: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text("Full browser access").fontWeight(.medium)
+                }
+                detail(chat.browserAccess
+                    ? "Graff can read signed-in pages and act without asking, including in Gmail."
+                    : "Allow Graff to search, read and act on signed-in pages without asking each time.")
+            }
+            Spacer(minLength: 0)
+            Toggle("Full browser access", isOn: Binding(
+                get: { chat.browserAccess },
+                set: { enabled in
+                    if enabled { confirmingAccess = true }
+                    else { chat.setBrowserAccess(false) }
+                }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .disabled(chat.working && !chat.browserAccess)
+        }
+        .padding(12)
+        .background(chat.browserAccess ? Color.orange.opacity(0.1) : Palette.wash, in: RoundedRectangle(cornerRadius: 10))
+    }
+
     private var conversation: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -202,8 +291,11 @@ struct TelegramSetup: View {
                 Spacer()
                 if !prefs.agentEffort.isEmpty { detail(prefs.agentEffort.capitalized) }
             }
+            accessControl
             if chat.turns.isEmpty {
-                if chat.phase == .practice {
+                if chat.browserAccess {
+                    detail("Try “Summarize the page I’m on” or “Search for reviews of the camera in my current tab.”")
+                } else if chat.phase == .practice {
                     detail("Try a sample or type a message. The reply uses your actual Graff model and allowance.")
                 } else {
                     detail("Send a question to @\(chat.bot) in Telegram. Use /stop to interrupt a task or /new to start fresh.")
@@ -258,8 +350,12 @@ struct TelegramSetup: View {
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(Palette.hairline))
                 if draft.utf16.count > 4096 { detail("Shorten your message to 4,096 characters.") }
             } else {
-                detail("Send /inbox with Gmail open in Browse. Approve each summary on this Mac.")
-                detail("Done keeps Telegram connected while Browse runs. Disconnect clears this chat on the Mac.")
+                if chat.browserAccess {
+                    detail("Send /inbox for a Gmail summary without a Mac prompt. Done leaves full access on.")
+                } else {
+                    detail("Send /inbox with Gmail open in Browse. Approve each summary on this Mac. Done keeps Telegram connected.")
+                }
+                detail("Keep Browse running. Disconnect clears this chat on the Mac.")
             }
         }
     }
@@ -290,6 +386,18 @@ struct TelegramSetup: View {
         chat.start(transport: api, guides: prefs.agentGuides, inbox: { [prefs, weak chat] in
             guard let chat else { throw CancellationError() }
             return try await TelegramMailbox.summarize(prefs: prefs, session: chat)
+        }, browser: { [prefs, weak chat] prompt in
+            guard let chat, chat.browserAccess, prefs.usesAgent,
+                  let command = await Agent.locate(custom: prefs.agentPath),
+                  let window = Links.browser, window.prefs === prefs else { throw CocoaError(.executableNotLoadable) }
+            try Task.checkCancellation()
+            return try await AgentTools.shared.withTelegramTools(in: window) { tools in
+                guard chat.browserAccess else { throw CancellationError() }
+                return try await BriefCommand().telegram(command.program, prompt: prompt,
+                    model: prefs.agentModel, effort: prefs.agentEffort, browser: tools)
+            }
+        }, revoke: {
+            AgentTools.shared.revokeTelegramTools()
         }) { [prefs] prompt in
             guard prefs.usesAgent, let command = await Agent.locate(custom: prefs.agentPath), prefs.usesAgent
             else { throw CocoaError(.executableNotLoadable) }
