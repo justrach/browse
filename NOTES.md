@@ -1,3 +1,5 @@
+Browse Monterey · You can now let Graff search the web, read regular tabs and act on signed-in sites from your paired Telegram chat. Full browser access starts off. Turn it on in Settings › Agent › Telegram to approve this connection once, including Gmail summaries. Use Stop to interrupt a task or Turn off to revoke access.
+
 Browse Big Sur · Run chats side by side, each with its own stream, draft and Stop button. Pair Telegram with Graff on your Mac and approve each Gmail preview summary before sharing. Choose Personal or an eligible organization for CodeGraff models. ChatGPT plan limits now have their own message. See the agents before you type and press ⌘D for a fresh right pane.
 
 Browse Pacific · Open a task from the top-right corner and keep chat beside the page as you browse. Use the top-left button to switch tab layouts, and follow research progress from the checklist above the reply box. Turn on Automatic agents in Settings → Agent to let Scout, Tally, Pip, Atlas, Echo, Muse, Sage and Patch help in your current chat with your chosen model.

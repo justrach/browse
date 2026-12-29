@@ -6,6 +6,8 @@ All notable changes to **browse** are documented here, newest first.
 
 ## Unreleased
 
+## 1.22.0 (Monterey) — 29 December 2026
+
 ### Added
 
 - Turn on **Full browser access** in **Settings › Agent › Telegram** to let Graff search, read and act on signed-in pages from your paired chat. Access starts off and requires confirmation on the Mac for each connection.
