@@ -81,9 +81,10 @@ import Foundation
     var revision = 0
 }
 @MainActor final class TelegramSession {
-    enum InboxFailure: Error { case unavailable, declined, changed, unreadable }
-    enum Phase { case linked(String), practice, off }
+    enum InboxFailure: Error { case unavailable, declined, changed, unreadable, ambiguous }
+    enum Phase: Equatable { case linked(String), practice, off }
     var phase = Phase.linked("@tester")
+    var browserAccess = false
     let bot = "example_bot"
     var onApproval: (() -> Void)?
     func inboxApproved() async { onApproval?() }
@@ -91,9 +92,11 @@ import Foundation
 @MainActor enum TelegramInbox {
     enum Failure: Error { case noUnread }
     static var reads = [WKWebView]()
+    static var onRead: (() -> Void)?
     static func canRead(_ url: URL) -> Bool { url.fragment == "inbox" }
     static func read(_ web: WKWebView) async throws -> String {
         reads.append(web)
+        onRead?()
         return "test rows"
     }
 }
@@ -103,9 +106,11 @@ struct Agent {
 }
 @MainActor struct BriefCommand {
     static var calls = 0
+    static var onReply: (() -> Void)?
     func telegram(_ program: URL, prompt: String, model: String, effort: String, inbox: Bool) async throws -> String {
         precondition(program.path == "/mock" && prompt == "test rows" && model == "test/model" && effort == "high" && inbox)
         Self.calls += 1
+        Self.onReply?()
         return "summary"
     }
 }
@@ -180,5 +185,44 @@ struct Agent {
         try await expect(.changed, changedAfterRead)
         precondition(TelegramInbox.reads.count == 2)
         print("PASS Inbox or route changes invalidate approval before reading or sending data")
+
+        browser.prefs.agentModel = "test/model"
+        browser.prefs.agentPath = "/mock"
+        session.onApproval = nil
+        let switched = await pending()
+        session.browserAccess = true
+        host.endSheet(host.attachedSheet!, returnCode: .alertSecondButtonReturn)
+        try await expect(.changed, switched)
+        precondition(TelegramInbox.reads.count == 2)
+
+        browser.active = browser.tabs.first
+        do {
+            _ = try await TelegramMailbox.summarize(prefs: browser.prefs, session: session)
+            fatalError("Guessed an inbox")
+        } catch Failure.ambiguous {}
+        precondition(TelegramInbox.reads.count == 2 && BriefCommand.calls == 1)
+        browser.active = second
+        let active = try await TelegramMailbox.summarize(prefs: browser.prefs, session: session)
+        precondition(active == "summary" && TelegramInbox.reads.last === second.built)
+        browser.active = browser.tabs.first
+        second.shy = true
+        let only = try await TelegramMailbox.summarize(prefs: browser.prefs, session: session)
+        precondition(only == "summary" && TelegramInbox.reads.last === inbox.built)
+        precondition(NSAlert.shown == nil && BriefCommand.calls == 3)
+        TelegramInbox.onRead = { session.browserAccess = false }
+        do {
+            _ = try await TelegramMailbox.summarize(prefs: browser.prefs, session: session)
+            fatalError("Shared a preview after access was revoked")
+        } catch Failure.changed {}
+        precondition(BriefCommand.calls == 3)
+        session.browserAccess = true
+        TelegramInbox.onRead = nil
+        BriefCommand.onReply = { session.browserAccess = false }
+        do {
+            _ = try await TelegramMailbox.summarize(prefs: browser.prefs, session: session)
+            fatalError("Returned a summary after access was revoked")
+        } catch Failure.changed {}
+        precondition(BriefCommand.calls == 4)
+        print("PASS Full access uses only the active or sole eligible inbox and mode changes invalidate requests")
     }
 }

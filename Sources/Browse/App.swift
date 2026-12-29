@@ -804,6 +804,7 @@ struct ContentView: View {
         VStack(spacing: 8) {
             AnnouncementToast(overlay: browser.overlayState)
             ConnectPill()
+            TelegramActivity()
             if let ask = browser.asking {
                 captureAsking(ask)
                     .transition(.move(edge: .bottom).combined(with: .opacity))

@@ -40,7 +40,7 @@ private final class TelegramMock: URLProtocol {
             case -1:
                 reply = #"""
                 {"ok":true,"result":[
-                  {"update_id":11,"message":{"chat":{"id":6123456789,"type":"private"},"from":{"id":6123456789,"is_bot":false,"username":"alice"},"text":"hi"}},
+                  {"update_id":11,"message":{"chat":{"id":6123456789,"type":"private"},"from":{"id":6123456789,"is_bot":false,"username":"alice"},"text":"hi","date":1800000000}},
                   {"update_id":12,"message":{"chat":{"id":1,"type":"group"},"from":{"id":1,"is_bot":false},"text":"group"}},
                   {"update_id":13,"message":{"chat":{"id":1,"type":"private"},"from":{"id":1,"is_bot":true},"text":"bot"}},
                   {"update_id":14,"message":{"chat":{"id":1,"type":"private"},"from":{"id":2,"is_bot":false},"text":"mismatch"}},
@@ -113,6 +113,7 @@ private final class TelegramMock: URLProtocol {
         precondition(name == "test_bot" && empty.isEmpty && batch.map(\.id) == Array(11...18))
         let messages = batch.compactMap(\.message)
         precondition(messages.count == 1 && messages[0].sender == 6123456789 && messages[0].name == "@alice")
+        precondition(messages[0].date == 1_800_000_000)
         let sent = try await api.send(chat: messages[0].chat, text: "*plain*")
         try await api.edit(chat: messages[0].chat, message: sent, text: "*plain*")
         let start = ContinuousClock.now

@@ -1,8 +1,8 @@
 import Foundation
 
-private func update(_ id: Int64, _ text: String, sender: Int64 = 8, chat: Int64? = nil) -> TelegramUpdate {
+private func update(_ id: Int64, _ text: String, sender: Int64 = 8, chat: Int64? = nil, date: Int64? = nil) -> TelegramUpdate {
     TelegramUpdate(id: id, message: TelegramMessage(chat: chat ?? sender, sender: sender,
-                                                   name: "@person\(sender)", text: text))
+                                                   name: "@person\(sender)", text: text, date: date))
 }
 
 private actor Bot: TelegramTransport {
@@ -51,6 +51,98 @@ private actor Bot: TelegramTransport {
               items.count == 1, items.first?.name == "start", let key = items.first?.value,
               (20...64).contains(key.count) else { fatalError("Missing one-time pairing link") }
         return "/start " + key
+    }
+
+    static func browserAccess() async throws {
+        let session = TelegramSession(), bot = Bot()
+        let stream = bot.inbox.continuation
+        var ordinary = [String](), browser = [String]()
+        var revoked = 0, cancelled = 0, summaries = 0
+        session.start(transport: bot, guides: false, inbox: {
+            precondition(session.browserAccess && !session.awaitingApproval)
+            summaries += 1
+            return "Inbox result \(summaries)"
+        }, browser: { prompt in
+            browser.append(prompt)
+            if prompt.hasSuffix("wait") {
+                do { try await Task.sleep(for: .seconds(30)) }
+                catch is CancellationError { cancelled += 1 }
+                return "Late browser result"
+            }
+            return "Browser result \(browser.count)"
+        }, revoke: { revoked += 1 }) { prompt in
+            session.setBrowserAccess(true)
+            precondition(!session.browserAccess)
+            ordinary.append(prompt)
+            return "Ordinary result"
+        }
+        try await wait { await bot.offset == 41 }
+        stream.yield([update(41, challenge(session))])
+        try await wait { await bot.offset == 42 }
+        session.setBrowserAccess(true)
+        precondition(!session.browserAccess)
+        session.approve()
+        try await wait { await bot.sent.first?.contains("Full browser access is off") == true }
+        stream.yield([update(42, "/browser on"), update(43, "Search for maps")])
+        try await wait { ordinary.count == 1 && !session.working }
+        precondition(!session.browserAccess && browser.isEmpty)
+
+        let before = Int64(Date().timeIntervalSince1970)
+        session.setBrowserAccess(true)
+        precondition(session.browserAccess && session.turns.isEmpty)
+        let fresh = before + 60
+        stream.yield([update(44, "Missing date"), update(45, "Already queued", date: before),
+                      update(46, "Other account", sender: 7, date: fresh), update(47, "/status", date: fresh)])
+        try await wait { await bot.offset == 48 }
+        let status = await bot.sent.last
+        precondition(status?.contains("Full browser access is on") == true && browser.isEmpty && ordinary.count == 1)
+        stream.yield([update(48, "Read my tabs", date: fresh)])
+        try await wait { browser.count == 1 && !session.working }
+        precondition(browser[0].contains("Read my tabs") && !browser[0].contains("Ordinary result"))
+        stream.yield([update(49, "/inbox", date: fresh)])
+        try await wait { summaries == 1 && !session.working }
+        precondition(session.turns.last?.isInbox == true && session.turns.last?.answer == "Inbox result 1")
+        stream.yield([update(50, "/last", date: fresh)])
+        try await wait { await bot.offset == 51 }
+        let replay = await bot.sent.last
+        precondition(replay?.contains("Inbox result") == false)
+        stream.yield([update(51, "Check my inbox", date: fresh)])
+        try await wait { summaries == 2 && !session.working }
+        precondition(browser.count == 1 && session.turns.last?.isInbox == true)
+
+        stream.yield([update(52, "wait", date: fresh)])
+        try await wait { browser.count == 2 }
+        precondition(!browser[1].contains("Inbox result"))
+        let running = revoked
+        stream.yield([update(53, "/stop", date: fresh)])
+        try await wait { cancelled == 1 && !session.working }
+        precondition(revoked > running && session.browserAccess && session.turns.last?.complete == false)
+        stream.yield([update(54, "wait", date: fresh)])
+        try await wait { browser.count == 3 }
+        let next = revoked
+        session.setBrowserAccess(false)
+        precondition(revoked > next && !session.browserAccess && !session.working && session.turns.isEmpty)
+        stream.yield([update(55, "Read my tabs", date: fresh)])
+        try await wait { ordinary.count == 2 && cancelled == 2 && !session.working }
+        precondition(ordinary.last == "User: Read my tabs" && browser.count == 3)
+        session.setBrowserAccess(true)
+        stream.yield([update(56, "wait", date: fresh)])
+        try await wait { browser.count == 4 }
+        let final = revoked
+        session.disconnect()
+        precondition(revoked > final && !session.browserAccess)
+        try await wait { cancelled == 3 }
+        let edits = await bot.edits
+        precondition(!edits.contains("Late browser result"))
+
+        session.start(transport: nil, guides: false, browser: { _ in "Practice browser result" }) { _ in "Chat" }
+        precondition(!session.browserAccess)
+        session.setBrowserAccess(true)
+        session.practice("Search for maps")
+        try await wait { session.turns.last?.complete == true }
+        precondition(session.turns.last?.answer == "Practice browser result")
+        session.disconnect()
+        print("PASS Browser opt-in, owner, backlog, context separation, inbox, stop, revocation and practice")
     }
 
     static func main() async throws {
@@ -133,6 +225,8 @@ private actor Bot: TelegramTransport {
         try await wait { cancelled == 2 }
         precondition(session.phase == .off && session.bot.isEmpty && session.turns.isEmpty && !session.working)
         session.start(transport: nil, guides: true) { _ in "Practice answer" }
+        session.setBrowserAccess(true)
+        precondition(!session.browserAccess)
         session.practice(BrowseGuide.tally.starter)
         try await wait { session.turns.last?.complete == true }
         precondition(session.phase == .practice && session.turns.last?.guide == .tally)
@@ -143,5 +237,6 @@ private actor Bot: TelegramTransport {
         let parts = TelegramSession.parts(long)
         precondition(parts.joined() == long && parts.allSatisfy { (1...4096).contains($0.utf16.count) })
         print("PASS Telegram backlog, pairing, rejection, replay, owner, follow-ups, stop, last, new, disconnect, practice and Unicode")
+        try await browserAccess()
     }
 }

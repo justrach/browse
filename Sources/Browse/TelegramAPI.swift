@@ -12,6 +12,7 @@ struct TelegramMessage: Sendable {
     let sender: Int64
     let name: String
     let text: String
+    var date: Int64? = nil
 }
 
 struct TelegramUpdate: Sendable {
@@ -32,6 +33,7 @@ extension TelegramUpdate: Decodable {
         let chat: Chat
         let from: User
         let text: String
+        let date: Int64?
         let via_bot, sender_chat, sender_business_bot, forward_origin: Origin?
         let business_connection_id, guest_query_id: String?
     }
@@ -52,7 +54,7 @@ extension TelegramUpdate: Decodable {
         let display = raw.from.username.map { "@\($0)" } ?? raw.from.first_name ?? ""
         let name = display.components(separatedBy: .controlCharacters).joined().trimmingCharacters(in: .whitespacesAndNewlines)
         message = TelegramMessage(chat: raw.chat.id, sender: raw.from.id,
-                                  name: name.isEmpty ? "Telegram user" : String(name.prefix(48)), text: raw.text)
+                                  name: name.isEmpty ? "Telegram user" : String(name.prefix(48)), text: raw.text, date: raw.date)
     }
 }
 

@@ -19,12 +19,13 @@ final class TelegramSession: ObservableObject {
     typealias Run = @MainActor (String) async throws -> String
     typealias Inbox = @MainActor () async throws -> String
     enum InboxFailure: Error {
-        case unavailable, declined, changed, unreadable
+        case unavailable, ambiguous, declined, changed, unreadable
         var message: String {
             switch self {
             case .unavailable: "Open your Gmail inbox in a regular tab in this copy of Browse, then send /inbox again."
+            case .ambiguous: "Several Gmail inboxes are open. Bring the one you want to the front in Browse, then send /inbox again."
             case .declined: "Inbox request declined or expired. Nothing was shared."
-            case .changed: "The inbox or model changed. Send /inbox again to approve a new request."
+            case .changed: "The inbox or model changed. Send /inbox again for a fresh summary."
             case .unreadable: "Browse couldn’t read unread messages. Check the Gmail inbox on your Mac, then try /inbox again."
             }
         }
@@ -46,22 +47,34 @@ final class TelegramSession: ObservableObject {
     private var welcome: Task<Void, Never>?
     private var run: Run?
     private var inbox: Inbox?
+    private var browser: Run?
+    private var revoke: (@MainActor () -> Void)?
+    @Published private(set) var browserAccess = false
+    private var enabledAt: Int64 = 0
     @Published private(set) var awaitingApproval = false
     private var guides = false
-    private let help = """
-    Send a question or a follow-up. This chat uses Graff on your Mac.
+    private var accessStatus: String {
+        browserAccess ? "Full browser access is on. Graff can read and act on signed-in sites without asking again."
+            : "Full browser access is off. You can turn it on in Browse → Settings → Agent → Telegram on your Mac."
+    }
 
-    /inbox  Summarize unread Gmail after approval on your Mac
+    private var help: String { """
+    Send a question or a follow-up. This chat uses Graff on your Mac. \(accessStatus)
+
+    /inbox  Summarize unread Gmail\(browserAccess ? "" : " after approval on your Mac")
     /status  Check the current task
     /stop  Stop the current task
     /new  Forget the conversation on the Mac
     /last  Show the last answer
-    """
+    """ }
 
-    func start(transport: TelegramTransport?, guides: Bool, inbox: Inbox? = nil, run: @escaping Run) {
+    func start(transport: TelegramTransport?, guides: Bool, inbox: Inbox? = nil,
+               browser: Run? = nil, revoke: @escaping @MainActor () -> Void = {}, run: @escaping Run) {
         disconnect()
         self.run = run
         self.inbox = inbox
+        self.browser = browser
+        self.revoke = revoke
         self.guides = guides
         guard let transport else { phase = .practice; return }
         api = transport
@@ -133,10 +146,31 @@ final class TelegramSession: ObservableObject {
         do { try pair() } catch { disconnect() }
     }
 
+    /// Only the Mac can grant access. Do not carry untrusted instructions
+    /// into an elevated chat, or browser results back into a text-only one.
+    func setBrowserAccess(_ enabled: Bool) {
+        guard enabled != browserAccess else { return }
+        if enabled {
+            guard browser != nil, !working else { return }
+            switch phase {
+            case .linked, .practice: break
+            default: return
+            }
+            enabledAt = Int64(Date().timeIntervalSince1970)
+        }
+        clear()
+        browserAccess = enabled
+    }
+
     func disconnect() {
         poll?.cancel()
         expiry?.cancel()
         job?.cancel()
+        if browserAccess { revoke?() }
+        browserAccess = false
+        browser = nil
+        revoke = nil
+        progressID = nil
         welcome?.cancel()
         poll = nil
         expiry = nil
@@ -174,13 +208,17 @@ final class TelegramSession: ObservableObject {
                 clear()
                 await deliver("Fresh conversation. Your Telegram messages are still here.")
             case "/status":
-                if awaitingApproval { await deliver("Waiting for approval in Browse on your Mac.") }
-                else { await deliver(working ? "Graff is working on your Mac." : "Browse is connected and ready.") }
+                let state = awaitingApproval ? "Waiting for approval in Browse on your Mac."
+                    : working ? "Graff is working on your Mac." : "Browse is connected and ready."
+                await deliver(state + " " + accessStatus)
             case "/last":
-                if turns.last?.isInbox == true { await deliver("Send /inbox for a fresh summary with Mac approval.") }
+                if turns.last?.isInbox == true { await deliver("Send /inbox for a fresh summary.") }
                 else { await deliver(turns.last(where: { $0.complete && !$0.isInbox })?.answer ?? "No answer yet.") }
             default: await deliver(help)
             }
+        } else if browserAccess && (message.date ?? 0) <= enabledAt {
+            // Telegram timestamps are whole seconds. Fail closed at the boundary.
+            await deliver("Full browser access just changed. Send your request again to use it.")
         } else if working {
             await deliver("Still working. Send /stop to interrupt, or follow up after the reply.")
         } else {
@@ -207,6 +245,7 @@ final class TelegramSession: ObservableObject {
     func stop() {
         guard working else { return }
         job?.cancel()
+        if browserAccess { revoke?() }
         job = nil
         working = false
         awaitingApproval = false
@@ -226,7 +265,8 @@ final class TelegramSession: ObservableObject {
     }
 
     private func ask(_ text: String) {
-        guard let run, !working, !text.isEmpty, text.utf16.count <= 4096 else { return }
+        let fullAccess = browserAccess
+        guard let run = fullAccess ? browser : run, !working, !text.isEmpty, text.utf16.count <= 4096 else { return }
         let isInbox = TelegramInboxIntent.matches(text)
         let guide: BrowseGuide? = guides ? (isInbox ? .sage : BrowseGuide.matching(text)) : nil
         var prompt = guide.map { $0.instructions + "\n\n" } ?? ""
@@ -242,7 +282,8 @@ final class TelegramSession: ObservableObject {
             defer {
                 if !Task.isCancelled { working = false; job = nil; progressID = nil; awaitingApproval = false }
             }
-            let progress = isInbox ? "Approve this Gmail summary in Browse on your Mac.  /stop"
+            let progress = fullAccess ? "Graff is working with full browser access…  /stop"
+                : isInbox ? "Approve this Gmail summary in Browse on your Mac.  /stop"
                 : (guide?.name ?? "Graff") + " is working on your Mac…  /stop"
             let message = await deliver(progress)
             guard !Task.isCancelled, let i = turns.indices.last else { return }
@@ -255,7 +296,7 @@ final class TelegramSession: ObservableObject {
                 let answer: String
                 if isInbox {
                     guard let inbox else { throw InboxFailure.unavailable }
-                    awaitingApproval = true
+                    awaitingApproval = !fullAccess
                     answer = try await inbox()
                 } else {
                     answer = try await run(prompt)
@@ -271,7 +312,9 @@ final class TelegramSession: ObservableObject {
                 turns[i].answer = ChatGPTSharingLimit.message
             } catch {
                 guard !Task.isCancelled else { return }
-                turns[i].answer = "Graff couldn’t finish. Check your model, sign-in and billing in Browse → Settings → Agent, then try again."
+                turns[i].answer = fullAccess && !isInbox
+                    ? "Graff couldn’t finish. Check what changed on the site before retrying. You can check your model and sign-in in Browse → Settings → Agent."
+                    : "Graff couldn’t finish. Check your model, sign-in and billing in Browse → Settings → Agent, then try again."
             }
             awaitingApproval = false
             await deliver(turns[i].answer, replacing: message)

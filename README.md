@@ -48,9 +48,17 @@ Open **Settings › Agent › Telegram › Set up** or choose **Telegram** in th
 2. Click **Connect**, then scan the QR or open the link and tap **Start** in Telegram. Approve your own account on the Mac.
 3. Keep Browse running and your Mac awake. Send a question to the bot, then follow up. Use `/status`, `/stop`, `/last` or `/new` to check progress, interrupt, repeat the last answer or start fresh.
 
-To summarize email, leave your Gmail inbox open in a regular Browse tab. Send `/inbox` and click **Approve Once** on the Mac. Browse shares up to ten visible unread previews with the selected model. It leaves the messages unread.
+By default, Graff can’t see your tabs. To summarize email, open Gmail in a regular Browse tab, send `/inbox` and click **Approve Once** on the Mac. Browse shares up to ten visible unread previews with your selected model and leaves the messages unread.
 
-Telegram uses a separate conversation with your selected Graff model. Your plan or credits apply. **Done** closes the panel and keeps the connection active. Disconnecting or quitting clears the pairing in Browse. [How Telegram messages are handled](docs/your-data.md#telegram).
+To let Graff use your browser, open **Settings › Agent › Telegram › Open…** on the Mac after pairing. Turn on **Full browser access**, read the warning and choose **Allow for This Connection**. You can also try the switch in **Try without a bot**.
+
+> **Warning**
+>
+> Anyone using the paired account can ask Graff to search, read signed-in pages, send messages or make purchases without another prompt. This also skips the Mac prompt for `/inbox`. Page content can reach your model and replies go to the paired chat.
+
+Send `/status` to check access. **Done** closes the panel and keeps the connection active. Like `/stop` and `/new`, it leaves browser access unchanged. Click **Turn off** in **Settings › Agent › Telegram** to stop the current task and revoke access. Switching modes clears the conversation on the Mac.
+
+Telegram uses a separate conversation with your selected Graff model. Your plan or credits apply. Disconnecting or quitting clears the pairing and browser access. [How Telegram messages are handled](docs/your-data.md#telegram).
 
 ### Local models and dictation
 

@@ -28,12 +28,12 @@ enum TelegramMailbox {
     }
 
     static func summarize(prefs: Preferences, session: TelegramSession) async throws -> String {
-        guard let browser = Links.browser, browser.prefs === prefs, prefs.usesAgent,
-              let window = Links.window else { throw Failure.unavailable }
+        guard let browser = Links.browser, browser.prefs === prefs, prefs.usesAgent else { throw Failure.unavailable }
         let sources = browser.tabs.compactMap(Source.init)
         guard !sources.isEmpty else { throw Failure.unavailable }
+        let phase = session.phase
         let recipient: String
-        switch session.phase {
+        switch phase {
         case .linked(let name): recipient = "\(name) via @\(session.bot) on Telegram"
         case .practice: recipient = "this local test window"
         default: throw Failure.declined
@@ -41,35 +41,24 @@ enum TelegramMailbox {
         let model = prefs.agentModel
         let billing = ModelBilling.shared.revision
         let path = prefs.agentPath
-        let route = model.isEmpty ? "your default Graff model" : model
-        let alert = NSAlert()
-        alert.messageText = "Share one Gmail summary?"
-        alert.informativeText = """
-        Browse will send the sender, subject, time and preview of up to 10 unread inbox rows to \(route). \
-        The summary goes to \(recipient).
-
-        No emails will be opened or marked as read. This approval expires in two minutes.
-        """
-        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 28), pullsDown: false)
-        for (i, source) in sources.enumerated() {
-            let title = source.tab.title.isEmpty ? "Gmail inbox" : source.tab.title
-            picker.addItem(withTitle: "\(i + 1) · \(title)")
-            if source.tab === browser.active { picker.selectItem(at: i) }
+        let fullAccess = session.browserAccess
+        let source: Source
+        if fullAccess {
+            // Never guess which account to summarize from tab order.
+            guard let selected = sources.first(where: { sources.count == 1 || $0.tab === browser.active })
+            else { throw Failure.ambiguous }
+            source = selected
+        } else {
+            let route = model.isEmpty ? "your default Graff model" : model
+            source = try await approve(sources, active: browser.active, route: route, recipient: recipient)
         }
-        picker.setAccessibilityLabel("Gmail inbox")
-        picker.isEnabled = sources.count > 1
-        alert.accessoryView = picker
-        alert.addButton(withTitle: "Decline").keyEquivalent = "\r"
-        alert.addButton(withTitle: "Approve Once").keyEquivalent = ""
-        var host = window
-        while let sheet = host.attachedSheet { host = sheet }
-        try Task.checkCancellation()
-        let request = Approval(alert: alert, host: host)
-        guard await request.ask(), sources.indices.contains(picker.indexOfSelectedItem) else { throw Failure.declined }
-        let source = sources[picker.indexOfSelectedItem]
-        func verify() throws {
+        func verifySession() throws {
             try Task.checkCancellation()
-            guard prefs.usesAgent, prefs.agentModel == model, prefs.agentPath == path,
+            guard session.phase == phase, session.browserAccess == fullAccess, prefs.usesAgent else { throw Failure.changed }
+        }
+        func verify() throws {
+            try verifySession()
+            guard prefs.agentModel == model, prefs.agentPath == path,
                   ModelBilling.shared.revision == billing, source.current(in: browser) else { throw Failure.changed }
         }
         try verify()
@@ -82,9 +71,42 @@ enum TelegramMailbox {
         } catch { throw Failure.unreadable }
         guard let program = await Agent.locate(custom: path)?.program else { throw CocoaError(.executableNotLoadable) }
         try verify()
-        await session.inboxApproved()
-        try verify()
-        return try await BriefCommand().telegram(program, prompt: rows, model: model, effort: prefs.agentEffort, inbox: true)
+        if !fullAccess {
+            await session.inboxApproved()
+            try verify()
+        }
+        let summary = try await BriefCommand().telegram(program, prompt: rows, model: model, effort: prefs.agentEffort, inbox: true)
+        try verifySession()
+        return summary
+    }
+
+    private static func approve(_ sources: [Source], active: Tab?, route: String, recipient: String) async throws -> Source {
+        guard let window = Links.window else { throw Failure.unavailable }
+        let alert = NSAlert()
+        alert.messageText = "Share one Gmail summary?"
+        alert.informativeText = """
+        Browse will send the sender, subject, time and preview of up to 10 unread inbox rows to \(route). \
+        The summary goes to \(recipient).
+
+        No emails will be opened or marked as read. This approval expires in two minutes.
+        """
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 28), pullsDown: false)
+        for (i, source) in sources.enumerated() {
+            let title = source.tab.title.isEmpty ? "Gmail inbox" : source.tab.title
+            picker.addItem(withTitle: "\(i + 1) · \(title)")
+            if source.tab === active { picker.selectItem(at: i) }
+        }
+        picker.setAccessibilityLabel("Gmail inbox")
+        picker.isEnabled = sources.count > 1
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Decline").keyEquivalent = "\r"
+        alert.addButton(withTitle: "Approve Once").keyEquivalent = ""
+        var host = window
+        while let sheet = host.attachedSheet { host = sheet }
+        try Task.checkCancellation()
+        let request = Approval(alert: alert, host: host)
+        guard await request.ask(), sources.indices.contains(picker.indexOfSelectedItem) else { throw Failure.declined }
+        return sources[picker.indexOfSelectedItem]
     }
 
     @MainActor
